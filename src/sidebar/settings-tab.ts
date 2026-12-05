@@ -3,6 +3,7 @@ import { escapeHtml } from "./sync-tab.js";
 import { resolveScheduleInterval } from "../schedule-interval.js";
 import { readDestinationSettings } from "../remote/destination.js";
 import { readUiLanguage, t, pullUpdatePolicyLabel, type UiLanguage } from "./i18n.js";
+import { getSyncConfiguration } from "../ide-config.js";
 
 /** Extension settings exposed in the sidebar Settings tab (persisted globally). */
 export const SIDEBAR_SETTING_KEYS = [
@@ -37,7 +38,7 @@ const INTERVAL_UNITS = ["seconds", "minutes"] as const;
 const UI_LANGUAGES: UiLanguage[] = ["en", "it"];
 
 export function readSettingsValues(): SettingsTabValues {
-  const cfg = vscode.workspace.getConfiguration("cursorSync");
+  const cfg = getSyncConfiguration();
   const schedule = resolveScheduleInterval(cfg);
   const dest = readDestinationSettings();
   return {
@@ -78,7 +79,7 @@ export async function updateSettingValue(
     throw new Error(`Setting key not allowed from sidebar: ${key}`);
   }
   const settingKey = key as SidebarSettingKey;
-  const cfg = vscode.workspace.getConfiguration("cursorSync");
+  const cfg = getSyncConfiguration();
 
   let next: boolean | number | string = value as boolean | number | string;
   switch (settingKey) {

@@ -2,8 +2,17 @@
 
 ## Unreleased
 
+## v3.0.0
+
 ### Added
+- IDE Sync runs in Cursor and Devin Desktop. The public name is IDE Sync. Settings and commands use `ideSync.*`, and the existing `cursorSync.*` names stay as hidden aliases. The extension id remains `fabervi.cursor-sync`.
+- Devin Desktop syncs a separate folder (default `devin-sync`) and only the child paths in `ideSync.devin.enabledPaths`. It does not walk the Devin parent directory, copy `sessions.db` or `state.vscdb`, or import chats. A repository folder written by the other host is refused.
+- Chat sync stays available in Cursor. On Devin the Chats tab explains that chat databases are left untouched. A Devin session merge stays disabled until a schema version is explicitly recognized.
 - A sidebar notice lists local folders outside the sync set that contain at least 500 files. Sync, Push, and Pull ask before continuing so those folders can be reviewed first.
+
+### Changed
+- GitHub repository renamed to [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync). The npm package name stays `cursor-sync` so the marketplace extension id remains `fabervi.cursor-sync`.
+- Dependencies: `@types/node` 26.6.11, `@vscode/vsce` 4.1.1, `vitest` 5.1.2, and `minimatch` 11.0.10. `@types/vscode` is pinned to 1.125.0, the newest published types that are not newer than `engines.vscode` `^1.128.0` (`1.128.0` was never published, and `^1.128.0` resolved to 1.134.0). vsce's nested `minimatch` 10.2.6 is forced to 11.0.10. The VSIX still installs on Cursor and Devin Desktop 1.128+. Sync globs still call `minimatch(path, pattern)`.
 
 ## v2.2.7
 

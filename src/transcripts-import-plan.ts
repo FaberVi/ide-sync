@@ -300,7 +300,7 @@ export async function preflightV2ConversationImport(params: {
       const swk = entry.sourceWorkspaceKey;
       if (typeof swk !== "string" || swk.length === 0) {
         errors.push(
-          `Import preflight failed: Store "${artifactId}" has no sourceWorkspaceKey; re-export with Cursor Sync or deselect this conversation.`
+          `Import preflight failed: Store "${artifactId}" has no sourceWorkspaceKey; re-export with IDE Sync or deselect this conversation.`
         );
       } else {
         const mapped = workspaceMapping.get(swk);

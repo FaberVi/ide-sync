@@ -197,7 +197,7 @@ describe("sync-debug", () => {
       );
       expect(createCall).toBeDefined();
       expect(createCall?.args[0]).toMatchObject({
-        text: expect.stringContaining("Cursor Sync failed"),
+        text: expect.stringContaining("IDE Sync failed"),
       });
       expect(createCall?.args[1]).toEqual({ openInNewTab: true, view: "editor" });
     });

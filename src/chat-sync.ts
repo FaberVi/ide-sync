@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
 import { computeChecksum } from "./packaging.js";
 import { CHAT_BUNDLES_GIST_FILE_NAME } from "./chat-bundle-format.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   collectLocalChatIdentities,
   discoverBackupEligibleConversations,
@@ -62,14 +63,14 @@ export type { ChatSyncPushPayload } from "./chat-sync-push.js";
 
 export function isChatSyncEnabled(): boolean {
   return (
-    vscode.workspace.getConfiguration("cursorSync").get<boolean>("chats.syncEnabled") ??
+    getSyncConfiguration().get<boolean>("chats.syncEnabled") ??
     false
   );
 }
 
 export function getChatCollectionMaxBytes(): number {
   const kb =
-    vscode.workspace.getConfiguration("cursorSync").get<number>("chats.maxCollectionSizeKB") ??
+    getSyncConfiguration().get<number>("chats.maxCollectionSizeKB") ??
     8192;
   return Math.max(0, kb) * 1024;
 }

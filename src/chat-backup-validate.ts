@@ -134,7 +134,7 @@ export async function executeValidateChatBackups(
   await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: "Cursor Sync: validating chat backups",
+      title: "IDE Sync: validating chat backups",
       cancellable: false,
     },
     async () => {

@@ -6,6 +6,7 @@ import {
   isSafePathSegment,
 } from "../composer-id.js";
 import { t } from "./i18n.js";
+import { activeHostKind } from "../host-profile.js";
 
 export type SidebarMessage =
   | {
@@ -139,6 +140,13 @@ export async function dispatchSidebarMessage(
     return;
   }
   if (!KNOWN_COMMANDS.has(msg.command)) {
+    return;
+  }
+  if (msg.command.startsWith("chats:") && activeHostKind() !== "cursor") {
+    await webview.postMessage({
+      type: "chats:disabled",
+      message: t("chatsHostUnavailable"),
+    });
     return;
   }
 

@@ -7,6 +7,7 @@ import { pathIsInsideDirectory } from "./rollback.js";
 import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
 import { cloneAbsForSyncKey, cloneBaseAbs } from "./sync-copy.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { activeHostKind, resolveDevinLayout } from "./host-profile.js";
 import type { FileChangeKind } from "./cursor-differs.js";
 
 export type SyncKeyPreviewChange =
@@ -84,6 +85,10 @@ export function syncKeyOpenCandidates(
     return [];
   }
   const allowed = [roots.cursorUser, roots.dotCursor];
+  if (activeHostKind() === "devin") {
+    const layout = resolveDevinLayout();
+    allowed.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium);
+  }
   if (clone) {
     allowed.push(cloneBaseAbs(clone.clonePath, clone.basePath));
   }

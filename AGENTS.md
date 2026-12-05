@@ -1,8 +1,8 @@
-# Cursor Sync
+# IDE Sync
 
-VS Code/Cursor extension (publisher FaberVi, extension id `fabervi.cursor-sync`) that syncs user-level Cursor settings and selected `~/.cursor` assets to a private GitHub repository. Gist destination was removed in 2.0.0.
+VS Code extension (publisher FaberVi, extension id `fabervi.cursor-sync`) that syncs the host it is running in. Cursor syncs user settings and selected `~/.cursor` assets. Devin Desktop syncs its own User folder and selected agent files. Both go to a private GitHub repository. Gist destination was removed in 2.0.0. Visual Studio Code is not a supported host.
 
-The local clone is `ExtensionContext.globalStorageUri/sync-repo`. On Windows that is `%APPDATA%\Cursor\User\globalStorage\fabervi.cursor-sync\sync-repo`. Synced files sit under `cursorSync.destination.path` (default `cursor-sync`): `{base}/cursor-user/`, `{base}/dot-cursor/`, `{base}/manifest.json`, and `{base}/cursor-chat.json`. Skill folders on disk are `~/.cursor/skills/<name>` (sync key `dot-cursor/skills/<name>`).
+The local clone is `ExtensionContext.globalStorageUri/sync-repo`. On Windows that is `%APPDATA%\Cursor\User\globalStorage\fabervi.cursor-sync\sync-repo` when the host is Cursor, and the Devin extension host equivalent when the host is Devin. Synced files sit under `ideSync.destination.path` (Cursor default `cursor-sync`, Devin default `devin-sync`; an existing `cursorSync.destination.path` user value still wins). Cursor keys stay `{base}/cursor-user/` and `{base}/dot-cursor/`. Devin keys are `{base}/devin-ide/`, `{base}/devin-agent/`, `{base}/dot-devin/`, and `{base}/codeium-legacy/`. `manifest.json` records `host`. Skill folders on disk for Cursor are `~/.cursor/skills/<name>` (sync key `dot-cursor/skills/<name>`). Devin skill folders include the agent `skills/<name>` directory and are never removed as a directory during replace.
 
 This extension writes real user files. Treat every sync change as potentially destructive.
 
@@ -37,7 +37,7 @@ Never silently drop user data. Keep rollback, conflict handling, checksums, and 
 - Push copies the machine into the clone, then deletes clone files that are not on disk. A skill directory that is **missing** is a real deletion and will be published. An **empty** skill directory is a vacant shell: `restoreVacantSkillFoldersFromClone` refills it from the clone before push or pull. Do not skip that restore.
 - A file directly in `skills/` (for example `operations.json`) is a file, not a skill folder.
 - On replace, clear the skill folder's children and write the clone files back. Do not `rm` the skill directory itself. Record the skill-folder backup on the sync journal before clearing, so a failure midway can restore it. On Windows an open directory handle deletes the contents, then fails the rmdir, and the write-back never runs. A local-only skill whose empty directory cannot be removed stays in place and the pull continues.
-- Windows lock recovery uses Restart Manager on files only (not the directory, not junctions), in batches. It may close the process that holds a file after checking the live image. Never kill Cursor, VS Code, this extension host, or Windows session processes (`svchost`, `csrss`, `lsass`, and the other critical images).
+- Windows lock recovery uses Restart Manager on files only (not the directory, not junctions), in batches. It may close the process that holds a file after checking the live image. Never kill Cursor, VS Code, Devin, Windsurf, this extension host, or Windows session processes (`svchost`, `csrss`, `lsass`, and the other critical images).
 
 ## Chats
 

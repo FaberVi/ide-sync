@@ -34,7 +34,9 @@ import {
   throwIfAborted,
 } from "./sync-abort.js";
 import { createBackup } from "./rollback.js";
-import { resolveSyncRoots } from "./paths.js";
+import { extensionListAbsolutePath, activeHostKind } from "./host-profile.js";
+import { blockReasonForClone } from "./manifest-host.js";
+import { readSyncSetting } from "./ide-config.js";
 import {
   cacheLastRemoteExtensions,
   ensureExtensionsJsonOnDisk,
@@ -183,6 +185,13 @@ async function doPush(
   if (!prepared) {
     return false;
   }
+  const hostBlock = await blockReasonForClone(
+    prepared.clone.clonePath,
+    prepared.clone.identity.basePath
+  );
+  if (hostBlock) {
+    return failSync(context, "push", trigger, hostBlock, "not_configured");
+  }
 
   const blocked = blockOnRelation(prepared.relation, "push");
   if (blocked) {
@@ -201,11 +210,13 @@ async function doPush(
 
   progress.report({ message: "Preparing local files…" });
   await writeLocalExtensionsJson(context);
-  await migrateAndLogSkillArtifacts();
+  if (activeHostKind() === "cursor") {
+    await migrateAndLogSkillArtifacts();
+  }
 
   let chatContent: string | undefined;
   let chatFingerprint: string | undefined;
-  if (isChatSyncEnabled()) {
+  if (activeHostKind() === "cursor" && isChatSyncEnabled()) {
     const resolved = await resolveChatPushContent(
       context,
       clone.clonePath,
@@ -217,8 +228,7 @@ async function doPush(
   }
 
   throwIfAborted();
-  const profileName =
-    vscode.workspace.getConfiguration("cursorSync").get<string>("syncProfileName") ?? "default";
+  const profileName = readSyncSetting<string>("syncProfileName") ?? "default";
   progress.report({ message: "Copying into git clone…" });
   const copied = await copyCursorToClone({
     clonePath: clone.clonePath,
@@ -411,8 +421,7 @@ async function writeLocalExtensionsJson(context: vscode.ExtensionContext): Promi
   } catch {
     // best-effort
   }
-  const cursorUserRoot = resolveSyncRoots().cursorUser;
-  const extensionsPath = path.join(cursorUserRoot, "extensions.json");
+  const extensionsPath = extensionListAbsolutePath();
   const { entries: extBackups } = await createBackup(context, [extensionsPath]);
   let createdPaths: string[] = [];
   try {
@@ -427,7 +436,7 @@ async function writeLocalExtensionsJson(context: vscode.ExtensionContext): Promi
     previousSyncState: journal?.previousSyncState,
     cloneReset: journal?.cloneReset,
   });
-  await writeExtensionsFile(cursorUserRoot, extensionsJson);
+  await writeExtensionsFile(path.dirname(extensionsPath), extensionsJson);
 }
 
 async function resolveChatPushContent(

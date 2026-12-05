@@ -9,6 +9,7 @@ import {
   buildSyncDebugFailure,
   showSyncFailureWithDebug,
 } from "./sync-debug.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import { resolveScheduleInterval } from "./schedule-interval.js";
 import { isRepoDestinationConfigured } from "./remote/destination.js";
 import { loadSyncState } from "./diagnostics.js";
@@ -32,7 +33,7 @@ let jitterTimeout: ReturnType<typeof setTimeout> | undefined;
 export type { SyncAction } from "./sync-action.js";
 
 export function startScheduler(context: vscode.ExtensionContext): void {
-  const config = vscode.workspace.getConfiguration("cursorSync");
+  const config = getSyncConfiguration();
   const resolved = resolveScheduleInterval(config);
 
   if (!resolved.enabled) {
@@ -78,6 +79,14 @@ export async function determineSyncAction(
 
   try {
     const clone = await ensureSyncClone(context, token);
+    const { blockReasonForClone } = await import("./manifest-host.js");
+    const hostBlock = await blockReasonForClone(
+      clone.clonePath,
+      clone.identity.basePath
+    );
+    if (hostBlock) {
+      return { action: "error", reason: hostBlock };
+    }
     const relation = clone.empty
       ? "empty"
       : await relationToOrigin(clone.clonePath, clone.identity.branch);
@@ -116,7 +125,7 @@ export async function scheduledTick(
   context: vscode.ExtensionContext
 ): Promise<void> {
   const logger = getLogger();
-  const config = vscode.workspace.getConfiguration("cursorSync");
+  const config = getSyncConfiguration();
   const resolved = resolveScheduleInterval(config);
 
   if (!resolved.enabled) {

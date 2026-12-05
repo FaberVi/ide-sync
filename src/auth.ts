@@ -139,6 +139,7 @@ export async function refreshConfiguredContext(
   const token = await getToken(context);
   const configured = Boolean(token && parseOwnerRepo(readDestinationSettings().repo));
   await vscode.commands.executeCommand("setContext", "cursorSync.configured", configured);
+  await vscode.commands.executeCommand("setContext", "ideSync.configured", configured);
   return configured;
 }
 
@@ -174,6 +175,7 @@ export async function clearToken(
 
 async function markTokenUnconfigured(): Promise<void> {
   await vscode.commands.executeCommand("setContext", "cursorSync.configured", false);
+  await vscode.commands.executeCommand("setContext", "ideSync.configured", false);
   updateStatusBar("unconfigured");
 }
 

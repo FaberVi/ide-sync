@@ -1,9 +1,10 @@
 import * as vscode from "vscode";
+import { getSyncConfiguration } from "./ide-config.js";
 
 export const DEFAULT_EXCLUDE_JSON_KEYS = ["python.defaultInterpreterPath"];
 
 export function readExcludeJsonKeys(): string[] {
-  const raw = vscode.workspace.getConfiguration("cursorSync").get("excludeJsonKeys");
+  const raw = getSyncConfiguration().get("excludeJsonKeys");
   if (!Array.isArray(raw)) {
     return [...DEFAULT_EXCLUDE_JSON_KEYS];
   }

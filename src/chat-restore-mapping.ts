@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as vscode from "vscode";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   discoverProjects,
   findProjectMatchingOpenWorkspaceFolder,
@@ -139,7 +140,7 @@ export async function resolveRestoreProjectMapping(
   progress?: vscode.Progress<{ message?: string; increment?: number }>
 ): Promise<Map<string, string> | null> {
   const projectMapping = await resolveImportProjectMapping(sourceProjectKeys, folderFsPath);
-  const cfg = vscode.workspace.getConfiguration("cursorSync");
+  const cfg = getSyncConfiguration();
   const autoMapImport =
     cfg.get<boolean>("chatImport.autoMapToOpenWorkspace") ?? true;
   const needsPrompt =

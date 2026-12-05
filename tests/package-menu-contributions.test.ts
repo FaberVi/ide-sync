@@ -17,7 +17,7 @@ describe("package menu contributions", () => {
     );
     expect(command).toEqual({
       command: "cursorSync.exportCurrentChatBundle",
-      title: "Cursor Sync: Export into Bundle",
+      title: "IDE Sync: Export into Bundle",
       icon: "$(archive)",
     });
   });
@@ -67,6 +67,7 @@ describe("package menu contributions", () => {
       type: "boolean",
       default: true,
       description: expect.stringMatching(/encrypt/i),
+      deprecationMessage: "Use ideSync.chats.encrypt instead.",
     });
     expect(pkg.contributes.configuration.properties["cursorSync.chatGist.encrypt"]).toBeUndefined();
     expect(pkg.contributes.configuration.properties["cursorSync.destination.type"]).toBeUndefined();
@@ -82,17 +83,17 @@ describe("package menu contributions", () => {
     const pkg = readPackageJson();
     const commands = pkg.contributes.commands as Array<{ command: string; title: string }>;
     expect(commands.find((c) => c.command === "cursorSync.pull")?.title).toBe(
-      "Cursor Sync: Pull Now"
+      "IDE Sync: Pull Now"
     );
     expect(commands.find((c) => c.command === "cursorSync.resetToRemote")).toEqual({
       command: "cursorSync.resetToRemote",
-      title: "Cursor Sync: Reset to Remote",
+      title: "IDE Sync: Reset to Remote",
       icon: "$(discard)",
       enablement: "cursorSync.configured",
     });
     expect(commands.find((c) => c.command === "cursorSync.openSyncClone")).toEqual({
       command: "cursorSync.openSyncClone",
-      title: "Cursor Sync: Open Sync Clone",
+      title: "IDE Sync: Open Sync Clone",
       icon: "$(repo)",
       enablement: "cursorSync.configured",
     });
@@ -105,7 +106,7 @@ describe("package menu contributions", () => {
     );
     expect(command).toEqual({
       command: "cursorSync.cancelSync",
-      title: "Cursor Sync: Stop Sync",
+      title: "IDE Sync: Stop Sync",
     });
   });
 

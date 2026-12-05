@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   getDefaultEnabledPaths,
   includedRootDirectories,
@@ -9,6 +10,7 @@ import {
   type SyncRoots,
 } from "./paths.js";
 import { t } from "./sidebar/i18n.js";
+import { activeHostKind } from "./host-profile.js";
 
 /** A top-level folder at or above this size is large enough to review before sync. */
 export const BULK_FILE_MIN = 500;
@@ -26,7 +28,7 @@ export type UnsyncedBulkDir = {
 let lastFound: UnsyncedBulkDir[] = [];
 
 function syncedDirectoryNames(): Set<string> | undefined {
-  const config = vscode.workspace.getConfiguration("cursorSync");
+  const config = getSyncConfiguration();
   let enabledPaths = config.get<string[]>("enabledPaths") ?? getDefaultEnabledPaths();
   if (isMcpSyncEnabled() && !enabledPaths.includes("mcp.json")) {
     enabledPaths = [...enabledPaths, "mcp.json"];
@@ -94,6 +96,9 @@ export async function findUnsyncedBulkDirs(
   roots?: SyncRoots
 ): Promise<UnsyncedBulkDir[]> {
   const resolved = roots ?? resolveSyncRoots();
+  if (!roots && activeHostKind() !== "cursor") {
+    return [];
+  }
   const syncedNames = syncedDirectoryNames();
   const specs = [
     { abs: resolved.dotCursor, label: ".cursor" },

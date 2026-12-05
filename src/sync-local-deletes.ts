@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
 import { isExcludedSyncKey } from "./paths.js";
+import { activeHostKind, pathStaysInside, resolveDevinLayout } from "./host-profile.js";
 import { createBackup, type BackupEntry } from "./rollback.js";
 import { removePathResolvingLocks } from "./path-lock-recovery.js";
 
@@ -86,17 +87,38 @@ export async function pruneEmptyAncestors(
   }
 }
 
+function joinInside(base: string, relative: string): string | undefined {
+  if (relative.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    return undefined;
+  }
+  const absolute = path.join(base, ...relative.split("/"));
+  return pathStaysInside(base, absolute) ? absolute : undefined;
+}
+
 export function syncKeyToAbsolutePath(
   syncKey: string,
   roots: { cursorUser: string; dotCursor: string }
 ): string | undefined {
   if (syncKey.startsWith("cursor-user/")) {
-    const rel = syncKey.slice("cursor-user/".length);
-    return path.join(roots.cursorUser, ...rel.split("/"));
+    return joinInside(roots.cursorUser, syncKey.slice("cursor-user/".length));
   }
   if (syncKey.startsWith("dot-cursor/")) {
-    const rel = syncKey.slice("dot-cursor/".length);
-    return path.join(roots.dotCursor, ...rel.split("/"));
+    return joinInside(roots.dotCursor, syncKey.slice("dot-cursor/".length));
+  }
+  if (activeHostKind() !== "devin") {
+    return undefined;
+  }
+  const layout = resolveDevinLayout();
+  const bases: Array<[string, string]> = [
+    ["devin-ide/", layout.ideUser],
+    ["devin-agent/", layout.agentDir],
+    ["dot-devin/", layout.dotDevin],
+    ["codeium-legacy/", layout.codeium],
+  ];
+  for (const [prefix, base] of bases) {
+    if (syncKey.startsWith(prefix)) {
+      return joinInside(base, syncKey.slice(prefix.length));
+    }
   }
   return undefined;
 }
@@ -159,6 +181,10 @@ export async function applyLocalDeletes(
 
   const deletedKeys: string[] = [];
   const stopRoots = [roots.cursorUser, roots.dotCursor];
+  if (activeHostKind() === "devin") {
+    const layout = resolveDevinLayout();
+    stopRoots.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium);
+  }
 
   for (const key of syncKeys) {
     const abs = keyToAbs.get(key);

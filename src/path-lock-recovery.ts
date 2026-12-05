@@ -38,7 +38,7 @@ export interface LockingProcess {
 /** Restart Manager `RmCritical`: shutting these down can take the machine with them. */
 export const RESTART_MANAGER_CRITICAL_APP = 1000;
 
-const HOST_PROCESS_NAMES = new Set(["cursor", "code"]);
+const HOST_PROCESS_NAMES = new Set(["cursor", "code", "devin", "windsurf"]);
 
 const CRITICAL_PROCESS_NAMES = new Set([
   "system",

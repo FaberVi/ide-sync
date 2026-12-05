@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { runPythonProcess } from "./chat-python.js";
+import { getSyncConfiguration } from "./ide-config.js";
 
 export type TransportChatScriptName =
   | "cursor_chat_io.py"
@@ -9,8 +10,7 @@ export type TransportChatScriptName =
 
 /** User-global override only; workspace/folder settings cannot redirect Python execution. */
 export function getUserTransportChatScriptDir(): string | undefined {
-  const inspect = vscode.workspace
-    .getConfiguration("cursorSync")
+  const inspect = getSyncConfiguration()
     .inspect<string>("chatImport.transportChatScriptDir");
   const dir = inspect?.globalValue?.trim();
   return dir || undefined;

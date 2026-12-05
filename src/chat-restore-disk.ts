@@ -160,7 +160,7 @@ export async function restoreChatBundleDisk(
   );
   if (!transportChatIo) {
     throw new Error(
-      `transport-chat scripts not found in extension at ${extensionPath}. Reinstall Cursor Sync or set cursorSync.chatImport.transportChatScriptDir.`
+      `transport-chat scripts not found in extension at ${extensionPath}. Reinstall IDE Sync or set ideSync.chatImport.transportChatScriptDir.`
     );
   }
 

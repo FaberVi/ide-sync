@@ -83,7 +83,7 @@ export async function notifyPendingStateBundleIfAny(
 ): Promise<void> {
   if (await hasPendingStateBundle(context)) {
     void vscode.window.showInformationMessage(
-      "Cursor Sync: A pending state reconciliation is waiting. Run “Finalize Pending State Reconciliation” after fully quitting Cursor (all windows)."
+      "IDE Sync: A pending state reconciliation is waiting. Run “Finalize Pending State Reconciliation” after fully quitting Cursor (all windows)."
     );
   }
 }

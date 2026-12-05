@@ -1,9 +1,10 @@
 import * as vscode from "vscode";
+import { getSyncConfiguration } from "./ide-config.js";
 
 export const CHAT_ENCRYPTION_PASSWORD_SECRET = "cursorSync.chatEncryption.password";
 
 export function isChatGistEncryptionEnabled(): boolean {
-  const config = vscode.workspace.getConfiguration("cursorSync");
+  const config = getSyncConfiguration();
   const next = config.inspect<boolean>("chats.encrypt");
   if (next?.globalValue !== undefined) {
     return next.globalValue;

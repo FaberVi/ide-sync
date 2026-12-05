@@ -19,8 +19,8 @@ import {
   parseOwnerRepo,
   readDestinationSettings,
 } from "./remote/destination.js";
-import { getLogger } from "./diagnostics.js";
-import { loadSyncState, saveSyncState } from "./diagnostics.js";
+import { getLogger, loadSyncState, saveSyncState } from "./diagnostics.js";
+import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
 
 export const SYNC_CLONE_DIR = "sync-repo";
 
@@ -287,10 +287,9 @@ export async function hasNestedSyncFiles(
   clonePath: string,
   basePath: string
 ): Promise<boolean> {
-  const roots = [
-    path.join(clonePath, ...basePath.split("/"), "cursor-user"),
-    path.join(clonePath, ...basePath.split("/"), "dot-cursor"),
-  ];
+  const roots = SYNC_KEY_PREFIXES.map((prefix) =>
+    path.join(clonePath, ...basePath.split("/"), prefix.slice(0, -1))
+  );
   for (const root of roots) {
     try {
       const files = await listFilesRecursive(root);

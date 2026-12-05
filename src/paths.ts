@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as vscode from "vscode";
 import { minimatch } from "minimatch";
+import { readSyncSetting } from "./ide-config.js";
+import { stripSyncKeyPrefix } from "./sync-prefixes.js";
 import type { SyncFileEntry } from "./types.js";
 
 export interface SyncRoots {
@@ -102,12 +104,7 @@ export function isExcludedSyncKey(
   syncKey: string,
   excludeGlobs?: string[]
 ): boolean {
-  let rel = syncKey;
-  if (rel.startsWith("dot-cursor/")) {
-    rel = rel.slice("dot-cursor/".length);
-  } else if (rel.startsWith("cursor-user/")) {
-    rel = rel.slice("cursor-user/".length);
-  }
+  const rel = stripSyncKeyPrefix(syncKey);
 
   if (isDenylisted(rel) || isSkillSyncArtifact(rel)) {
     return true;
@@ -119,7 +116,7 @@ export function isExcludedSyncKey(
 
   const globs =
     excludeGlobs ??
-    vscode.workspace.getConfiguration("cursorSync").get<string[]>("excludeGlobs") ??
+    readSyncSetting<string[]>("excludeGlobs") ??
     [];
   return globs.some((g) => minimatch(rel, g));
 }
@@ -128,12 +125,9 @@ export function isExcludedSyncKey(
 export function listSkillArtifactSyncKeys(
   manifestFiles: Record<string, unknown>
 ): string[] {
-  return Object.keys(manifestFiles).filter((key) => {
-    if (!key.startsWith("dot-cursor/")) {
-      return false;
-    }
-    return isSkillSyncArtifact(key.slice("dot-cursor/".length));
-  });
+  return Object.keys(manifestFiles).filter((key) =>
+    isSkillSyncArtifact(stripSyncKeyPrefix(key))
+  );
 }
 
 export function resolveSyncRoots(
@@ -165,19 +159,26 @@ export function resolveSyncRoots(
 
 export function isMcpSyncEnabled(): boolean {
   return (
-    vscode.workspace.getConfiguration("cursorSync").get<boolean>("mcp.syncEnabled") ??
+    readSyncSetting<boolean>("mcp.syncEnabled") ??
     false
   );
 }
 
 /** Root-only MCP config files (`dot-cursor/mcp.json` and `cursor-user/mcp.json`). */
 export function isMcpSyncKey(syncKey: string): boolean {
-  return syncKey === "dot-cursor/mcp.json" || syncKey === "cursor-user/mcp.json";
+  return (
+    syncKey === "dot-cursor/mcp.json" ||
+    syncKey === "cursor-user/mcp.json" ||
+    syncKey === "devin-agent/mcp_config.json" ||
+    syncKey === "codeium-legacy/mcp_config.json"
+  );
 }
 
 export const MCP_PRESERVE_SYNC_KEYS = [
   "dot-cursor/mcp.json",
   "cursor-user/mcp.json",
+  "devin-agent/mcp_config.json",
+  "codeium-legacy/mcp_config.json",
 ] as const;
 
 /** Clone/remote copies kept when the matching sync toggle is off (not deleted, not pulled). */
@@ -189,10 +190,9 @@ export async function enumerateSyncFiles(
   roots?: SyncRoots
 ): Promise<SyncFileEntry[]> {
   const resolved = roots ?? resolveSyncRoots();
-  const config = vscode.workspace.getConfiguration("cursorSync");
-  let enabledPaths = config.get<string[]>("enabledPaths") ?? getDefaultEnabledPaths();
-  const excludeGlobs = config.get<string[]>("excludeGlobs") ?? [];
-  const maxFileSizeKB = config.get<number>("maxFileSizeKB") ?? 512;
+  let enabledPaths = readSyncSetting<string[]>("enabledPaths") ?? getDefaultEnabledPaths();
+  const excludeGlobs = readSyncSetting<string[]>("excludeGlobs") ?? [];
+  const maxFileSizeKB = readSyncSetting<number>("maxFileSizeKB") ?? 512;
   const maxBytes = maxFileSizeKB * 1024;
 
   if (isMcpSyncEnabled() && !enabledPaths.includes("mcp.json")) {

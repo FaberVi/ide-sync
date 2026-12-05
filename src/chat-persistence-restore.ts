@@ -407,7 +407,7 @@ export async function loadChat(
   const parsed = parseChatBundleOrCollection(raw);
   if (parsed.kind === "collection" && parsed.collection.bundles.length > 1) {
     throw new Error(
-      "This file contains multiple conversations. Use Cursor Sync: Import Chat Bundle to import them."
+      "This file contains multiple conversations. Use IDE Sync: Import Chat Bundle to import them."
     );
   }
   const parsedBundle =

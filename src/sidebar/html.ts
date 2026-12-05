@@ -18,8 +18,9 @@ import { renderSyncPane } from "./sync-tab.js";
 import { renderSettingsPane, readSettingsValues } from "./settings-tab.js";
 import { t, webviewI18nPayload } from "./i18n.js";
 import { escapeHtml } from "./sync-tab.js";
+import { activeHostKind } from "../host-profile.js";
 import { readCloneChatRaw } from "../sync-copy.js";
-import { enumerateSyncFiles } from "../paths.js";
+import { enumerateActiveHostFiles } from "../host-profile.js";
 import { findUnsyncedBulkDirs } from "../unsynced-bulk.js";
 import { getSyncClonePath, readRepoIdentity } from "../sync-clone.js";
 import {
@@ -83,7 +84,7 @@ export async function buildSyncTabState(
   let remoteChatCount: number | undefined;
   let chatCountsLoading = deferHeavyMetrics;
 
-  if (!deferHeavyMetrics) {
+  if (!deferHeavyMetrics && activeHostKind() === "cursor") {
     localChatCount = await countLocalDiscoveredChats();
     if (chatsSyncEnabled && hasRemoteDestination(syncState)) {
       try {
@@ -110,7 +111,7 @@ export async function buildSyncTabState(
   if (!deferHeavyMetrics) {
     if (syncState) {
       try {
-        const localEntries = await enumerateSyncFiles();
+        const localEntries = await enumerateActiveHostFiles();
         fileCount = localEntries.length;
       } catch {
         // Keep syncState checksum count fallback
@@ -260,12 +261,11 @@ function assembleSidebarDocument(params: {
 
   ${syncPaneHtml}
 
-  <div id="chats-pane" class="tab-pane" style="display:none">
+  ${activeHostKind() === "cursor" ? `<div id="chats-pane" class="tab-pane" style="display:none">
     <div class="chats-section" id="chats-active-section" style="display:none">
       <div class="chats-section-header">${escapeHtml(t("activeOperation"))}</div>
       <div id="chats-active"></div>
     </div>
-
     <div class="chats-section">
       <div class="chats-section-header">
         <span>${escapeHtml(t("localChatsByProject"))}</span>
@@ -274,7 +274,6 @@ function assembleSidebarDocument(params: {
         <div class="empty-state">${escapeHtml(t("loading"))}</div>
       </div>
     </div>
-
     <div class="chats-section">
       <div class="chats-section-header">
         <span>${escapeHtml(t("importsAndBundles"))}</span>
@@ -284,14 +283,17 @@ function assembleSidebarDocument(params: {
         <div class="empty-state">${escapeHtml(t("loading"))}</div>
       </div>
     </div>
-
     <div class="chats-section">
       <div class="chats-section-header">${escapeHtml(t("bundleFiles"))}</div>
       <div id="chats-bundles" class="chats-list">
         <div class="empty-state">${escapeHtml(t("loading"))}</div>
       </div>
     </div>
-  </div>
+  </div>` : `<div id="chats-pane" class="tab-pane" style="display:none">
+    <div class="chats-section">
+      <div class="empty-state">${escapeHtml(t("chatsHostUnavailable"))}</div>
+    </div>
+  </div>`}
 
   ${settingsPaneHtml}
 

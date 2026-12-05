@@ -38,6 +38,7 @@ import {
   registerActivationWatcher,
 } from "./chat-import-activate-watcher.js";
 import { flushPendingSidebarWriteback } from "./chat-import-sidebar-writeback.js";
+import { activeHostKind } from "./host-profile.js";
 import { executeSyncNow } from "./sync-now.js";
 import { executeRefreshSyncStatus } from "./refresh-sync-status.js";
 import { isLegacyGistConfigured } from "./remote/destination.js";
@@ -53,6 +54,16 @@ import { registerRemoteSyncKeyProvider } from "./sync-key-diff.js";
 export { executeSyncNow } from "./sync-now.js";
 
 let configListener: vscode.Disposable | undefined;
+
+function chatsBlocked(): boolean {
+  if (activeHostKind() === "cursor") {
+    return false;
+  }
+  void vscode.window.showInformationMessage(
+    "Chat sync is available in Cursor. This IDE does not read or write chat databases."
+  );
+  return true;
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const logger = getLogger();
@@ -131,57 +142,84 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.saveChatLocal", () =>
-      executeSaveChatLocal(context)
-    )
+    vscode.commands.registerCommand("cursorSync.saveChatLocal", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeSaveChatLocal(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.loadChatLocal", () =>
-      executeLoadChatLocal(context)
-    )
+    vscode.commands.registerCommand("cursorSync.loadChatLocal", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeLoadChatLocal(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.importChatBundle", (bundlePath?: string) =>
-      executeImportChatBundle(context, bundlePath)
-    )
+    vscode.commands.registerCommand("cursorSync.importChatBundle", (bundlePath?: string) => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeImportChatBundle(context, bundlePath);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.exportChatBundle", () =>
-      executeExportChatBundle(context)
-    )
+    vscode.commands.registerCommand("cursorSync.exportChatBundle", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeExportChatBundle(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.exportCurrentChatBundle", (target) =>
-      executeExportCurrentChatBundle(context, target)
-    )
+    vscode.commands.registerCommand("cursorSync.exportCurrentChatBundle", (target) => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeExportCurrentChatBundle(context, target);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.importChatBundleActivate", () =>
-      executeImportChatBundleActivate(context)
-    )
+    vscode.commands.registerCommand("cursorSync.importChatBundleActivate", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeImportChatBundleActivate(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.verifyChatImport", () =>
-      executeVerifyChatImport(context)
-    )
+    vscode.commands.registerCommand("cursorSync.verifyChatImport", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeVerifyChatImport(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.validateChatBackups", () =>
-      executeValidateChatBackups(context)
-    )
+    vscode.commands.registerCommand("cursorSync.validateChatBackups", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeValidateChatBackups(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.setChatEncryptionPassword", () =>
-      executeSetChatEncryptionPassword(context)
-    )
+    vscode.commands.registerCommand("cursorSync.setChatEncryptionPassword", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeSetChatEncryptionPassword(context);
+    })
   );
 
   context.subscriptions.push(
@@ -195,21 +233,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.prepareStateReconciliation", () =>
-      executePrepareStateReconciliation(context)
-    )
+    vscode.commands.registerCommand("cursorSync.prepareStateReconciliation", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executePrepareStateReconciliation(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.finalizeStateReconciliation", () =>
-      executeFinalizeStateReconciliation(context)
-    )
+    vscode.commands.registerCommand("cursorSync.finalizeStateReconciliation", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executeFinalizeStateReconciliation(context);
+    })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.prepareSyncFromLandingZone", () =>
-      executePrepareSyncFromLandingZone(context)
-    )
+    vscode.commands.registerCommand("cursorSync.prepareSyncFromLandingZone", () => {
+      if (chatsBlocked()) {
+        return;
+      }
+      return executePrepareSyncFromLandingZone(context);
+    })
   );
 
   const sidebarProvider = initializeSidebar(context);
@@ -227,34 +274,44 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   await updateConfiguredContext(context);
   await restorePendingCloneResetIfAny(context);
-  startRemoteAheadWatch(context);
+  const host = activeHostKind();
+  if (host !== "unsupported") {
+    startRemoteAheadWatch(context);
+    startScheduler(context);
+  }
   getOrCreateClientId(context);
-  startScheduler(context);
 
   configListener = vscode.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration("cursorSync.schedule")) {
+    if (
+      e.affectsConfiguration("cursorSync.schedule") ||
+      e.affectsConfiguration("ideSync.schedule")
+    ) {
       stopScheduler();
-      startScheduler(context);
+      if (activeHostKind() !== "unsupported") {
+        startScheduler(context);
+      }
     }
   });
   context.subscriptions.push(configListener);
 
-  void notifyPendingStateBundleIfAny(context);
+  if (host === "cursor") {
+    void notifyPendingStateBundleIfAny(context);
 
-  void flushPendingSidebarWriteback(context).then((applied) => {
-    if (applied) {
-      logger.appendLine(
-        `[${new Date().toISOString()}] Applied pending chat import sidebar write-back after reload`
-      );
-    }
-  });
+    void flushPendingSidebarWriteback(context).then((applied) => {
+      if (applied) {
+        logger.appendLine(
+          `[${new Date().toISOString()}] Applied pending chat import sidebar write-back after reload`
+        );
+      }
+    });
 
-  registerActivationWatcher(context);
+    registerActivationWatcher(context);
+  }
 
   if (isLegacyGistConfigured()) {
     void vscode.window
       .showWarningMessage(
-        "Cursor Sync 2.0 only supports a GitHub repository. Private Gist sync was removed. Connect a repository to continue.",
+        "IDE Sync only supports a GitHub repository. Private Gist sync was removed. Connect a repository to continue.",
         "Connect repository"
       )
       .then((choice) => {
@@ -267,7 +324,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   void (async () => {
     try {
-      await migrateAndLogSkillArtifacts();
+      if (activeHostKind() === "cursor") {
+        await migrateAndLogSkillArtifacts();
+      }
       const identity = readRepoIdentity();
       if (identity) {
         const restored = await restoreVacantSkillFoldersFromClone({
@@ -287,6 +346,43 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     }
   })();
+
+  const commandNames = [
+    "refreshImportedTranscripts",
+    "openImportedTranscript",
+    "revealImportedTranscriptInExplorer",
+    "configureGithub",
+    "push",
+    "pull",
+    "resetToRemote",
+    "openSyncClone",
+    "cancelSync",
+    "showStatus",
+    "reset",
+    "openCursorFolder",
+    "saveChatLocal",
+    "loadChatLocal",
+    "importChatBundle",
+    "exportChatBundle",
+    "exportCurrentChatBundle",
+    "importChatBundleActivate",
+    "verifyChatImport",
+    "validateChatBackups",
+    "setChatEncryptionPassword",
+    "syncNow",
+    "refreshSyncStatus",
+    "prepareStateReconciliation",
+    "finalizeStateReconciliation",
+    "prepareSyncFromLandingZone",
+    "revealSidebar",
+  ];
+  for (const name of commandNames) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(`ideSync.${name}`, async (...args: unknown[]) =>
+        vscode.commands.executeCommand(`cursorSync.${name}`, ...args)
+      )
+    );
+  }
 
   logger.appendLine(`[${new Date().toISOString()}] ${EXTENSION_LABEL} activated`);
 }

@@ -15,6 +15,8 @@ export interface Manifest {
   createdAt: string;
   sourceMachineId: string;
   sourceOS: "win32" | "darwin" | "linux";
+  /** Absent on backups written before IDE Sync. Those folders belong to Cursor. */
+  host?: "cursor" | "devin";
   files: Record<string, ManifestFileEntry>;
 }
 

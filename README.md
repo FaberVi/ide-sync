@@ -1,12 +1,14 @@
-# Cursor Sync (Community)
+# IDE Sync
 
-Community fork of [**Cursor Sync**](https://github.com/Marcelo-Barella/cursor-sync) by [Marcelo Barella](https://github.com/Marcelo-Barella). Maintained by **Vincenzo Fabiano** ([FaberVi/cursor-sync](https://github.com/FaberVi/cursor-sync)).
+Community fork of [**Cursor Sync**](https://github.com/Marcelo-Barella/cursor-sync) by [Marcelo Barella](https://github.com/Marcelo-Barella). Maintained by **Vincenzo Fabiano** ([FaberVi/ide-sync](https://github.com/FaberVi/ide-sync)). The marketplace name is **IDE Sync**; the extension id stays `fabervi.cursor-sync`.
 
-Sync user-level Cursor settings and selected `~/.cursor` assets to a **private GitHub repository** via a local `git` clone, with manual push/pull, optional scheduled sync, extension list sync, and a **Chats** sidebar for discovering, exporting, importing, and syncing Composer conversations across machines.
+Sync the IDE you are running. **Cursor** syncs user settings and selected `~/.cursor` assets. **Devin Desktop** syncs its User folder and the agent files listed in `ideSync.devin.enabledPaths`. Both use a **private GitHub repository** and a local `git` clone, with manual push/pull and optional scheduled sync. Cursor also has a **Chats** sidebar. Devin leaves chat databases on the machine.
 
-**Highlights (2.2.x):** sync review panel with file-level actions and editor open; honor local deletions across machines (review tab + push); Windows lock recovery on pull deletes; live **files tracked** count in the sidebar; Italian UI including localized view-title refresh; `package.nls` bundles shipped in the VSIX.
+**Highlights (3.0):** public name **IDE Sync**; Devin Desktop host with `ideSync.devin.enabledPaths`; `ideSync.*` settings with `cursorSync.*` aliases; bulk-folder warning before sync; Cursor chat sync unchanged.
 
-Current version: **2.2.5**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **VS Code / Cursor 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository).
+**Highlights (2.2.x):** sync review panel, local deletion replay, Windows lock recovery, live files tracked count, Italian UI.
+
+Current version: **3.0.0**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Cursor or Devin Desktop 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
 
 ## Upstream
 
@@ -14,7 +16,7 @@ Current version: **2.2.5**. Development happens on the **`dev`** branch; **`main
 |---|---|
 | Original project | [Marcelo-Barella/cursor-sync](https://github.com/Marcelo-Barella/cursor-sync) |
 | Original author | Marcelo Barella |
-| This fork | [FaberVi/cursor-sync](https://github.com/FaberVi/cursor-sync) |
+| This fork | [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync) |
 | Maintainer | Vincenzo Fabiano |
 
 ## Build and Install
@@ -29,8 +31,8 @@ Current version: **2.2.5**. Development happens on the **`dev`** branch; **`main
 ### 1. Install dependencies
 
 ```bash
-git clone https://github.com/FaberVi/cursor-sync.git
-cd cursor-sync
+git clone https://github.com/FaberVi/ide-sync.git
+cd ide-sync
 pnpm install
 ```
 
@@ -104,7 +106,7 @@ Default `cursorSync.enabledPaths` includes `settings.json`, `keybindings.json`, 
 
 ### Cursor user data (`~/.cursor`)
 
-Skill-creator / skill-forge eval artifacts (`skill-snapshot/`, `skill-*-backup/`, and `iteration-*` / `eval-*` / `outputs` under eval workspaces) are **never** synced. On activate and after push/pull/import, Cursor Sync can merge missing files from snapshots into live skills, relocate orphan snapshots, and publish recovered skills without a full settings push.
+Skill-creator / skill-forge eval artifacts (`skill-snapshot/`, `skill-*-backup/`, and `iteration-*` / `eval-*` / `outputs` under eval workspaces) are **never** synced. On activate and after push/pull/import, IDE Sync can merge missing files from snapshots into live skills, relocate orphan snapshots, and publish recovered skills without a full settings push.
 
 ### Optional MCP servers
 
@@ -126,7 +128,7 @@ Use a [classic PAT](https://github.com/settings/tokens) with **`repo`** scope, o
 
 ### 2. Configure the extension
 
-1. Command Palette → **Cursor Sync: Configure GitHub**.
+1. Command Palette → **IDE Sync: Configure GitHub**.
 2. Paste your token (stored in VS Code SecretStorage). The PAT is passed to git only as `http.extraHeader`; it is never written into the remote URL or `.git/config`.
 3. Enter `owner/name`. If the repository does not exist you can create it (private or public).
 
@@ -138,7 +140,7 @@ The local clone lives under the extension global storage folder (`sync-repo`), s
 - **Pull Now** fast-forwards the clone, then **mirrors** synced Cursor folders from it (deletes local-only synced files and replaces skill folders). Files you already synced and then removed on this machine stay deleted and are listed in the review tab; the next push removes them from the repository. A modal names incoming commits and the local-only files that will be deleted.
 - **Reset to remote** discards local clone commits, matches origin, then copies into Cursor (same mirror confirmation).
 - **Open clone** reveals the clone directory in the OS file manager.
-- **Sync Now** uses the same decision table as the scheduler: pull if origin is ahead or a never-synced machine already has nested clone files; otherwise push. If origin is ahead and this machine deleted synced files, those deletions are committed in the local clone and replayed onto origin before remote files are copied in, then pushed. A Sync Now pull is git-like: it updates tracked files and **keeps local-only** synced files (skills, rules, MCP, settings, extras in a tracked skill). Files removed on this machine after a previous sync stay deleted (listed in the review tab when origin is ahead). If both sides changed the same file, an **editor tab** (`Cursor Sync: Conflicts`) lets you keep local or remote per file. Fast-forward only — no content merge, except replaying a local deletion commit when origin is also ahead. **Reset to remote** still mirrors the clone, including files you deleted locally.
+- **Sync Now** uses the same decision table as the scheduler: pull if origin is ahead or a never-synced machine already has nested clone files; otherwise push. If origin is ahead and this machine deleted synced files, those deletions are committed in the local clone and replayed onto origin before remote files are copied in, then pushed. A Sync Now pull is git-like: it updates tracked files and **keeps local-only** synced files (skills, rules, MCP, settings, extras in a tracked skill). Files removed on this machine after a previous sync stay deleted (listed in the review tab when origin is ahead). If both sides changed the same file, an **editor tab** (`IDE Sync: Conflicts`) lets you keep local or remote per file. Fast-forward only — no content merge, except replaying a local deletion commit when origin is also ahead. **Reset to remote** still mirrors the clone, including files you deleted locally.
 - When origin is ahead, the Sync tab shows a banner, the status bar shows remote updates, and a toast appears once until you pull or histories match again.
 - Scheduled sync **never** shows the pull replace modal or the conflict tab: if a pull would be required it skips and records history `"pull required"`.
 - **Stop Sync** aborts the in-flight run, restores local Cursor files that run changed, and can `git reset --hard` the clone to the SHA captured before copy.
@@ -151,21 +153,21 @@ Configure destination in the sidebar **Settings** tab or via `cursorSync.destina
 
 | Command | Description |
 |---------|-------------|
-| `Cursor Sync: Sync Now` | Fast-forward like git (keep local-only files; conflict tab if needed), then push when origin is not ahead |
-| `Cursor Sync: Stop Sync` | Abort in-flight push/pull/sync and undo local files from this run |
-| `Cursor Sync: Configure GitHub` | Set or update PAT and repository |
-| `Cursor Sync: Push Now` / `Pull Now` | Copy Cursor → clone → origin, or origin → clone → Cursor |
-| `Cursor Sync: Reset to Remote` | Discard local clone commits and replace synced Cursor files from origin |
-| `Cursor Sync: Open Sync Clone` | Reveal the local git clone in the file manager |
-| `Cursor Sync: Show Status` | Show last sync metadata |
-| `Cursor Sync: Reset Extension State` | Clear token, sync state, local clone, and reset core settings |
-| `Cursor Sync: Save Chat Locally` / `Load Chat from Local Bundle` | Local `cursor-chat.json` (legacy `chat-persistence` still imports) |
-| `Cursor Sync: Export Chat Bundle` / `Import Chat Bundle` | Workspace chat I/O (`cursor-chat.json`) |
-| `Cursor Sync: Export Current Chat Bundle` | From open Composer tab |
-| `Cursor Sync: Import Chat Bundle (Activate)` | Import with Phase B activation |
-| `Cursor Sync: Verify Chat Import` | Post-import disk/activation checks |
-| `Cursor Sync: Validate Chat Backups` | Inspect local backup tier coverage |
-| `Cursor Sync: Set Chat Encryption Password` | Password for encrypted `cursor-chat.json` in the clone |
+| `IDE Sync: Sync Now` | Fast-forward like git (keep local-only files; conflict tab if needed), then push when origin is not ahead |
+| `IDE Sync: Stop Sync` | Abort in-flight push/pull/sync and undo local files from this run |
+| `IDE Sync: Configure GitHub` | Set or update PAT and repository |
+| `IDE Sync: Push Now` / `Pull Now` | Copy Cursor → clone → origin, or origin → clone → Cursor |
+| `IDE Sync: Reset to Remote` | Discard local clone commits and replace synced Cursor files from origin |
+| `IDE Sync: Open Sync Clone` | Reveal the local git clone in the file manager |
+| `IDE Sync: Show Status` | Show last sync metadata |
+| `IDE Sync: Reset Extension State` | Clear token, sync state, local clone, and reset core settings |
+| `IDE Sync: Save Chat Locally` / `Load Chat from Local Bundle` | Local `cursor-chat.json` (legacy `chat-persistence` still imports) |
+| `IDE Sync: Export Chat Bundle` / `Import Chat Bundle` | Workspace chat I/O (`cursor-chat.json`) |
+| `IDE Sync: Export Current Chat Bundle` | From open Composer tab |
+| `IDE Sync: Import Chat Bundle (Activate)` | Import with Phase B activation |
+| `IDE Sync: Verify Chat Import` | Post-import disk/activation checks |
+| `IDE Sync: Validate Chat Backups` | Inspect local backup tier coverage |
+| `IDE Sync: Set Chat Encryption Password` | Password for encrypted `cursor-chat.json` in the clone |
 
 Sync failures (push, pull, Sync Now, scheduled) offer **Debug with Cursor** when available: a sanitized debug prompt with optional Composer prefill.
 
@@ -173,7 +175,7 @@ Sync failures (push, pull, Sync Now, scheduled) offer **Debug with Cursor** when
 
 ## Sidebar
 
-The **Cursor Sync** activity bar view has three tabs:
+The **IDE Sync** activity bar view has three tabs:
 
 ### Sync
 

@@ -104,6 +104,49 @@ export function __clearMockGlobalConfigKeys(...keys: string[]): void {
   }
 }
 
+const mockConfigDefaults: Record<string, unknown> = {
+  enabledPaths: [
+    "settings.json",
+    "keybindings.json",
+    "snippets/**",
+    "extensions.json",
+    "vsix/**",
+    "skills/**",
+    "commands/**/*.md",
+    "rules/*.mdc",
+    "agents/*.md",
+    "cli-config.json",
+    "hooks.json",
+    "tasks.json",
+  ],
+  excludeGlobs: [],
+  excludeJsonKeys: ["python.defaultInterpreterPath"],
+  maxFileSizeKB: 512,
+  syncProfileName: "default",
+  "schedule.enabled": false,
+  "schedule.interval": 30,
+  "schedule.intervalUnit": "minutes",
+  "schedule.intervalMin": 30,
+  "destination.repo": "",
+  "destination.branch": "main",
+  "destination.path": "cursor-sync",
+  "mcp.syncEnabled": false,
+  "chats.syncEnabled": false,
+};
+
+const mockIdeConfig: Record<string, unknown> = {};
+
+function configStore(section?: string): Record<string, unknown> {
+  return section === "ideSync" ? mockIdeConfig : mockGlobalConfig;
+}
+
+export function __setMockIdeConfig(values: Record<string, unknown>): void {
+  for (const key of Object.keys(mockIdeConfig)) {
+    delete mockIdeConfig[key];
+  }
+  Object.assign(mockIdeConfig, values);
+}
+
 export const workspace = {
   get workspaceFolders() {
     return mockWorkspaceFolders.length ? mockWorkspaceFolders : undefined;
@@ -121,48 +164,34 @@ export const workspace = {
   }),
   onDidChangeWorkspaceFolders: (_cb: () => void) => ({ dispose: () => {} }),
   registerTextDocumentContentProvider: () => ({ dispose: () => {} }),
-  getConfiguration: (_section?: string) => ({
+  getConfiguration: (section?: string) => {
+    const store = configStore(section);
+    return {
     get: <T>(key: string, defaultValue?: T): T | undefined => {
-      if (Object.prototype.hasOwnProperty.call(mockGlobalConfig, key)) {
-        return mockGlobalConfig[key] as T;
+      if (Object.prototype.hasOwnProperty.call(store, key)) {
+        return store[key] as T;
       }
-      const defaults: Record<string, unknown> = {
-        enabledPaths: [
-          "settings.json",
-          "keybindings.json",
-          "snippets/**",
-          "extensions.json",
-          "vsix/**",
-          "skills/**",
-          "commands/**/*.md",
-          "rules/*.mdc",
-          "agents/*.md",
-          "cli-config.json",
-          "hooks.json",
-          "tasks.json",
-        ],
-        excludeGlobs: [],
-        excludeJsonKeys: ["python.defaultInterpreterPath"],
-        maxFileSizeKB: 512,
-        syncProfileName: "default",
-        "schedule.enabled": false,
-        "schedule.interval": 30,
-        "schedule.intervalUnit": "minutes",
-        "schedule.intervalMin": 30,
-        "destination.repo": "",
-        "destination.branch": "main",
-        "destination.path": "cursor-sync",
-        "mcp.syncEnabled": false,
-        "chats.syncEnabled": false,
-      };
-      return (defaults[key] as T) ?? defaultValue;
+      return (mockConfigDefaults[key] as T) ?? defaultValue;
     },
     update: async (key: string, value: unknown) => {
-      mockGlobalConfig[key] = value;
+      store[key] = value;
     },
-    inspect: () => undefined,
+    inspect: (key: string) => {
+      const inspected: {
+        defaultValue?: unknown;
+        globalValue?: unknown;
+      } = {};
+      if (Object.prototype.hasOwnProperty.call(mockConfigDefaults, key)) {
+        inspected.defaultValue = mockConfigDefaults[key];
+      }
+      if (Object.prototype.hasOwnProperty.call(store, key)) {
+        inspected.globalValue = store[key];
+      }
+      return inspected;
+    },
     has: () => true,
-  }),
+    };
+  },
   onDidChangeConfiguration: () => ({ dispose: () => {} }),
 };
 
@@ -209,11 +238,16 @@ export function __resetMessageMocks(): void {
 }
 
 export const env = {
+  appName: "Cursor",
   language: "en",
   clipboard: {
     writeText: async (text: string) => clipboardWriteTextImpl(text),
   },
 };
+
+export function __setAppName(name: string): void {
+  env.appName = name;
+}
 
 export enum ViewColumn {
   Active = -1,

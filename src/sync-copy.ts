@@ -7,9 +7,11 @@ import {
   enumerateSyncFiles,
   gistFileNameToSyncKey,
   isToggleOffPreservedSyncKey,
+  isExcludedSyncKey,
   resolveSyncRoots,
   type SyncRoots,
 } from "./paths.js";
+import { enumerateActiveHostFiles, activeHostKind, isBlockedDevinSyncKey } from "./host-profile.js";
 import { isLegacyDashedRelative, joinRemotePath } from "./remote/path-map.js";
 import { syncKeyToAbsolutePath, planLocalDeletes, applyLocalDeletes } from "./sync-local-deletes.js";
 import {
@@ -199,7 +201,7 @@ export async function readCloneChatRaw(
 export async function hashCursorSyncFiles(
   roots?: SyncRoots
 ): Promise<Record<string, string>> {
-  const entries = await enumerateSyncFiles(roots);
+  const entries = roots ? await enumerateSyncFiles(roots) : await enumerateActiveHostFiles();
   const excludeKeys = readExcludeJsonKeys();
   const out: Record<string, string> = {};
   for (const entry of entries) {
@@ -225,7 +227,12 @@ export async function hashCloneSyncFiles(
   const excludeKeys = readExcludeJsonKeys();
   const out: Record<string, string> = {};
   for (const key of keys) {
-    if (key === CURSOR_CHAT_SYNC_KEY || isToggleOffPreservedSyncKey(key)) {
+    if (
+      key === CURSOR_CHAT_SYNC_KEY ||
+      isToggleOffPreservedSyncKey(key) ||
+      isExcludedSyncKey(key) ||
+      isBlockedDevinSyncKey(key)
+    ) {
       continue;
     }
     const abs = resolveCloneAbs(index, key);
@@ -283,6 +290,9 @@ export async function copyCursorToClone(options: {
   profileName: string;
 }): Promise<CursorToCloneResult> {
   throwIfAborted();
+  if (activeHostKind() === "unsupported") {
+    throw new Error("This IDE is not supported. IDE Sync runs in Cursor and Devin Desktop.");
+  }
   const roots = resolveSyncRoots();
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
@@ -292,7 +302,7 @@ export async function copyCursorToClone(options: {
     basePath: options.basePath,
     roots,
   });
-  const entries = await enumerateSyncFiles(roots);
+  const entries = await enumerateActiveHostFiles();
   const keepRel = new Set<string>();
   const checksums: Record<string, string> = {};
   const writtenKeys: string[] = [];
@@ -339,6 +349,7 @@ export async function copyCursorToClone(options: {
     createdAt: new Date().toISOString(),
     sourceMachineId: computeMachineId(),
     sourceOS: process.platform as Manifest["sourceOS"],
+    host: activeHostKind() === "devin" ? "devin" : "cursor",
     files: manifestFiles,
   };
   await writeAtomic(
@@ -425,7 +436,7 @@ export async function planCloneToCursor(
   options: PullCloneToCursorOptions = {}
 ): Promise<PullReplacePlan> {
   const roots = resolveSyncRoots();
-  const localEntries = await enumerateSyncFiles(roots);
+  const localEntries = await enumerateActiveHostFiles();
   const localSyncKeys = localEntries.map((e) => e.relativeSyncKey);
   const index = await indexCloneSyncFiles(clonePath, basePath);
   const manifest = await readCloneManifest(clonePath, basePath);
@@ -443,11 +454,16 @@ export async function planCloneToCursor(
       });
   const wipePrefixes = [...folderPlan.replace, ...folderPlan.deleteLocalOnly];
 
-  const localHashes = await hashCursorSyncFiles(roots);
+  const localHashes = await hashCursorSyncFiles();
   const excludeKeys = readExcludeJsonKeys();
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   for (const key of remoteKeys) {
-    if (key === CURSOR_CHAT_SYNC_KEY || isToggleOffPreservedSyncKey(key)) {
+    if (
+      key === CURSOR_CHAT_SYNC_KEY ||
+      isToggleOffPreservedSyncKey(key) ||
+      isExcludedSyncKey(key) ||
+      isBlockedDevinSyncKey(key)
+    ) {
       continue;
     }
     const abs = resolveCloneAbs(index, key);
@@ -516,6 +532,9 @@ export async function applyCloneToCursor(
   plan: PullReplacePlan
 ): Promise<ApplyCloneToCursorResult> {
   throwIfAborted();
+  if (activeHostKind() === "unsupported") {
+    throw new Error("This IDE is not supported. IDE Sync runs in Cursor and Devin Desktop.");
+  }
   const roots = resolveSyncRoots();
   const toSkillDir = (prefix: string): string | undefined => {
     const abs = skillFolderAbsolutePath(prefix, roots);

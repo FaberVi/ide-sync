@@ -2,11 +2,18 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   annotateExtensionPackages,
   syncPrivateExtensionPackages,
 } from "./extension-packages.js";
-import { resolveSyncRoots } from "./paths.js";
+import {
+  extensionListAbsolutePath,
+  extensionListSyncKey,
+  installedExtensionsManifestPath,
+  privateVsixRoot,
+  activeHostKind,
+} from "./host-profile.js";
 
 export interface ExtensionEntry {
   id: string;
@@ -55,6 +62,11 @@ export function isLikelyProductBuiltinId(id: string): boolean {
   }
   if (lower === "undefined_publisher.cursor-themes") {
     return true;
+  }
+  if (activeHostKind() === "devin") {
+    if (lower.startsWith("windsurf.") || lower.startsWith("devin.")) {
+      return true;
+    }
   }
   return false;
 }
@@ -240,12 +252,11 @@ export function mergeInstalledExtensionEntries(
 export async function readInstalledExtensionManifest(
   dotCursor?: string
 ): Promise<ExtensionEntry[]> {
-  const root = dotCursor ?? resolveSyncRoots().dotCursor;
+  const filePath = dotCursor
+    ? path.join(dotCursor, "extensions", "extensions.json")
+    : installedExtensionsManifestPath();
   try {
-    const raw = await fs.readFile(
-      path.join(root, "extensions", "extensions.json"),
-      "utf-8"
-    );
+    const raw = await fs.readFile(filePath, "utf-8");
     return entriesFromExtensionManifest(JSON.parse(raw));
   } catch {
     return [];
@@ -269,15 +280,15 @@ export async function generateResolvedExtensionsJson(
 
 /** Packs local extension folders, then writes extensions.json that only names packages on disk. */
 export async function prepareExtensionsJsonForSync(): Promise<string> {
-  const { cursorUser, dotCursor } = resolveSyncRoots();
+  const { packageRoot, extensionsRoot } = privateVsixRoot();
   try {
-    await syncPrivateExtensionPackages(cursorUser, dotCursor);
+    await syncPrivateExtensionPackages(packageRoot, extensionsRoot);
   } catch (err) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Private extension packages were not updated: ${err instanceof Error ? err.message : String(err)}`
     );
   }
-  return generateResolvedExtensionsJson(dotCursor, cursorUser);
+  return generateResolvedExtensionsJson(extensionsRoot, packageRoot);
 }
 
 async function omitUnpackedVsixPackages(
@@ -330,9 +341,9 @@ export async function writeExtensionsFile(
 
 /** Regenerates extensions.json from installed extensions before checksum/conflict checks. */
 export async function ensureExtensionsJsonOnDisk(): Promise<void> {
-  const { cursorUser } = resolveSyncRoots();
+  const filePath = extensionListAbsolutePath();
   const json = await prepareExtensionsJsonForSync();
-  await writeExtensionsFile(cursorUser, json);
+  await writeExtensionsJsonIfChanged(filePath, json);
 }
 
 /**
@@ -458,7 +469,7 @@ function filterInstallCandidates(
   logger: ExtensionSyncLogger
 ): ExtensionEntry[] {
   const allowedPublishers =
-    vscode.workspace.getConfiguration("cursorSync").get<string[]>(
+    getSyncConfiguration().get<string[]>(
       "syncExtensions.allowedPublishers"
     ) ?? [];
   const installCandidates = remoteEntries.filter(
@@ -485,7 +496,10 @@ async function resolveExtensionInstallTarget(
   if (!entry.package) {
     return undefined;
   }
-  const absolute = path.join(resolveSyncRoots().cursorUser, ...entry.package.split("/"));
+  const absolute = path.join(
+    privateVsixRoot().packageRoot,
+    ...entry.package.split("/")
+  );
   try {
     await fs.access(absolute);
   } catch {
@@ -502,9 +516,7 @@ export async function promptAndInstallMissingExtensions(
   logger: ExtensionSyncLogger
 ): Promise<void> {
   const autoInstall =
-    vscode.workspace
-      .getConfiguration("cursorSync")
-      .get<boolean>("syncExtensions.autoInstall") ?? true;
+    getSyncConfiguration().get<boolean>("syncExtensions.autoInstall") ?? true;
   if (!autoInstall) {
     return;
   }
@@ -580,9 +592,7 @@ export async function syncExtensionsFromRemoteEntries(
   }
 
   const autoUninstall =
-    vscode.workspace
-      .getConfiguration("cursorSync")
-      .get<boolean>("syncExtensions.autoUninstall") ?? false;
+    getSyncConfiguration().get<boolean>("syncExtensions.autoUninstall") ?? false;
   if (!autoUninstall) {
     return;
   }
@@ -612,6 +622,7 @@ export async function syncExtensionsFromRemoteFiles(
 ): Promise<void> {
   const extContent =
     remoteFiles[REMOTE_EXTENSIONS_GIST_FILE] ??
+    remoteFiles[extensionListSyncKey()] ??
     remoteFiles["cursor-user/extensions.json"];
   if (!extContent) {
     return;

@@ -2,6 +2,7 @@ import { EXTENSION_LABEL } from "./extension-branding.js";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import type { ChatBundle } from "./chat-persistence.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   applyRichComposerEntryToPartialState,
   partialStateForCreateNewCommand,
@@ -174,7 +175,7 @@ export async function runPostImportActivation(
   const manifest = normalizeActivationManifest(
     raw as unknown as Record<string, unknown>
   );
-  const cfg = vscode.workspace.getConfiguration("cursorSync");
+  const cfg = getSyncConfiguration();
   const useProtobuf = cfg.get<boolean>("chatImport.useProtobufHydration") ?? true;
   const useIde = cfg.get<boolean>("chatImport.useIdeHydration") ?? false;
   const strictDiskGates = cfg.get<boolean>("chatImport.strictDiskGates") ?? false;

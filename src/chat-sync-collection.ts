@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import * as vscode from "vscode";
 import { getLogger, loadSyncState } from "./diagnostics.js";
 import { computeChecksum } from "./packaging.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   CHAT_BUNDLES_GIST_FILE_NAME,
   CURSOR_CHAT_GIST_FILE_NAME,
@@ -113,8 +114,7 @@ export function applyChatCollectionSizeCap(
 
 export function isChatSyncOnlyFullBackups(): boolean {
   return (
-    vscode.workspace
-      .getConfiguration("cursorSync")
+    getSyncConfiguration()
       .get<boolean>("chats.syncOnlyFullBackups") ?? false
   );
 }
@@ -123,14 +123,13 @@ export type ChatPullUpdatePolicy = "skip" | "remoteWins" | "newerWins" | "ask";
 
 export function isChatPullUpdatesEnabled(): boolean {
   return (
-    vscode.workspace.getConfiguration("cursorSync").get<boolean>("chats.pullUpdates") ??
+    getSyncConfiguration().get<boolean>("chats.pullUpdates") ??
     false
   );
 }
 
 export function getChatPullUpdatePolicy(): ChatPullUpdatePolicy {
-  const raw = vscode.workspace
-    .getConfiguration("cursorSync")
+  const raw = getSyncConfiguration()
     .get<string>("chats.pullUpdatePolicy");
   if (raw === "remoteWins" || raw === "newerWins" || raw === "ask") {
     return raw;
@@ -316,7 +315,7 @@ export async function decryptGistChatContent(
     if (err instanceof ChatGistCryptoError && err.code === "DECRYPT_FAILED") {
       await clearChatEncryptionPassword(context);
       throw new Error(
-        "Could not decrypt synced chats. Set your chat encryption password (Cursor Sync: Set Chat Encryption Password)."
+        "Could not decrypt synced chats. Set your chat encryption password (IDE Sync: Set Chat Encryption Password)."
       );
     }
     throw err;

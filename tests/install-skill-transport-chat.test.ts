@@ -76,7 +76,7 @@ describe("executeInstallSkillTransportChat", () => {
     const target = path.join(tmpRoot, ".cursor", "skills", "transport-chat");
     await executeInstallSkillTransportChat(context());
     expect(showInformationMessageMock).toHaveBeenCalledWith(
-      expect.stringMatching(/^Cursor Sync: Installed transport-chat skill v1\.0\.0 at /)
+      expect.stringMatching(/^IDE Sync: Installed transport-chat skill v1\.0\.0 at /)
     );
     expect(await fs.readFile(path.join(target, "VERSION"), "utf8")).toBe("1.0.0\n");
     const rel = (root: string, files: string[]) =>
@@ -96,7 +96,7 @@ describe("executeInstallSkillTransportChat", () => {
     );
     await executeInstallSkillTransportChat(context());
     expect(showInformationMessageMock).toHaveBeenCalledWith(
-      "Cursor Sync: Reinstalled transport-chat skill v1.0.0 (no version change)."
+      "IDE Sync: Reinstalled transport-chat skill v1.0.0 (no version change)."
     );
     expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# skill\n");
   });
@@ -110,7 +110,7 @@ describe("executeInstallSkillTransportChat", () => {
     );
     await executeInstallSkillTransportChat(context());
     expect(showInformationMessageMock).toHaveBeenCalledWith(
-      "Cursor Sync: Updated transport-chat skill 0.9.0 -> 1.0.0."
+      "IDE Sync: Updated transport-chat skill 0.9.0 -> 1.0.0."
     );
   });
 
@@ -128,7 +128,7 @@ describe("executeInstallSkillTransportChat", () => {
     const target = path.join(tmpRoot, ".cursor", "skills", "transport-chat");
     await executeInstallSkillTransportChat(context());
     expect(showErrorMessageMock).toHaveBeenCalledWith(
-      "Cursor Sync: The transport-chat skill is currently supported on Linux only."
+      "IDE Sync: The transport-chat skill is currently supported on Linux only."
     );
     await expect(fs.access(target)).rejects.toThrow();
     expect(showInformationMessageMock).not.toHaveBeenCalled();

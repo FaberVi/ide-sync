@@ -8,6 +8,7 @@ import {
   type SyncRoots,
 } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { activeHostKind, devinSkillDirectories, enumerateActiveHostFiles } from "./host-profile.js";
 
 const DOT_PREFIX = "dot-cursor/";
 const USER_PREFIX = "cursor-user/";
@@ -22,12 +23,23 @@ export type SkillConflictWarning = {
   extraCount: number;
 };
 
-function stripSyncRoot(syncKey: string): { root: "dot-cursor" | "cursor-user"; rest: string } | undefined {
+function stripSyncRoot(syncKey: string): { prefix: string; rest: string } | undefined {
   if (syncKey.startsWith(DOT_PREFIX)) {
-    return { root: "dot-cursor", rest: syncKey.slice(DOT_PREFIX.length) };
+    return { prefix: DOT_PREFIX, rest: syncKey.slice(DOT_PREFIX.length) };
   }
   if (syncKey.startsWith(USER_PREFIX)) {
-    return { root: "cursor-user", rest: syncKey.slice(USER_PREFIX.length) };
+    return { prefix: USER_PREFIX, rest: syncKey.slice(USER_PREFIX.length) };
+  }
+  const known = [
+    "devin-ide/",
+    "devin-agent/",
+    "dot-devin/",
+    "codeium-legacy/",
+  ] as const;
+  for (const prefix of known) {
+    if (syncKey.startsWith(prefix)) {
+      return { prefix, rest: syncKey.slice(prefix.length) };
+    }
   }
   return undefined;
 }
@@ -41,11 +53,16 @@ export function skillFolderPrefix(syncKey: string): string | undefined {
   if (!stripped) {
     return undefined;
   }
-  if (isSkillSyncArtifact(stripped.rest)) {
+  let rest = stripped.rest;
+  let keyPrefix = stripped.prefix;
+  if (stripped.prefix === "codeium-legacy/" && rest.startsWith("windsurf/")) {
+    rest = rest.slice("windsurf/".length);
+    keyPrefix = "codeium-legacy/windsurf/";
+  }
+  if (isSkillSyncArtifact(rest)) {
     return undefined;
   }
-  const parts = stripped.rest.split("/").filter(Boolean);
-  // `skills/<name>/<file>`. A file that sits directly in `skills/` is not a folder.
+  const parts = rest.split("/").filter(Boolean);
   if (parts[0] !== "skills" || parts.length < 3) {
     return undefined;
   }
@@ -53,7 +70,7 @@ export function skillFolderPrefix(syncKey: string): string | undefined {
   if (!name || name === "." || name === "..") {
     return undefined;
   }
-  return `${stripped.root}/skills/${name}`;
+  return `${keyPrefix}skills/${name}`;
 }
 
 /** Exact folder match: `prefix` itself or `prefix/...`, never `prefix-workspace`. */
@@ -91,11 +108,16 @@ export function isSafeSkillFolderPath(
   const parent = path.resolve(path.dirname(resolved));
   const skillsUser = path.resolve(userRoot, "skills");
   const skillsDot = path.resolve(dotRoot, "skills");
-  if (parent !== skillsUser && parent !== skillsDot) {
+  const name = path.basename(resolved);
+  if (!name || name === "." || name === "..") {
     return false;
   }
-  const name = path.basename(resolved);
-  return Boolean(name) && name !== "." && name !== "..";
+  if (activeHostKind() === "devin") {
+    return devinSkillDirectories().some(
+      (skillsDir) => parent === path.resolve(skillsDir)
+    );
+  }
+  return parent === skillsUser || parent === skillsDot;
 }
 
 export function planSkillFolderWipes(options: {
@@ -288,7 +310,9 @@ export async function collectSkillConflictWarnings(
   const resolved = roots ?? resolveSyncRoots();
   const localKeys = new Set<string>();
 
-  const enumerated = await enumerateSyncFiles(resolved);
+  const enumerated = roots
+    ? await enumerateSyncFiles(roots)
+    : await enumerateActiveHostFiles();
   for (const entry of enumerated) {
     if (prefixes.some((prefix) => keyUnderSkillPrefix(entry.relativeSyncKey, prefix))) {
       localKeys.add(entry.relativeSyncKey);

@@ -12,7 +12,7 @@ export async function executeInstallSkillTransportChat(
 ): Promise<void> {
   if (process.platform !== "linux") {
     await vscode.window.showErrorMessage(
-      "Cursor Sync: The transport-chat skill is currently supported on Linux only."
+      "IDE Sync: The transport-chat skill is currently supported on Linux only."
     );
     return;
   }
@@ -52,15 +52,15 @@ export async function executeInstallSkillTransportChat(
 
     if (installedVersion === null) {
       await vscode.window.showInformationMessage(
-        `Cursor Sync: Installed transport-chat skill v${bundledVersion} at ${target}.`
+        `IDE Sync: Installed transport-chat skill v${bundledVersion} at ${target}.`
       );
     } else if (installedVersion === bundledVersion) {
       await vscode.window.showInformationMessage(
-        `Cursor Sync: Reinstalled transport-chat skill v${bundledVersion} (no version change).`
+        `IDE Sync: Reinstalled transport-chat skill v${bundledVersion} (no version change).`
       );
     } else {
       await vscode.window.showInformationMessage(
-        `Cursor Sync: Updated transport-chat skill ${installedVersion} -> ${bundledVersion}.`
+        `IDE Sync: Updated transport-chat skill ${installedVersion} -> ${bundledVersion}.`
       );
     }
   } catch (err) {

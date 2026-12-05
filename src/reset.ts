@@ -30,7 +30,6 @@ export async function executeReset(context: vscode.ExtensionContext): Promise<vo
     await clearLastRemoteExtensions(context);
     await removeSyncClone(context);
 
-    const config = vscode.workspace.getConfiguration("cursorSync");
     const keys = [
       "enabledPaths",
       "excludeGlobs",
@@ -53,13 +52,18 @@ export async function executeReset(context: vscode.ExtensionContext): Promise<vo
       "chats.maxCollectionSizeKB",
       "mcp.syncEnabled",
       "chatGist.encrypt",
+      "devin.enabledPaths",
     ];
 
-    for (const key of keys) {
-      await config.update(key, undefined, vscode.ConfigurationTarget.Global);
+    for (const section of ["cursorSync", "ideSync"] as const) {
+      const config = vscode.workspace.getConfiguration(section);
+      for (const key of keys) {
+        await config.update(key, undefined, vscode.ConfigurationTarget.Global);
+      }
     }
 
     await vscode.commands.executeCommand("setContext", "cursorSync.configured", false);
+    await vscode.commands.executeCommand("setContext", "ideSync.configured", false);
     updateStatusBar("unconfigured");
     refreshSidebar();
 

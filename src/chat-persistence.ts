@@ -1,6 +1,7 @@
 import type { TranscriptBundleArtifactEncoding } from "./transcript-bundle.js";
 import type { VerifyCheck } from "./chat-import-verify.js";
 import * as vscode from "vscode";
+import { getSyncConfiguration } from "./ide-config.js";
 
 export {
   ensurePythonReady,
@@ -97,7 +98,7 @@ export interface RestoreChatBundleOptions {
 }
 
 export function restoreOptionsFromConfiguration(): RestoreChatBundleOptions {
-  const config = vscode.workspace.getConfiguration("cursorSync");
+  const config = getSyncConfiguration();
   const bridgeWaitSeconds =
     config.get<number>("chatImport.bridgeWaitResultSeconds") ?? 0;
   return {

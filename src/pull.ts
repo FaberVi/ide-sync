@@ -86,7 +86,8 @@ import {
   getRemoteAheadCache,
   syncStatusBarWithRemoteAheadCache,
 } from "./remote-ahead.js";
-import { enumerateSyncFiles, resolveSyncRoots } from "./paths.js";
+import { enumerateActiveHostFiles, extensionListSyncKey, activeHostKind } from "./host-profile.js";
+import { blockReasonForClone } from "./manifest-host.js";
 
 export type PullTrigger = SyncOpTrigger;
 
@@ -214,6 +215,13 @@ async function doPull(
   if (!prepared) {
     return false;
   }
+  const hostBlock = await blockReasonForClone(
+    prepared.clone.clonePath,
+    prepared.clone.identity.basePath
+  );
+  if (hostBlock) {
+    return failSync(context, "pull", trigger, hostBlock, "not_configured");
+  }
 
   if (!resetToRemote) {
     const blocked = blockOnRelation(prepared.relation, "pull");
@@ -272,7 +280,7 @@ async function doPull(
     previousRemoteChecksums: previousChecksums,
   });
   const localHashes = await hashCursorSyncFiles();
-  const localEntries = await enumerateSyncFiles(resolveSyncRoots());
+  const localEntries = await enumerateActiveHostFiles();
   const localKeys = localEntries.map((entry) => entry.relativeSyncKey);
   const deletionKeys = resolveIntentionalDeletions({
     resetToRemote,
@@ -447,10 +455,12 @@ async function doPull(
     cloneReset: journal?.cloneReset,
   });
 
-  await migrateAndLogSkillArtifacts();
+  if (activeHostKind() === "cursor") {
+    await migrateAndLogSkillArtifacts();
+  }
   await applyExtensionsFromClone(context, clone.clonePath, clone.identity.basePath, logger);
 
-  if (importChat && plan.chatRaw !== undefined) {
+  if (activeHostKind() === "cursor" && importChat && plan.chatRaw !== undefined) {
     progress.report({ message: "Importing chat backup…" });
     await pullChatCollectionFromRemoteFiles(
       context,
@@ -541,7 +551,11 @@ async function applyExtensionsFromClone(
   basePath: string,
   logger: vscode.OutputChannel
 ): Promise<void> {
-  const nested = cloneAbsForSyncKey(clonePath, basePath, "cursor-user/extensions.json");
+  const nested = cloneAbsForSyncKey(
+    clonePath,
+    basePath,
+    extensionListSyncKey()
+  );
   let content: string | undefined;
   try {
     content = await fs.readFile(nested, "utf8");
@@ -553,7 +567,7 @@ async function applyExtensionsFromClone(
   }
   await syncExtensionsFromRemoteFiles(
     context,
-    { "cursor-user/extensions.json": content },
+    { [extensionListSyncKey()]: content },
     logger
   );
 }
@@ -562,7 +576,7 @@ async function chatImportNeeded(
   context: vscode.ExtensionContext,
   plan: PullReplacePlan
 ): Promise<boolean> {
-  if (!isChatSyncEnabled() || plan.chatRaw === undefined) {
+  if (activeHostKind() !== "cursor" || !isChatSyncEnabled() || plan.chatRaw === undefined) {
     return false;
   }
   const fingerprint = await computeChatSyncLocalFingerprint();

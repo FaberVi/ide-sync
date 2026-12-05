@@ -379,12 +379,12 @@ export async function executeVerifyChatImport(
     }
     if (!verifyChecksAllOk(checks)) {
       vscode.window.showErrorMessage(
-        `Chat import verify failed (${checks.filter((c) => c.status === "FAIL").length} FAIL). See Cursor Sync output.`
+        `Chat import verify failed (${checks.filter((c) => c.status === "FAIL").length} FAIL). See IDE Sync output.`
       );
       return;
     }
     vscode.window.showInformationMessage(
-      `Chat import verify passed (${checks.length} check${checks.length === 1 ? "" : "s"}). See Cursor Sync output.`
+      `Chat import verify passed (${checks.length} check${checks.length === 1 ? "" : "s"}). See IDE Sync output.`
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import type { SyncDestination, SyncState } from "../types.js";
+import { readSyncSetting, updateSyncSetting } from "../ide-config.js";
 
 export const DEFAULT_REPO_BRANCH = "main";
 export const DEFAULT_REPO_BASE_PATH = "cursor-sync";
@@ -12,22 +13,20 @@ export interface DestinationSettings {
 }
 
 export function readDestinationSettings(): DestinationSettings {
-  const config = vscode.workspace.getConfiguration("cursorSync");
   return {
     type: "repo",
-    repo: (config.get<string>("destination.repo") ?? "").trim(),
+    repo: (readSyncSetting<string>("destination.repo") ?? "").trim(),
     branch:
-      (config.get<string>("destination.branch") ?? DEFAULT_REPO_BRANCH).trim() ||
+      (readSyncSetting<string>("destination.branch") ?? DEFAULT_REPO_BRANCH).trim() ||
       DEFAULT_REPO_BRANCH,
     path: normalizeBasePath(
-      config.get<string>("destination.path") ?? DEFAULT_REPO_BASE_PATH
+      readSyncSetting<string>("destination.path") ?? DEFAULT_REPO_BASE_PATH
     ),
   };
 }
 
 export function isLegacyGistConfigured(): boolean {
-  const config = vscode.workspace.getConfiguration("cursorSync");
-  const typeRaw = (config.get<string>("destination.type") ?? "repo").trim();
+  const typeRaw = (readSyncSetting<string>("destination.type") ?? "repo").trim();
   return typeRaw === "gist";
 }
 
@@ -64,25 +63,24 @@ export type DestinationSettingsPatch = Partial<{
 export async function persistDestinationSettings(
   patch: DestinationSettingsPatch
 ): Promise<DestinationSettings> {
-  const config = vscode.workspace.getConfiguration("cursorSync");
   const current = readDestinationSettings();
 
   if (patch.repo !== undefined) {
     const repo = patch.repo.trim();
     if (repo !== current.repo) {
-      await config.update("destination.repo", repo, vscode.ConfigurationTarget.Global);
+      await updateSyncSetting("destination.repo", repo);
     }
   }
   if (patch.branch !== undefined) {
     const branch = patch.branch.trim() || DEFAULT_REPO_BRANCH;
     if (branch !== current.branch) {
-      await config.update("destination.branch", branch, vscode.ConfigurationTarget.Global);
+      await updateSyncSetting("destination.branch", branch);
     }
   }
   if (patch.path !== undefined) {
     const path = normalizeBasePath(patch.path);
     if (path !== current.path) {
-      await config.update("destination.path", path, vscode.ConfigurationTarget.Global);
+      await updateSyncSetting("destination.path", path);
     }
   }
 

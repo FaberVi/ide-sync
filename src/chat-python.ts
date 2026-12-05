@@ -2,6 +2,7 @@ import { spawn, execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
 import { registerLivePythonProcess } from "./sync-abort.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import {
   resolvePythonInterpreterForSqlite,
   type PythonSqliteInterpreter,
@@ -15,8 +16,7 @@ const PROBE_TIMEOUT_MS = 5000;
 
 /** User-global override only; workspace/folder pythonPath cannot redirect execution. */
 export function getUserPythonPath(): string | undefined {
-  const inspect = vscode.workspace
-    .getConfiguration("cursorSync")
+  const inspect = getSyncConfiguration()
     .inspect?.<string>("chatImport.pythonPath");
   const configured = inspect?.globalValue?.trim();
   return configured || undefined;

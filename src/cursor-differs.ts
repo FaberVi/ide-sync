@@ -1,4 +1,5 @@
-import type * as vscode from "vscode";
+import * as vscode from "vscode";
+import { detectSyncHost } from "./host-kind.js";
 import {
   computeChatSyncLocalFingerprint,
   isChatSyncEnabled,
@@ -92,7 +93,8 @@ export async function computeCursorDiffers(
   const cloneHashes = await hashCloneSyncFiles(clonePath, basePath);
   let cursorDiffers = listHashDiffs(localHashes, cloneHashes).length > 0;
 
-  if (isChatSyncEnabled()) {
+  const host = detectSyncHost(vscode.env.appName);
+  if (host === "cursor" && isChatSyncEnabled()) {
     const fingerprint = await computeChatSyncLocalFingerprint();
     const stored = await readStoredChatSyncFingerprint(context);
     const cloneChat = await readCloneChatRaw(clonePath, basePath);

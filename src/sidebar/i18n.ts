@@ -1,12 +1,14 @@
 import * as vscode from "vscode";
 import { EN } from "./i18n-en.js";
 import { IT } from "./i18n-it.js";
+import { getSyncConfiguration } from "../ide-config.js";
 
 export type UiLanguage = "en" | "it";
 
 export type MessageKey =
   | "tabSync"
   | "tabChats"
+  | "chatsHostUnavailable"
   | "tabSettings"
   | "synced"
   | "notSynced"
@@ -306,8 +308,7 @@ const TIER_KEYS = {
 
 export function readUiLanguage(): UiLanguage {
   try {
-    const raw = vscode.workspace
-      ?.getConfiguration("cursorSync")
+    const raw = getSyncConfiguration()
       ?.get<string>("ui.language");
     if (raw === "it" || raw === "en") {
       return raw;

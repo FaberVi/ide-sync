@@ -5,6 +5,7 @@ import {
 } from "./sync-skill-folders.js";
 import { CURSOR_CHAT_SYNC_KEY } from "./chat-sync-collection.js";
 import { CURSOR_CHAT_GIST_FILE_NAME } from "./chat-bundle-format.js";
+import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
 
 const MANIFEST_NAME = "manifest.json";
 
@@ -39,10 +40,7 @@ export function cloneDiffPathToSyncKey(
     return undefined;
   }
   const rest = posix.slice(prefix.length);
-  if (!rest.startsWith("cursor-user/") && !rest.startsWith("dot-cursor/")) {
-    if (rest === MANIFEST_NAME || rest === CURSOR_CHAT_GIST_FILE_NAME) {
-      return undefined;
-    }
+  if (!SYNC_KEY_PREFIXES.some((keyPrefix) => rest.startsWith(keyPrefix))) {
     return undefined;
   }
   if (rest === CURSOR_CHAT_SYNC_KEY || rest.endsWith(`/${MANIFEST_NAME}`)) {
@@ -70,11 +68,10 @@ export function displayNamesForSyncKeys(keys: readonly string[]): string[] {
 }
 
 function conflictPathTail(syncKey: string): string {
-  if (syncKey.startsWith("dot-cursor/")) {
-    return syncKey.slice("dot-cursor/".length);
-  }
-  if (syncKey.startsWith("cursor-user/")) {
-    return syncKey.slice("cursor-user/".length);
+  for (const prefix of SYNC_KEY_PREFIXES) {
+    if (syncKey.startsWith(prefix)) {
+      return syncKey.slice(prefix.length);
+    }
   }
   return syncKey;
 }

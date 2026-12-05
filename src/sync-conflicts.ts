@@ -1,5 +1,6 @@
 import { CURSOR_CHAT_SYNC_KEY } from "./chat-sync-collection.js";
 import { isToggleOffPreservedSyncKey } from "./paths.js";
+import { stripSyncKeyPrefix } from "./sync-prefixes.js";
 import type { PullReplacePlan } from "./sync-copy.js";
 import type {
   ConflictEntry,
@@ -20,13 +21,7 @@ export function isConflictExcludedKey(key: string): boolean {
 }
 
 export function conflictDisplayPath(syncKey: string): string {
-  if (syncKey.startsWith("dot-cursor/")) {
-    return syncKey.slice("dot-cursor/".length);
-  }
-  if (syncKey.startsWith("cursor-user/")) {
-    return syncKey.slice("cursor-user/".length);
-  }
-  return syncKey;
+  return stripSyncKeyPrefix(syncKey);
 }
 
 export function classifyPullConflicts(input: {

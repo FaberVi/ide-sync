@@ -1,3 +1,4 @@
 {
-  "cursorSync.refreshSyncStatus.title": "Cursor Sync: Refresh sync status"
+  "cursorSync.refreshSyncStatus.title": "IDE Sync: Refresh sync status",
+  "ideSync.refreshSyncStatus.title": "IDE Sync: Refresh sync status"
 }

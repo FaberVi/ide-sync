@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as vscode from "vscode";
 import { resolveSyncRoots } from "./paths.js";
+import { activeHostKind, resolveDevinLayout } from "./host-profile.js";
 import { revealFsPathInOs } from "./reveal-fs-path.js";
 import { t } from "./sidebar/i18n.js";
 
@@ -13,6 +14,21 @@ interface FolderTarget {
 }
 
 function listCursorDataFolders(): FolderTarget[] {
+  if (activeHostKind() === "devin") {
+    const layout = resolveDevinLayout();
+    return [
+      {
+        id: "cursorUser",
+        fsPath: layout.ideUser,
+        label: "Devin User",
+      },
+      {
+        id: "dotCursor",
+        fsPath: layout.agentDir,
+        label: "Devin agent config",
+      },
+    ];
+  }
   const roots = resolveSyncRoots();
   return [
     {

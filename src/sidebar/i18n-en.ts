@@ -1,9 +1,10 @@
 import type { MessageKey } from "./i18n.js";
 
-/** English UI strings for the Cursor Sync sidebar. */
+/** English UI strings for the IDE Sync sidebar. */
 export const EN: Record<MessageKey, string> = {
   tabSync: "Sync",
   tabChats: "Chats",
+  chatsHostUnavailable: "Chat sync runs in Cursor. This IDE does not read or write chat databases.",
   tabSettings: "Settings",
   synced: "Synced",
   notSynced: "Not Synced",
@@ -252,7 +253,7 @@ export const EN: Record<MessageKey, string> = {
   fileChangeIncoming: "Incoming",
   syncTabBadge: "!",
   conflictsPendingReopen: "{n} conflict(s) waiting — reopen tab",
-  conflictPanelTitle: "Cursor Sync: Conflicts",
+  conflictPanelTitle: "IDE Sync: Conflicts",
   keepAllLocal: "Keep all local",
   keepAllRemote: "Keep all remote",
   keepLocal: "Local",
@@ -267,12 +268,12 @@ export const EN: Record<MessageKey, string> = {
   conflictBothModified: "Both modified",
   conflictDeletedRemote: "Deleted on remote",
   conflictDeletedLocal: "Deleted locally",
-  conflictsResolveToast: "Resolve conflicts in the Cursor Sync editor tab.",
+  conflictsResolveToast: "Resolve conflicts in the IDE Sync editor tab.",
   openConflictTab: "Open tab",
-  syncConfirmTitleSyncNow: "Cursor Sync: Review Sync Now",
-  syncConfirmTitlePull: "Cursor Sync: Review Pull",
-  syncConfirmTitleReset: "Cursor Sync: Review Reset",
-  syncConfirmTitleChatsOnly: "Cursor Sync: Review chat import",
+  syncConfirmTitleSyncNow: "IDE Sync: Review Sync Now",
+  syncConfirmTitlePull: "IDE Sync: Review Pull",
+  syncConfirmTitleReset: "IDE Sync: Review Reset",
+  syncConfirmTitleChatsOnly: "IDE Sync: Review chat import",
   syncConfirmSubtitleSyncNow:
     "Origin is ahead. Local-only files stay on this machine. Leftover local changes can be pushed in this same run.",
   syncConfirmSubtitlePull:

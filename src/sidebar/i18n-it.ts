@@ -1,9 +1,10 @@
 import type { MessageKey } from "./i18n.js";
 
-/** Italian UI strings for the Cursor Sync sidebar. */
+/** Italian UI strings for the IDE Sync sidebar. */
 export const IT: Record<MessageKey, string> = {
   tabSync: "Sync",
   tabChats: "Chat",
+  chatsHostUnavailable: "La sincronizzazione delle chat funziona in Cursor. Questo IDE non legge né scrive i database delle chat.",
   tabSettings: "Impostazioni",
   synced: "Sincronizzato",
   notSynced: "Non sincronizzato",
@@ -252,7 +253,7 @@ export const IT: Record<MessageKey, string> = {
   fileChangeIncoming: "In arrivo",
   syncTabBadge: "!",
   conflictsPendingReopen: "{n} conflitti in attesa — riapri scheda",
-  conflictPanelTitle: "Cursor Sync: Conflitti",
+  conflictPanelTitle: "IDE Sync: Conflitti",
   keepAllLocal: "Tieni tutto locale",
   keepAllRemote: "Tieni tutto remoto",
   keepLocal: "Locale",
@@ -267,12 +268,12 @@ export const IT: Record<MessageKey, string> = {
   conflictBothModified: "Entrambi modificati",
   conflictDeletedRemote: "Eliminato sul remoto",
   conflictDeletedLocal: "Eliminato in locale",
-  conflictsResolveToast: "Risolvi i conflitti nella scheda editor Cursor Sync.",
+  conflictsResolveToast: "Risolvi i conflitti nella scheda editor IDE Sync.",
   openConflictTab: "Apri scheda",
-  syncConfirmTitleSyncNow: "Cursor Sync: Riepilogo Sincronizza ora",
-  syncConfirmTitlePull: "Cursor Sync: Riepilogo Pull",
-  syncConfirmTitleReset: "Cursor Sync: Riepilogo Reset",
-  syncConfirmTitleChatsOnly: "Cursor Sync: Riepilogo import chat",
+  syncConfirmTitleSyncNow: "IDE Sync: Riepilogo Sincronizza ora",
+  syncConfirmTitlePull: "IDE Sync: Riepilogo Pull",
+  syncConfirmTitleReset: "IDE Sync: Riepilogo Reset",
+  syncConfirmTitleChatsOnly: "IDE Sync: Riepilogo import chat",
   syncConfirmSubtitleSyncNow:
     "Origin è avanti. I file solo-locali restano su questa macchina. Le modifiche locali residue possono essere inviate nello stesso run.",
   syncConfirmSubtitlePull:

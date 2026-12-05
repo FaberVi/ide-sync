@@ -5,6 +5,7 @@ import { getLogger } from "./diagnostics.js";
 import { createBackup, pruneOldBackups, rollbackFromBackup } from "./rollback.js";
 import { computeArtifactChecksum } from "./transcript-bundle.js";
 import { accessPathOutcome } from "./transcripts-sqlite.js";
+import { getSyncConfiguration } from "./ide-config.js";
 import type {
   DelayedWritebackHandle,
   RestoreOperation,
@@ -45,7 +46,7 @@ export async function previewAndApplyImportPlan(
         );
 
         if (sidebarMerged) {
-          const config = vscode.workspace.getConfiguration("cursorSync");
+          const config = getSyncConfiguration();
           const autoReload = config.get<boolean>("transcripts.autoReloadAfterImport") ?? false;
           if (autoReload) {
             await stateOutcome.delayedWriteback?.complete();
@@ -187,7 +188,7 @@ export async function previewAndApplyImportPlan(
   );
 
   if (sidebarMerged) {
-    const config = vscode.workspace.getConfiguration("cursorSync");
+    const config = getSyncConfiguration();
     const autoReload = config.get<boolean>("transcripts.autoReloadAfterImport") ?? false;
     if (autoReload) {
       await delayedWritebackHandle?.complete();
