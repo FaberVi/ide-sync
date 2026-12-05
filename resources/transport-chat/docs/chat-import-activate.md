@@ -92,7 +92,7 @@ IDE bridge only — **no `state.vscdb` writes** on import (`restoreChatBundle` d
 | `cursorSync.verifyChatImport` | Disk + optional activation verify |
 | `cursorSync.loadChatLocal` | Alias of import bundle |
 
-Source: [cursor-sync](https://github.com/Marcelo-Barella/cursor-sync) `src/chat-import-activate.ts`, `src/chat-import-activate-watcher.ts`, `src/chat-persistence.ts`.
+Source: [ide-sync](https://github.com/FaberVi/ide-sync) `src/chat-import-activate.ts`, `src/chat-import-activate-watcher.ts`, `src/chat-persistence.ts`.
 
 ## Import flags (CLI)
 
@@ -243,4 +243,4 @@ Hook env: `CURSOR_IMPORT_MANIFEST`, `CURSOR_IMPORT_COMPOSER_ID`, `CURSOR_IMPORT_
 | `~/.cursor/skills/transport-chat/SKILL.md` | Agent workflow (two phases) |
 | `~/.cursor/skills/transport-chat/scripts/cursor_chat_io.py` | Disk import, verify, orchestration |
 | `~/.cursor/skills/transport-chat/scripts/cursor_composer_bridge.py` | Bridge entrypoint |
-| [cursor-sync](https://github.com/Marcelo-Barella/cursor-sync) | Extension source of truth |
+| [ide-sync](https://github.com/FaberVi/ide-sync) | Extension source of truth |

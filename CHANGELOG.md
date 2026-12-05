@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+- README and docs describe IDE Sync as a standalone multi-IDE product (no upstream fork references)
+- Transport-chat bundled docs point at [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync)
+
+### Fixed
+- Devin Desktop Settings tab hides Cursor-only chat sync and chat import controls; the webview cannot change those keys on Devin
+- Reset Extension State clears every contributed `ideSync` / `cursorSync` key, including `syncExtensions.*`, `chatImport.*`, and `transcripts.*`
+
 ## v3.0.0
 
 ### Added

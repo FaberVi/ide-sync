@@ -168,4 +168,4 @@ Global backup: `globalStorage/state.vscdb.sync.backup`
 
 ## Upstream sync
 
-**Source of truth for disk/`state.vscdb`:** this skill’s `scripts/`. When ChatBundle format changes, update Python here first, then align [cursor-sync](https://github.com/Marcelo-Barella/cursor-sync) TypeScript types and `src/chat-transport-scripts.ts`, then run `test_import_roundtrip.sh`.
+**Source of truth for disk/`state.vscdb`:** this skill’s `scripts/`. When ChatBundle format changes, update Python here first, then align [ide-sync](https://github.com/FaberVi/ide-sync) TypeScript types and `src/chat-transport-scripts.ts`, then run `test_import_roundtrip.sh`.

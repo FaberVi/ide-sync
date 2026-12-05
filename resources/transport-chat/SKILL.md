@@ -1,32 +1,32 @@
 ---
 name: transport-chat
-description: (DEPRECATED standalone skill) Reference docs for transport-chat Python scripts now bundled inside the Cursor Sync extension. Use the Cursor Sync Chats sidebar tab instead of invoking a /transport-chat workflow.
+description: (DEPRECATED standalone skill) Reference docs for transport-chat Python scripts now bundled inside the IDE Sync extension. Use the IDE Sync Chats sidebar tab instead of invoking a /transport-chat workflow.
 ---
 
 # Transport chat (bundled tooling, not a skill)
 
-> **v0.7.0 deprecation notice.** Starting with Cursor Sync 0.7.0 the Python scripts in this directory ship inside the extension VSIX (`<extensionPath>/resources/transport-chat/scripts/`). The standalone `~/.cursor/skills/transport-chat/` install was removed (see CHANGELOG). This file remains as reference documentation. Agents should drive transport via the **Chats tab** in the Cursor Sync sidebar, not via a `/transport-chat` workflow.
+> **v0.7.0 deprecation notice.** Starting with IDE Sync 0.7.0 the Python scripts in this directory ship inside the extension VSIX (`<extensionPath>/resources/transport-chat/scripts/`). The standalone `~/.cursor/skills/transport-chat/` install was removed (see CHANGELOG). This file remains as reference documentation. Agents should drive transport via the **Chats tab** in the IDE Sync sidebar, not via a `/transport-chat` workflow.
 
 Move a single Cursor conversation between workspaces: **transcripts**, **`store.db`**, **sidebar state** (`state.vscdb`), and **IDE activation** (`composer.createComposer`).
 
-**Works with [Cursor Sync](https://github.com/Marcelo-Barella/cursor-sync):** disk and SQLite writes stay in these Python scripts; the extension only talks to the IDE (commands, `pending.json` / `result.json` watcher) and orchestrates them via `src/chat-transport-scripts.ts:runPythonDiskImport`.
+**Works with [IDE Sync](https://github.com/FaberVi/ide-sync):** disk and SQLite writes stay in these Python scripts; the extension only talks to the IDE (commands, `pending.json` / `result.json` watcher) and orchestrates them via `src/chat-transport-scripts.ts:runPythonDiskImport`.
 
-**Requirements:** Python 3 on `PATH` (or `cursorSync.chatImport.pythonPath`). **Cursor Sync** installed on the destination workspace for Phase B. Each workspace opened in Cursor at least once (`~/.cursor/projects/`, `workspaceStorage/`).
+**Requirements:** Python 3 on `PATH` (or `cursorSync.chatImport.pythonPath`). **IDE Sync** installed on the destination workspace for Phase B. Each workspace opened in Cursor at least once (`~/.cursor/projects/`, `workspaceStorage/`).
 
 ## Responsibility split (mandatory)
 
 | Concern | Owner | Must not |
 |---------|--------|----------|
-| **Disk restore** — transcripts, `store.db`, **`state.vscdb` merge** | **transport-chat** (`cursor_chat_io.py`, `transport_chat.py`) | Cursor Sync must not write `state.vscdb` on import (it delegates to these scripts) |
-| **IDE activation** — `composer.createComposer`, `pending.json`, `result.json` | **Cursor Sync** extension | Python must not call `executeCommand`; bridge only **stages** `pending.json` for headless CLI |
-| **Export bundle build (read-only)** | Agent runs `cursor_chat_io.py export` or Cursor Sync export commands (read `state.vscdb` only) | — |
+| **Disk restore** — transcripts, `store.db`, **`state.vscdb` merge** | **transport-chat** (`cursor_chat_io.py`, `transport_chat.py`) | IDE Sync must not write `state.vscdb` on import (it delegates to these scripts) |
+| **IDE activation** — `composer.createComposer`, `pending.json`, `result.json` | **IDE Sync** extension | Python must not call `executeCommand`; bridge only **stages** `pending.json` for headless CLI |
+| **Export bundle build (read-only)** | Agent runs `cursor_chat_io.py export` or IDE Sync export commands (read `state.vscdb` only) | — |
 
 ```text
 Phase A (disk)     →  transport-chat Python  →  transcripts + store.db + state.vscdb
-Phase B (IDE)      →  Cursor Sync extension  →  createComposer + result.json
+Phase B (IDE)      →  IDE Sync extension  →  createComposer + result.json
 ```
 
-Headless `import --activate` still runs Phase A in Python and **stages** activation; with Cursor Sync installed, the extension watcher completes Phase B without the Python bridge calling the IDE.
+Headless `import --activate` still runs Phase A in Python and **stages** activation; with IDE Sync installed, the extension watcher completes Phase B without the Python bridge calling the IDE.
 
 **All disk tooling lives under this skill** (no `cursor-sync` repo `scripts/` copies):
 
@@ -42,12 +42,12 @@ TRANSPORT="${SCRIPTS}/transport_chat.py"
 |--------|------|
 | `transport_chat.py` | **Full workflow** — `pick`, `resolve`, `backup-global`, `run` |
 | `cursor_chat_io.py` | Low-level `list`, `export`, `import`, `verify`, `inspect` — **only writer for `state.vscdb` on import** |
-| `cursor_composer_bridge.py` | Stages `pending.json` / optional hook (headless); does **not** replace Cursor Sync IDE bridge |
+| `cursor_composer_bridge.py` | Stages `pending.json` / optional hook (headless); does **not** replace IDE Sync IDE bridge |
 | `test_import_roundtrip.sh` | Integration test (fixture or live export) |
 | `test_extension_import_roundtrip.sh` | CLI + extension manual checklist |
 | `build_golden_store.sh` | Rebuild `resources/golden-chat-store.template.db` |
 
-**Docs:** [reference.md](reference.md), [docs/chat-import-activate.md](docs/chat-import-activate.md). Extension: [cursor-sync `docs/chat-import-activate.md`](https://github.com/Marcelo-Barella/cursor-sync/blob/main/docs/chat-import-activate.md).
+**Docs:** [reference.md](reference.md), [docs/chat-import-activate.md](docs/chat-import-activate.md). Extension: [cursor-sync `docs/chat-import-activate.md`](https://github.com/FaberVi/ide-sync/blob/main/docs/chat-import-activate.md).
 
 ## Data layers (four)
 
@@ -56,15 +56,15 @@ TRANSPORT="${SCRIPTS}/transport_chat.py"
 | 1. Transcripts | `~/.cursor/projects/<project>/agent-transcripts/<uuid>/*.jsonl` | Python | History on disk |
 | 2. Store | `~/.cursor/chats/<md5(workspace-path)>/<uuid>/store.db` | Python | Composer runtime blobs |
 | 3. Sidebar | `state.vscdb` → `composer.composerHeaders` / `composer.composerData` | **Python only** | Row in chat list |
-| 4. Activation | `composer.createComposer` via **Cursor Sync** | Extension | **Content loads in IDE** |
+| 4. Activation | `composer.createComposer` via **IDE Sync** | Extension | **Content loads in IDE** |
 
 Layers 1–3 = `import` (no `--activate`). Layer 4 = extension or staged `pending.json` + `result.json`.
 
 ## Prerequisites (tell user when relevant)
 
-- **Cursor Sync** on the destination workspace for reliable Phase B (Command Palette: **Import Chat Bundle (Activate)**).
+- **IDE Sync** on the destination workspace for reliable Phase B (Command Palette: **Import Chat Bundle (Activate)**).
 - Extension import commands call **`cursor_chat_io.py import`** for disk (including `state.vscdb`); activation is in-process in the extension (`skipPythonBridge`).
-- **`CURSOR_COMPOSER_BRIDGE_COMMAND`** — only for headless `import --activate` without Cursor Sync; stdout `{"composerId":"<uuid>"}`. Not needed when the extension is active.
+- **`CURSOR_COMPOSER_BRIDGE_COMMAND`** — only for headless `import --activate` without IDE Sync; stdout `{"composerId":"<uuid>"}`. Not needed when the extension is active.
 - Stock Cursor CLI cannot run `executeCommand`; the Python bridge **stages only** (exit 2) unless the extension or hook writes `result.json`.
 - **Export quality:** if `export` warns the UUID is **not in `composer.composerHeaders`**, activation may be weak; re-export after the chat appears in the source sidebar.
 - **Cross-workspace `store.db`:** copied as-is (v1); see [docs/chat-import-activate.md](docs/chat-import-activate.md).
@@ -121,7 +121,7 @@ Track progress:
 - [ ] Export bundle + inspect
 - [ ] Phase A: disk import (Cursor quit recommended) — Python only
 - [ ] Phase A: disk verify (all [OK])
-- [ ] Phase B: activation (Cursor open on DEST) — Cursor Sync extension
+- [ ] Phase B: activation (Cursor open on DEST) — IDE Sync extension
 - [ ] Phase B: post-activate verify (activation.result OK)
 - [ ] User: Reload Window on destination
 ```
@@ -148,7 +148,7 @@ python3 "$TRANSPORT" run \
 
 Bundle default: `/tmp/chat-transport-<uuid>.json`. Flags: `--skip-backup`, `--dry-run`, `--activate-strict`, `--allow-cursor-running`.
 
-**Or use Cursor Sync after Phase A:** **Import Chat Bundle (Activate)** with the same bundle path (extension runs Phase B only if disk was already imported via Python).
+**Or use IDE Sync after Phase A:** **Import Chat Bundle (Activate)** with the same bundle path (extension runs Phase B only if disk was already imported via Python).
 
 #### Manual steps (same as `run`, for debugging)
 
@@ -182,7 +182,7 @@ python3 "$CHAT_IO" verify \
 **Phase B** (activation, Cursor open on dest — **extension or staged pending**):
 
 ```bash
-# Stages pending.json; Cursor Sync watcher should write result.json:
+# Stages pending.json; IDE Sync watcher should write result.json:
 python3 "$CHAT_IO" import "$BUNDLE" \
   --workspace-folder "$DEST_WS" \
   --target-project "$DEST_PROJECT" \
@@ -192,7 +192,7 @@ python3 "$CHAT_IO" import "$BUNDLE" \
 python3 "$CHAT_IO" verify ... --post-activate
 ```
 
-If `activation.result` is **PENDING**: Reload Window on dest → **Cursor Sync: Import Chat Bundle (Activate)** with the same bundle path.
+If `activation.result` is **PENDING**: Reload Window on dest → **IDE Sync: Import Chat Bundle (Activate)** with the same bundle path.
 
 #### After both phases
 
@@ -210,7 +210,7 @@ If `activation.result` is **PENDING**: Reload Window on dest → **Cursor Sync: 
 | Use skill scripts only | `${SCRIPTS}/` — never `cursor-sync` repo scripts for disk/`state.vscdb` |
 | Backup first | `transport_chat.py backup-global` or Gate 4 checklist |
 | Default import-v2 | Unless user wants files only, run Phase A + B |
-| **Disk vs IDE** | Phase A: Python only. Phase B: Cursor Sync (or staged `pending.json` + extension watcher) |
+| **Disk vs IDE** | Phase A: Python only. Phase B: IDE Sync (or staged `pending.json` + extension watcher) |
 | Quit vs open | Phase A: Cursor **quit** when possible; Phase B: Cursor **open** on dest |
 | No assumed chat | Do not reuse an old `/tmp` bundle unless the user chose it again |
 | Exact paths | `--workspace-folder` must match `resolve` `folderFsPath` |
@@ -221,7 +221,7 @@ If `activation.result` is **PENDING**: Reload Window on dest → **Cursor Sync: 
 
 | Issue | Action |
 |-------|--------|
-| Sidebar OK, **content never loads** | Phase B + Cursor Sync Activate on dest |
+| Sidebar OK, **content never loads** | Phase B + IDE Sync Activate on dest |
 | `activation.result` PENDING | Reload dest; **Import Chat Bundle (Activate)**; extension writes `result.json` |
 | Chat not in sidebar | Phase A with Cursor quit; Reload; re-run Python `import` (not extension disk path) |
 | Global verify FAIL while Cursor running | Quit Cursor, `run --disk-only` then activation again |
@@ -241,4 +241,4 @@ WORKSPACE=/tmp/cursor-transport-test \
 "${SCRIPTS}/build_golden_store.sh"
 ```
 
-When ChatBundle format changes: update `cursor_chat_io.py` / `cursor_composer_bridge.py` in this skill first, then align TypeScript types in [cursor-sync](https://github.com/Marcelo-Barella/cursor-sync) (`src/chat-persistence.ts`, `src/chat-partial-state.ts`), then re-run tests in both places.
+When ChatBundle format changes: update `cursor_chat_io.py` / `cursor_composer_bridge.py` in this skill first, then align TypeScript types in [cursor-sync](https://github.com/FaberVi/ide-sync) (`src/chat-persistence.ts`, `src/chat-partial-state.ts`), then re-run tests in both places.

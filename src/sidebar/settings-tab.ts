@@ -4,6 +4,8 @@ import { resolveScheduleInterval } from "../schedule-interval.js";
 import { readDestinationSettings } from "../remote/destination.js";
 import { readUiLanguage, t, pullUpdatePolicyLabel, type UiLanguage } from "./i18n.js";
 import { getSyncConfiguration } from "../ide-config.js";
+import type { SyncHostKind } from "../host-kind.js";
+import { activeHostKind } from "../host-profile.js";
 
 /** Extension settings exposed in the sidebar Settings tab (persisted globally). */
 export const SIDEBAR_SETTING_KEYS = [
@@ -30,6 +32,40 @@ export const SIDEBAR_SETTING_KEYS = [
 ] as const;
 
 export type SidebarSettingKey = (typeof SIDEBAR_SETTING_KEYS)[number];
+
+/** Cursor-only controls (hidden on Devin Desktop). */
+export const CURSOR_ONLY_SIDEBAR_SETTING_KEYS = [
+  "chats.syncEnabled",
+  "chats.syncOnlyFullBackups",
+  "chats.pullUpdates",
+  "chats.pullUpdatePolicy",
+  "chatImport.activateDefault",
+  "chatImport.activateStrict",
+  "chatImport.useProtobufHydration",
+  "chatImport.useIdeHydration",
+  "chatImport.strictDiskGates",
+  "chatImport.bridgeWaitResultSeconds",
+  "transcripts.autoReloadAfterImport",
+  "chatImport.pythonPath",
+] as const satisfies readonly SidebarSettingKey[];
+
+const CURSOR_ONLY_SET = new Set<string>(CURSOR_ONLY_SIDEBAR_SETTING_KEYS);
+
+export function sidebarSettingKeysForHost(host: SyncHostKind): readonly SidebarSettingKey[] {
+  if (host === "cursor") {
+    return SIDEBAR_SETTING_KEYS;
+  }
+  return SIDEBAR_SETTING_KEYS.filter((key) => !CURSOR_ONLY_SET.has(key));
+}
+
+function assertSettingAllowedOnHost(key: string): void {
+  if (activeHostKind() === "cursor") {
+    return;
+  }
+  if (CURSOR_ONLY_SET.has(key)) {
+    throw new Error(`Setting key not available on this host: ${key}`);
+  }
+}
 
 export type SettingsTabValues = Record<SidebarSettingKey, boolean | number | string>;
 
@@ -78,6 +114,7 @@ export async function updateSettingValue(
   if (!(SIDEBAR_SETTING_KEYS as readonly string[]).includes(key)) {
     throw new Error(`Setting key not allowed from sidebar: ${key}`);
   }
+  assertSettingAllowedOnHost(key);
   const settingKey = key as SidebarSettingKey;
   const cfg = getSyncConfiguration();
 
@@ -152,7 +189,12 @@ export async function updateSettingValue(
   await cfg.update(settingKey, next, vscode.ConfigurationTarget.Global);
 }
 
-export function renderSettingsPane(values: SettingsTabValues): string {
+export function renderSettingsPane(
+  values: SettingsTabValues,
+  hostKind: SyncHostKind = activeHostKind()
+): string {
+  const showCursorChatSettings = hostKind === "cursor";
+
   function checkbox(id: SidebarSettingKey, label: string, checked: boolean): string {
     return `<div class="settings-row settings-row-check">
       <label class="settings-label">
@@ -238,7 +280,9 @@ export function renderSettingsPane(values: SettingsTabValues): string {
       <div class="settings-hint">${escapeHtml(t("mcpSyncHint"))}</div>
     </div>
   </div>
-  <div class="section">
+  ${
+    showCursorChatSettings
+      ? `<div class="section">
     <div class="section-header">${escapeHtml(t("chatSync"))}</div>
     <div class="settings-list">
       ${checkbox("chats.syncEnabled", t("includeChats"), Boolean(values["chats.syncEnabled"]))}
@@ -275,6 +319,8 @@ export function renderSettingsPane(values: SettingsTabValues): string {
       </div>
       <div class="settings-hint">${escapeHtml(t("pythonPathHint"))}</div>
     </div>
-  </div>
+  </div>`
+      : ""
+  }
 </div>`;
 }

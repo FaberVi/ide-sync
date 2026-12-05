@@ -1,6 +1,6 @@
 # IDE Sync
 
-Community fork of [**Cursor Sync**](https://github.com/Marcelo-Barella/cursor-sync) by [Marcelo Barella](https://github.com/Marcelo-Barella). Maintained by **Vincenzo Fabiano** ([FaberVi/ide-sync](https://github.com/FaberVi/ide-sync)). The marketplace name is **IDE Sync**; the extension id stays `fabervi.cursor-sync`.
+**IDE Sync** syncs user settings, skills, rules, and extension lists across machines for **Cursor** and **Devin Desktop**, using a private GitHub repository. Repository: [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync). Maintained by **Vincenzo Fabiano**. The marketplace name is **IDE Sync**; the extension id stays `fabervi.cursor-sync` (npm package `cursor-sync`).
 
 Sync the IDE you are running. **Cursor** syncs user settings and selected `~/.cursor` assets. **Devin Desktop** syncs its User folder and the agent files listed in `ideSync.devin.enabledPaths`. Both use a **private GitHub repository** and a local `git` clone, with manual push/pull and optional scheduled sync. Cursor also has a **Chats** sidebar. Devin leaves chat databases on the machine.
 
@@ -9,15 +9,6 @@ Sync the IDE you are running. **Cursor** syncs user settings and selected `~/.cu
 **Highlights (2.2.x):** sync review panel, local deletion replay, Windows lock recovery, live files tracked count, Italian UI.
 
 Current version: **3.0.0**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Cursor or Devin Desktop 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
-
-## Upstream
-
-| | |
-|---|---|
-| Original project | [Marcelo-Barella/cursor-sync](https://github.com/Marcelo-Barella/cursor-sync) |
-| Original author | Marcelo Barella |
-| This fork | [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync) |
-| Maintainer | Vincenzo Fabiano |
 
 ## Build and Install
 
@@ -35,8 +26,6 @@ git clone https://github.com/FaberVi/ide-sync.git
 cd ide-sync
 pnpm install
 ```
-
-Upstream repository: `git clone https://github.com/Marcelo-Barella/cursor-sync.git`
 
 ### 2. Build the VSIX package
 
@@ -259,8 +248,8 @@ Failed pull/import rolls back partial file writes from automatic backups (last t
 
 ## Reset
 
-**Reset Extension State** clears the token, remote linkage, local git clone, cached extension list, and resets core sync settings to defaults (extension auto-install/uninstall settings are preserved).
+**Reset Extension State** clears the token, remote linkage, local git clone, cached extension list, and resets all `ideSync` / `cursorSync` settings (including chat import, chat sync, extension install policy, and Devin path globs) to contributed defaults.
 
 ## License
 
-MIT — see upstream [Marcelo-Barella/cursor-sync](https://github.com/Marcelo-Barella/cursor-sync).
+MIT License.

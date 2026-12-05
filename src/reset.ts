@@ -8,6 +8,7 @@ import { refreshSidebar } from "./sidebar/index.js";
 import { removeSyncClone } from "./sync-clone.js";
 import { requestSyncCancel, waitForSyncAbortIdle } from "./sync-abort.js";
 import { releaseSyncLockIfGeneration, resetSyncLock } from "./sync-lock.js";
+import { RESET_CONFIG_KEYS } from "./reset-config-keys.js";
 
 export async function executeReset(context: vscode.ExtensionContext): Promise<void> {
   const confirmation = await vscode.window.showWarningMessage(
@@ -30,34 +31,9 @@ export async function executeReset(context: vscode.ExtensionContext): Promise<vo
     await clearLastRemoteExtensions(context);
     await removeSyncClone(context);
 
-    const keys = [
-      "enabledPaths",
-      "excludeGlobs",
-      "excludeJsonKeys",
-      "schedule.enabled",
-      "schedule.interval",
-      "schedule.intervalUnit",
-      "schedule.intervalMin",
-      "destination.repo",
-      "destination.branch",
-      "destination.path",
-      "ui.language",
-      "maxFileSizeKB",
-      "syncProfileName",
-      "chats.encrypt",
-      "chats.syncEnabled",
-      "chats.syncOnlyFullBackups",
-      "chats.pullUpdates",
-      "chats.pullUpdatePolicy",
-      "chats.maxCollectionSizeKB",
-      "mcp.syncEnabled",
-      "chatGist.encrypt",
-      "devin.enabledPaths",
-    ];
-
     for (const section of ["cursorSync", "ideSync"] as const) {
       const config = vscode.workspace.getConfiguration(section);
-      for (const key of keys) {
+      for (const key of RESET_CONFIG_KEYS) {
         await config.update(key, undefined, vscode.ConfigurationTarget.Global);
       }
     }
