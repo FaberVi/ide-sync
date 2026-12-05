@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- Shipped `docs/` (chat import guide, transcript matrix, security audits, transport run log) use IDE Sync naming and `fabervi.cursor-sync`; transport-run paths anonymized
 - README and docs describe IDE Sync as a standalone multi-IDE product (no upstream fork references)
 - Transport-chat bundled docs point at [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync)
 

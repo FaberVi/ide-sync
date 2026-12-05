@@ -1,6 +1,6 @@
 # Transcript and chat backup fidelity matrix
 
-Cross-machine chat continuity in Cursor Sync uses a **four-layer** model. This document maps each layer to symptoms on import and what to do on the source machine before sync.
+Cross-machine chat continuity in IDE Sync (Cursor host) uses a **four-layer** model. This document maps each layer to symptoms on import and what to do on the source machine before sync.
 
 ## Layers
 

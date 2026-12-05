@@ -20,7 +20,7 @@
 ## 1. `src/sidebar/messages.ts` (133 lines)
 
 ### Role
-Dispatches every webview → extension-host message for the Cursor Sync sidebar.
+Dispatches every webview → extension-host message for the IDE Sync sidebar.
 
 ### Untrusted inputs
 - Entire `msg` object from `webview.onDidReceiveMessage` (cast to `SidebarMessage` with **no runtime schema validation**).

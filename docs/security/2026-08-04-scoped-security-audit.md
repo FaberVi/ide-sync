@@ -103,7 +103,7 @@ Token stored under `cursorSync.githubPAT` via `context.secrets`. Never written t
 | ID | Severity | Finding |
 |----|----------|---------|
 | AUTH-1 | Cleared | PAT lifecycle is SecretStorage-only; validation errors show API category messages. |
-| AUTH-2 | Info | `configureGithub` auto-binds the first gist whose description equals `"Cursor Sync - Settings Backup"`. A same-account attacker who can create such a gist could steer the victim’s configured gistId (requires PAT already compromised or shared account). |
+| AUTH-2 | Info | Legacy gist auto-bind (removed in 2.0.0) matched description `"IDE Sync - Settings Backup"` / older `"Cursor Sync - Settings Backup"`. Historical finding only; destination is GitHub repo sync. |
 
 ### Key sections
 

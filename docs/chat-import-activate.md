@@ -1,13 +1,13 @@
 # Chat import IDE activation (import-v2)
 
-**import-v2** splits work between bundled **transport-chat** Python scripts (disk) and **Cursor Sync** TypeScript (IDE). Starting in v0.7.0 the Python scripts ship inside the extension VSIX; no separate skill install is required.
+**import-v2** splits work between bundled **transport-chat** Python scripts (disk) and **IDE Sync** TypeScript (IDE). Extension id `fabervi.cursor-sync`. Starting in v0.7.0 the Python scripts ship inside the extension VSIX; no separate skill install is required.
 
 | Phase | Owner | Scripts / code |
 |-------|--------|----------------|
 | Disk — transcripts, `store.db`, **`state.vscdb` merge** | **Bundled Python** | `<extensionPath>/resources/transport-chat/scripts/cursor_chat_io.py` |
 | IDE — `composer.createComposer`, `pending.json`, `result.json` | **TypeScript** | `src/chat-import-activate.ts`, `src/chat-import-activate-watcher.ts` |
 
-The extension does **not** write `state.vscdb` on bundle import; it always delegates to the bundled `cursor_chat_io.py import` via `src/chat-transport-scripts.ts:runPythonDiskImport`. Activation uses in-process `executeCommand` with `skipPythonBridge: true` (no Python IDE bridge inside the extension). Missing Python 3 or missing scripts now throw an actionable error pointing at `cursorSync.chatImport.pythonPath` / `cursorSync.chatImport.transportChatScriptDir`.
+The extension does **not** write `state.vscdb` on bundle import; it always delegates to the bundled `cursor_chat_io.py import` via `src/chat-transport-scripts.ts:runPythonDiskImport`. Activation uses in-process `executeCommand` with `skipPythonBridge: true` (no Python IDE bridge inside the extension). Missing Python 3 or missing scripts now throw an actionable error pointing at `ideSync.chatImport.pythonPath` / `ideSync.chatImport.transportChatScriptDir`.
 
 Headless agents can invoke the same scripts directly: `python3 <extensionPath>/resources/transport-chat/scripts/cursor_chat_io.py import --activate` runs disk in Python, stages `pending.json`, and relies on this extension's watcher for Phase B.
 
@@ -28,7 +28,7 @@ Headless agents can invoke the same scripts directly: `python3 <extensionPath>/r
    Extension: executeCommand + result.json (skipPythonBridge)
    Headless: cursor_composer_bridge.py stages pending; watcher or hook completes
 
-4. Optional server probe (cursorSync.chatImport.pingServer) — v1 stub
+4. Optional server probe (`ideSync.chatImport.pingServer`) — v1 stub
 
 5. Post-activate verify
    pending.json, result.json composerId, activation.status
@@ -46,7 +46,7 @@ sequenceDiagram
   opt --activate
     IO->>IO: bundle_to_partial_state()
     IO->>IDE: stage pending.json
-    alt Cursor Sync extension
+    alt IDE Sync extension
       IDE->>IDE: executeCommand composer.createComposer
       IDE->>IDE: write result.json
     else Python bridge
@@ -68,11 +68,11 @@ sequenceDiagram
 
 Without a running IDE, hook, or extension watcher, activation stages `pending.json` and the bridge exits **2** (import still succeeds unless `--activate-strict`).
 
-## Extension (Cursor Sync)
+## Extension (IDE Sync)
 
 Port plan: [port-chat-io-extension.plan.md](../.cursor/plans/port-chat-io-extension.plan.md).
 
-When **Cursor Sync** is installed:
+When **IDE Sync** is installed in Cursor:
 
 1. **Disk (Phase A)** — `restoreChatBundle` calls `runPythonDiskImport` → bundled `cursor_chat_io.py import` (no `--activate`). The TypeScript `mergeSidebarIntoStateDb` path is no longer used. When the bundle lacks `storeSnapshot`, Python `import` synthesizes `store.db` from `golden-chat-store.template.db` plus transcript JSONL.
 2. **IDE (Phase B)** — `runPostImportActivation` with `skipPythonBridge: true`: `executeCommand('composer.createComposer', …)` and `result.json` only.
@@ -84,11 +84,11 @@ When **Cursor Sync** is installed:
 
 | Command | Description |
 |---------|-------------|
-| `cursorSync.importChatBundle` | Pick bundle JSON; disk restore; activation per settings below. |
-| `cursorSync.importChatBundleActivate` | Same as import with `activate: true` (overrides `activateDefault` for that run). |
-| `cursorSync.exportChatBundle` | Export current conversation to a bundle JSON. |
-| `cursorSync.verifyChatImport` | Run disk + optional activation verify; report in Output channel. |
-| `cursorSync.loadChatLocal` | Alias of import bundle (uses same `restoreChatBundle` path). |
+| `ideSync.importChatBundle` | Pick bundle JSON; disk restore; activation per settings below (`cursorSync.*` aliases). |
+| `ideSync.importChatBundleActivate` | Same as import with `activate: true` (overrides `activateDefault` for that run). |
+| `ideSync.exportChatBundle` | Export current conversation to a bundle JSON. |
+| `ideSync.verifyChatImport` | Run disk + optional activation verify; report in Output channel. |
+| `ideSync.loadChatLocal` | Alias of import bundle (uses same `restoreChatBundle` path). |
 
 Implementation: `src/chat-import-activate.ts`, `src/chat-import-activate-watcher.ts`, `src/chat-persistence.ts` (`restoreChatBundle`, `restoreOptionsFromConfiguration`).
 
@@ -106,20 +106,22 @@ Implementation: `src/chat-import-activate.ts`, `src/chat-import-activate-watcher
 | `--dry-run` | Skip writes; `[dry-run]` logs activation would-run steps. |
 | `--no-global-state` | Skip global `state.vscdb` merge (not recommended). |
 
-### Extension settings (`cursorSync.chatImport.*`)
+### Extension settings (`ideSync.chatImport.*`)
 
 | Setting | Type | Default | CLI equivalent | Description |
 |---------|------|---------|----------------|-------------|
-| `cursorSync.chatImport.activateDefault` | `boolean` | `false` | `--activate` | Run `composer.createComposer` after disk restore on bundle import. |
-| `cursorSync.chatImport.activateStrict` | `boolean` | `false` | `--activate-strict` | Fail import if activation is staged only (no confirmed command or `result.json`). |
-| `cursorSync.chatImport.bridgeWaitResultSeconds` | `number` | `0` | `--bridge-wait-result` | Seconds to poll `result.json` after staging (0 = no wait). |
-| `cursorSync.chatImport.pingServer` | `boolean` | `false` | `--ping-server` | After activation, run agentClient probe stub (v1: logs only). |
+| `ideSync.chatImport.activateDefault` | `boolean` | `false` | `--activate` | Run `composer.createComposer` after disk restore on bundle import. |
+| `ideSync.chatImport.activateStrict` | `boolean` | `false` | `--activate-strict` | Fail import if activation is staged only (no confirmed command or `result.json`). |
+| `ideSync.chatImport.bridgeWaitResultSeconds` | `number` | `0` | `--bridge-wait-result` | Seconds to poll `result.json` after staging (0 = no wait). |
+| `ideSync.chatImport.pingServer` | `boolean` | `false` | `--ping-server` | After activation, run agentClient probe stub (v1: logs only). |
+
+Legacy `cursorSync.chatImport.*` keys are aliases with the same behavior.
 
 ### Example: full import-v2
 
 ```bash
-SCRIPT="$(code --print-extension-path MarceloBarella.cursor-sync 2>/dev/null)/resources/transport-chat/scripts/cursor_chat_io.py"
-# fallback: locate the VSIX install dir under ~/.cursor/extensions/marcelobarella.cursor-sync-*/resources/transport-chat/scripts/
+SCRIPT="$(cursor --print-extension-path fabervi.cursor-sync 2>/dev/null)/resources/transport-chat/scripts/cursor_chat_io.py"
+# fallback: ~/.cursor/extensions/fabervi.cursor-sync-*/resources/transport-chat/scripts/
 python3 "$SCRIPT" import /tmp/chat-bundle.json \
   --workspace-folder /home/user/proj \
   --activate \
@@ -202,7 +204,7 @@ Enriched fields:
 | `stagedAt` | UTC ISO timestamp |
 | `createComposerOptions` | `{ "openInNewTab": true, "view": "editor" }` plus overrides |
 
-With **Cursor Sync** installed, `src/chat-import-activate-watcher.ts` watches this file and calls `executeCommand('composer.createComposer', …)` when `workspaceFolder` matches an open folder.
+With **IDE Sync** installed, `src/chat-import-activate-watcher.ts` watches this file and calls `executeCommand('composer.createComposer', …)` when `workspaceFolder` matches an open folder.
 
 ## Running the bridge (standalone)
 
