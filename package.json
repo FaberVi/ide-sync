@@ -296,11 +296,15 @@
       },
       {
         "command": "ideSync.syncNow",
-        "title": "IDE Sync: Sync Now"
+        "title": "IDE Sync: Sync Now",
+        "icon": "$(sync)",
+        "enablement": "ideSync.configured"
       },
       {
         "command": "ideSync.refreshSyncStatus",
-        "title": "%cursorSync.refreshSyncStatus.title%"
+        "title": "%cursorSync.refreshSyncStatus.title%",
+        "icon": "$(refresh)",
+        "enablement": "ideSync.configured"
       },
       {
         "command": "ideSync.configureGithub",
@@ -308,19 +312,27 @@
       },
       {
         "command": "ideSync.push",
-        "title": "IDE Sync: Push Now"
+        "title": "IDE Sync: Push Now",
+        "icon": "$(cloud-upload)",
+        "enablement": "ideSync.configured"
       },
       {
         "command": "ideSync.pull",
-        "title": "IDE Sync: Pull Now"
+        "title": "IDE Sync: Pull Now",
+        "icon": "$(cloud-download)",
+        "enablement": "ideSync.configured"
       },
       {
         "command": "ideSync.resetToRemote",
-        "title": "IDE Sync: Reset to Remote"
+        "title": "IDE Sync: Reset to Remote",
+        "icon": "$(discard)",
+        "enablement": "ideSync.configured"
       },
       {
         "command": "ideSync.openSyncClone",
-        "title": "IDE Sync: Open Sync Clone"
+        "title": "IDE Sync: Open Sync Clone",
+        "icon": "$(repo)",
+        "enablement": "ideSync.configured"
       },
       {
         "command": "ideSync.cancelSync",
@@ -571,7 +583,7 @@
         "ideSync.destination.path": {
           "type": "string",
           "default": "cursor-sync",
-          "description": "Directory inside the repository where sync files are stored"
+          "description": "Directory inside the repository where sync files are stored. When unset on Devin Desktop the effective default is devin-sync; Cursor uses cursor-sync."
         },
         "cursorSync.ui.language": {
           "type": "string",

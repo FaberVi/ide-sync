@@ -25,7 +25,7 @@ Current version: **3.0.0**. Development happens on the **`dev`** branch; **`main
 
 - [Node.js](https://nodejs.org/) 20+ and [pnpm](https://pnpm.io/)
 - [Git](https://git-scm.com/download/win) on PATH (Git for Windows on Windows)
-- [Cursor](https://cursor.com/) or [VS Code](https://code.visualstudio.com/) with the `cursor` / `code` CLI on your `PATH`
+- [Cursor](https://cursor.com/) with the `cursor` CLI on your `PATH`, or Devin Desktop (Install from VSIX)
 - **Python 3** for chat disk import (auto-detected: `py -3` on Windows, `python3` elsewhere). Optional override: user-global `cursorSync.chatImport.pythonPath` in Cursor Settings
 
 ### 1. Install dependencies
@@ -50,30 +50,24 @@ This runs the production build (`esbuild`) and packages with `@vscode/vsce`. Out
 cursor-sync-<version>.vsix
 ```
 
-For example: `cursor-sync-2.2.5.vsix` in the repository root.
+For example: `cursor-sync-3.0.0.vsix` in the repository root.
 
 On macOS or Linux you can also run `./package-vsix.sh`.
 
 ### 3. Install the extension
 
-**Cursor** (recommended):
+**Cursor**:
 
 ```bash
-cursor --install-extension ./cursor-sync-2.2.5.vsix --force
+cursor --install-extension ./cursor-sync-3.0.0.vsix --force
 ```
 
-**VS Code**:
-
-```bash
-code --install-extension ./cursor-sync-2.2.5.vsix --force
-```
-
-Replace `2.2.5` with the version from `package.json`. Use `--force` to upgrade an existing install.
+Replace `3.0.0` with the version from `package.json`. Use `--force` to upgrade an existing install. Install the same VSIX from **Devin Desktop** (Extensions: Install from VSIX). Plain VS Code is not a supported host.
 
 **Windows (PowerShell)**:
 
 ```powershell
-cursor --install-extension "C:\path\to\cursor-sync\cursor-sync-2.2.5.vsix" --force
+cursor --install-extension "C:\path\to\ide-sync\cursor-sync-3.0.0.vsix" --force
 ```
 
 ### 4. Reload the window
@@ -132,7 +126,7 @@ Use a [classic PAT](https://github.com/settings/tokens) with **`repo`** scope, o
 2. Paste your token (stored in VS Code SecretStorage). The PAT is passed to git only as `http.extraHeader`; it is never written into the remote URL or `.git/config`.
 3. Enter `owner/name`. If the repository does not exist you can create it (private or public).
 
-The local clone lives under the extension global storage folder (`sync-repo`), sparse-checked out to `cursorSync.destination.path` (default `cursor-sync`). Layout: `{path}/cursor-user/…`, `{path}/dot-cursor/…`, and `{path}/cursor-chat.json`.
+The local clone lives under extension global storage (`sync-repo`), sparse-checked out to `ideSync.destination.path`. Cursor defaults to `cursor-sync` (`{path}/cursor-user/…`, `{path}/dot-cursor/…`, optional `{path}/cursor-chat.json`). Devin defaults to `devin-sync` when path is unset (`devin-ide/`, `devin-agent/`, `dot-devin/`, `codeium-legacy/`). Legacy `cursorSync.*` keys still work as aliases.
 
 ### 3. Push and pull
 
@@ -147,7 +141,7 @@ The local clone lives under the extension global storage folder (`sync-repo`), s
 
 Gist destination, one-shot Gist export/import, and the old Gist Mirror destination were removed in 2.0. Leftover `destination.type = gist` settings show a warning to connect a repository; there is no automatic Gist content migration.
 
-Configure destination in the sidebar **Settings** tab or via `cursorSync.destination.repo` / `branch` / `path`.
+Configure destination in the sidebar **Settings** tab or via `ideSync.destination.repo` / `branch` / `path`.
 
 ## Commands
 
@@ -195,26 +189,29 @@ Use this tab for chat transport across machines or repos (not the deprecated sta
 
 ### Settings
 
-Editable controls for schedule, repository (`owner/name`, branch, path), chat import defaults, chat pull policy, MCP sync, and UI language (English / Italian). `cursorSync.chatImport.pythonPath` is shown read-only — set it in Cursor Settings for security.
+Editable controls for schedule, repository (`owner/name`, branch, path), Devin path globs, chat import defaults (Cursor), MCP sync, and UI language (English / Italian). `ideSync.chatImport.pythonPath` is shown read-only — set it in user Settings for security.
 
 ## Settings (highlights)
 
+Prefer `ideSync.*`; each key has a hidden `cursorSync.*` alias with the same behavior.
+
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `cursorSync.destination.repo` | `""` | GitHub repository as `owner/name` |
-| `cursorSync.destination.branch` | `main` | Branch used for the clone |
-| `cursorSync.destination.path` | `cursor-sync` | Directory inside the repository where sync files are stored |
-| `cursorSync.schedule.enabled` | `true` | Periodic pull/push decision (pulls are skipped until confirmed) |
-| `cursorSync.schedule.interval` | `30` | With `intervalUnit` (`seconds` or `minutes`) |
-| `cursorSync.ui.language` | `en` | Sidebar UI: `en` or `it` |
-| `cursorSync.chats.syncEnabled` | `false` | Include chat collection in sync |
-| `cursorSync.chats.encrypt` | `true` | Encrypt `cursor-chat.json` in the clone (Argon2id + AES-GCM). Reads leftover `chatGist.encrypt` if unset |
-| `cursorSync.mcp.syncEnabled` | `false` | Include `mcp.json` (may contain secrets) |
-| `cursorSync.chats.pullUpdatePolicy` | `skip` | How pull handles existing local chats |
-| `cursorSync.chatImport.activateDefault` | `false` | Offer activation after import |
-| `cursorSync.chatImport.useProtobufHydration` | `true` | TS protobuf hydration for native import |
-| `cursorSync.chatImport.pythonPath` | `""` | User-global Python path (workspace values ignored) |
-| `cursorSync.syncExtensions.autoInstall` | `true` | Prompt to install missing extensions on pull (never silent) |
+| `ideSync.destination.repo` | `""` | GitHub repository as `owner/name` |
+| `ideSync.destination.branch` | `main` | Branch used for the clone |
+| `ideSync.destination.path` | `cursor-sync` | Folder inside the repo (Devin uses `devin-sync` when unset) |
+| `ideSync.devin.enabledPaths` | (see `package.json`) | Devin scopes as `scope:glob` |
+| `ideSync.schedule.enabled` | `true` | Periodic pull/push decision (pulls are skipped until confirmed) |
+| `ideSync.schedule.interval` | `30` | With `intervalUnit` (`seconds` or `minutes`) |
+| `ideSync.ui.language` | `en` | Sidebar UI: `en` or `it` |
+| `ideSync.chats.syncEnabled` | `false` | Include chat collection in sync (Cursor only) |
+| `ideSync.chats.encrypt` | `true` | Encrypt `cursor-chat.json` in the clone (Argon2id + AES-GCM) |
+| `ideSync.mcp.syncEnabled` | `false` | Include `mcp.json` (may contain secrets) |
+| `ideSync.chats.pullUpdatePolicy` | `newerWins` | How pull handles existing local chats when updates enabled |
+| `ideSync.chatImport.activateDefault` | `false` | Offer activation after import |
+| `ideSync.chatImport.useProtobufHydration` | `true` | TS protobuf hydration for native import |
+| `ideSync.chatImport.pythonPath` | `""` | User-global Python path (workspace values ignored) |
+| `ideSync.syncExtensions.autoInstall` | `true` | Prompt to install missing extensions on pull (never silent) |
 
 See `package.json` `contributes.configuration` for the full list.
 

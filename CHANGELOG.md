@@ -12,6 +12,7 @@
 
 ### Changed
 - GitHub repository renamed to [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync). The npm package name stays `cursor-sync` so the marketplace extension id remains `fabervi.cursor-sync`.
+- README and `ideSync.*` palette commands match 3.0 (install docs, settings table, `ideSync.configured` enablement on sync/push/pull)
 - Dependencies: `@types/node` 26.6.11, `@vscode/vsce` 4.1.1, `vitest` 5.1.2, and `minimatch` 11.0.10. `@types/vscode` is pinned to 1.125.0, the newest published types that are not newer than `engines.vscode` `^1.128.0` (`1.128.0` was never published, and `^1.128.0` resolved to 1.134.0). vsce's nested `minimatch` 10.2.6 is forced to 11.0.10. The VSIX still installs on Cursor and Devin Desktop 1.128+. Sync globs still call `minimatch(path, pattern)`.
 
 ## v2.2.7
