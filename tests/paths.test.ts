@@ -167,7 +167,7 @@ describe("paths", () => {
         })
       ).map((file) => file.relativeSyncKey);
 
-      expect(keys).toContain("dot-cursor/commands/docs/note.md");
+      expect(keys).not.toContain("dot-cursor/commands/docs/note.md");
       expect(keys).not.toContain("dot-cursor/skill-forge-workspaces/nested/note.txt");
       expect(keys).not.toContain("dot-cursor/extensions/ext.json");
     });
@@ -185,7 +185,7 @@ describe("paths", () => {
       expect(keys).toContain("cursor-user/keybindings.json");
       expect(keys).toContain("cursor-user/snippets/ts.json");
       expect(keys).toContain("cursor-user/vsix/sample.vsix");
-      expect(keys).toContain("dot-cursor/rules/test.mdc");
+      expect(keys).not.toContain("dot-cursor/rules/test.mdc");
       expect(keys).toContain("dot-cursor/agents/reviewer.md");
       expect(keys).toContain("dot-cursor/skills/coding/SKILL.md");
       expect(keys).toContain("dot-cursor/skills/coding/template.txt");
@@ -325,7 +325,33 @@ describe("paths", () => {
       expect(keys).toContain("cursor-user/mcp.json");
     });
 
-    it("enumerates default globs on both roots (tasks.json in User, cli-config in ~/.cursor)", async () => {
+    it("ignores a saved enabledPaths list that would widen the sync set", async () => {
+      const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
+      __setMockGlobalConfig({
+        enabledPaths: [
+          "settings.json",
+          "rules/**",
+          "commands/**",
+          "tasks.json",
+          "cli-config.json",
+        ],
+      });
+      await fs.mkdir(path.join(tmpDir, "dotCursor", "rules"), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, "dotCursor", "rules", "wide.mdc"), "# wide");
+      await fs.mkdir(path.join(tmpDir, "dotCursor", "commands"), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, "dotCursor", "commands", "note.md"), "cmd");
+
+      const { enumerateSyncFiles } = await import("../src/paths.js");
+      const roots = {
+        cursorUser: path.join(tmpDir, "cursorUser"),
+        dotCursor: path.join(tmpDir, "dotCursor"),
+      };
+      const keys = (await enumerateSyncFiles(roots)).map((f) => f.relativeSyncKey);
+      expect(keys).not.toContain("dot-cursor/rules/wide.mdc");
+      expect(keys).not.toContain("dot-cursor/commands/note.md");
+    });
+
+    it("enumerates settings, hooks, and agents, and skips tasks and cli-config", async () => {
       await fs.writeFile(
         path.join(tmpDir, "cursorUser", "tasks.json"),
         '{"version":"2.0.0"}'
@@ -334,6 +360,12 @@ describe("paths", () => {
         path.join(tmpDir, "dotCursor", "cli-config.json"),
         "{}"
       );
+      await fs.mkdir(path.join(tmpDir, "dotCursor", "hooks"), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, "dotCursor", "hooks", "lint.sh"), "echo ok");
+      await fs.mkdir(path.join(tmpDir, "dotCursor", "agents", "nested"), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, "dotCursor", "agents", "nested", "review.md"), "# review");
+      await fs.mkdir(path.join(tmpDir, "dotCursor", "rules"), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, "dotCursor", "rules", "style.mdc"), "# rule");
       await fs.writeFile(path.join(tmpDir, "dotCursor", "hooks.json"), "{}");
       await fs.writeFile(path.join(tmpDir, "dotCursor", "argv.json"), "{}");
       await fs.mkdir(path.join(tmpDir, "dotCursor", "plugins", "cache"), {
@@ -350,9 +382,12 @@ describe("paths", () => {
         dotCursor: path.join(tmpDir, "dotCursor"),
       };
       const keys = (await enumerateSyncFiles(roots)).map((f) => f.relativeSyncKey);
-      expect(keys).toContain("cursor-user/tasks.json");
-      expect(keys).toContain("dot-cursor/cli-config.json");
+      expect(keys).not.toContain("cursor-user/tasks.json");
+      expect(keys).not.toContain("dot-cursor/cli-config.json");
+      expect(keys).not.toContain("dot-cursor/rules/style.mdc");
       expect(keys).toContain("dot-cursor/hooks.json");
+      expect(keys).toContain("dot-cursor/hooks/lint.sh");
+      expect(keys).toContain("dot-cursor/agents/nested/review.md");
       expect(keys).not.toContain("dot-cursor/argv.json");
       expect(keys).not.toContain("dot-cursor/plugins/cache/x.json");
       expect(keys).not.toContain("dot-cursor/mcp.json");
@@ -466,6 +501,8 @@ describe("paths", () => {
     });
 
     it("excludes skill artifact sync keys from pull/import restore", async () => {
+      const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
+      __setMockGlobalConfig({ "mcp.syncEnabled": false });
       const { isExcludedSyncKey } = await import("../src/paths.js");
       expect(isExcludedSyncKey("dot-cursor/skills/coding/SKILL.md", [])).toBe(false);
       expect(

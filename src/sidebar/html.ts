@@ -1,12 +1,6 @@
 import * as vscode from "vscode";
 import { loadSyncState, loadSyncHistory } from "../diagnostics.js";
 import {
-  countLocalDiscoveredChats,
-  isChatSyncEnabled,
-  fetchRemoteChatCollectionFromFiles,
-} from "../chat-sync.js";
-import {
-  hasRemoteDestination,
   remoteUrlForState,
   syncStateIdentity,
   readDestinationSettings,
@@ -18,8 +12,6 @@ import { renderSyncPane } from "./sync-tab.js";
 import { renderSettingsPane, readSettingsValues } from "./settings-tab.js";
 import { t, webviewI18nPayload } from "./i18n.js";
 import { escapeHtml } from "./sync-tab.js";
-import { activeHostKind } from "../host-profile.js";
-import { readCloneChatRaw } from "../sync-copy.js";
 import { enumerateActiveHostFiles } from "../host-profile.js";
 import { findUnsyncedBulkDirs } from "../unsynced-bulk.js";
 import { getSyncClonePath, readRepoIdentity } from "../sync-clone.js";
@@ -34,10 +26,8 @@ import {
   recordLocalDiffers,
   resolveSyncCardStatus,
 } from "../cursor-differs.js";
-import { CURSOR_CHAT_GIST_FILE_NAME } from "../chat-bundle-format.js";
-
 export interface BuildSyncTabStateOptions {
-  /** Skip filesystem chat discovery (slow). */
+  /** Skip expensive local file scans on first paint (refresh loads full metrics). */
   deferHeavyMetrics?: boolean;
 }
 
@@ -57,10 +47,6 @@ function buildSyncTabStateShell(context: vscode.ExtensionContext): SyncTabState 
     extensionVersion: extensionVersionForContext(context),
     history: [],
     historyLoading: true,
-    chatsSyncEnabled: isChatSyncEnabled(),
-    localChatCount: 0,
-    remoteChatCount: undefined,
-    chatCountsLoading: true,
     behindCount: undefined,
     conflictCount: 0,
   };
@@ -73,39 +59,12 @@ export async function buildSyncTabState(
   const deferHeavyMetrics = options.deferHeavyMetrics === true;
   const syncState = await loadSyncState(context);
   const history = await loadSyncHistory(context);
-  const chatsSyncEnabled = isChatSyncEnabled();
   const extensionVersion = extensionVersionForContext(context);
   const destSettings = readDestinationSettings();
   const destinationKind =
     (syncState
       ? normalizeSyncStateDestination(syncState, destSettings).destination?.type
       : undefined) ?? destSettings.type;
-  let localChatCount = 0;
-  let remoteChatCount: number | undefined;
-  let chatCountsLoading = deferHeavyMetrics;
-
-  if (!deferHeavyMetrics && activeHostKind() === "cursor") {
-    localChatCount = await countLocalDiscoveredChats();
-    if (chatsSyncEnabled && hasRemoteDestination(syncState)) {
-      try {
-        const identity = readRepoIdentity();
-        if (identity) {
-          const raw = await readCloneChatRaw(getSyncClonePath(context), identity.basePath);
-          if (raw !== undefined) {
-            const remote = await fetchRemoteChatCollectionFromFiles(context, {
-              [CURSOR_CHAT_GIST_FILE_NAME]: raw,
-            });
-            remoteChatCount = remote?.length ?? 0;
-          } else {
-            remoteChatCount = 0;
-          }
-        }
-      } catch {
-        remoteChatCount = undefined;
-      }
-    }
-  }
-
   const cursorDiffers = await resolveCursorDiffersForTab(context, deferHeavyMetrics);
   let fileCount = syncState ? Object.keys(syncState.localChecksums).length : 0;
   if (!deferHeavyMetrics) {
@@ -148,10 +107,6 @@ export async function buildSyncTabState(
       destinationKind,
       extensionVersion,
       history,
-      chatsSyncEnabled,
-      localChatCount,
-      remoteChatCount,
-      chatCountsLoading,
       unsyncedBulk,
     },
     { hasSyncState: Boolean(syncState), cursorDiffers }
@@ -217,11 +172,9 @@ function assembleSidebarDocument(params: {
       vscode.Uri.joinPath(context.extensionUri, "resources", "sidebar", name)
     );
   const shellCssUri = sidebarAsset("webview-shell.css");
-  const chatsCssUri = sidebarAsset("webview-chats.css");
   const settingsCssUri = sidebarAsset("webview-settings.css");
   const coreJsUri = sidebarAsset("webview-core.js");
   const progressJsUri = sidebarAsset("webview-progress.js");
-  const chatsJsUri = sidebarAsset("webview-chats.js");
   const handlersJsUri = sidebarAsset("webview-handlers.js");
   const csp = [
     `default-src 'none'`,
@@ -238,7 +191,6 @@ function assembleSidebarDocument(params: {
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${shellCssUri}">
-  <link rel="stylesheet" href="${chatsCssUri}">
   <link rel="stylesheet" href="${settingsCssUri}">
 </head>
 <body>
@@ -255,51 +207,15 @@ function assembleSidebarDocument(params: {
   }
   <div class="tab-bar">
     <button class="tab-btn active" data-tab="sync-pane" title="${escapeHtml(t("tabSyncHint"))}">${escapeHtml(t("tabSync"))}</button>
-    <button class="tab-btn" data-tab="chats-pane" title="${escapeHtml(t("tabChatsHint"))}">${escapeHtml(t("tabChats"))}</button>
     <button class="tab-btn" data-tab="settings-pane" title="${escapeHtml(t("tabSettingsHint"))}">${escapeHtml(t("tabSettings"))}</button>
   </div>
 
   ${syncPaneHtml}
 
-  ${activeHostKind() === "cursor" ? `<div id="chats-pane" class="tab-pane" style="display:none">
-    <div class="chats-section" id="chats-active-section" style="display:none">
-      <div class="chats-section-header">${escapeHtml(t("activeOperation"))}</div>
-      <div id="chats-active"></div>
-    </div>
-    <div class="chats-section">
-      <div class="chats-section-header">
-        <span>${escapeHtml(t("localChatsByProject"))}</span>
-      </div>
-      <div id="chats-grouped" class="chats-grouped">
-        <div class="empty-state">${escapeHtml(t("loading"))}</div>
-      </div>
-    </div>
-    <div class="chats-section">
-      <div class="chats-section-header">
-        <span>${escapeHtml(t("importsAndBundles"))}</span>
-        <button class="clear-btn" data-command="chats:clearHistory" title="${escapeHtml(t("clearHint"))}">${escapeHtml(t("clear"))}</button>
-      </div>
-      <div id="chats-imports" class="chats-list">
-        <div class="empty-state">${escapeHtml(t("loading"))}</div>
-      </div>
-    </div>
-    <div class="chats-section">
-      <div class="chats-section-header">${escapeHtml(t("bundleFiles"))}</div>
-      <div id="chats-bundles" class="chats-list">
-        <div class="empty-state">${escapeHtml(t("loading"))}</div>
-      </div>
-    </div>
-  </div>` : `<div id="chats-pane" class="tab-pane" style="display:none">
-    <div class="chats-section">
-      <div class="empty-state">${escapeHtml(t("chatsHostUnavailable"))}</div>
-    </div>
-  </div>`}
-
   ${settingsPaneHtml}
 
   <script src="${coreJsUri}"></script>
   <script src="${progressJsUri}"></script>
-  <script src="${chatsJsUri}"></script>
   <script src="${handlersJsUri}"></script>
   <script src="${scriptUri}"></script>
 </body>

@@ -1,26 +1,27 @@
 import type { Manifest } from "./types.js";
 import { detectSyncHost, type SyncHostKind } from "./host-kind.js";
+import { UNSUPPORTED_IDE_MESSAGE, legacyGrokBuildBackupMessage } from "./product-display.js";
 import * as vscode from "vscode";
 
 export type ManifestHost = "cursor" | "devin";
 
 /**
  * A missing manifest can be created. A manifest with no host is an existing
- * Cursor backup: Devin must not adopt it. A different host blocks the write.
+ * Legacy backup without host (Grok Build line): Devin must not adopt it.
  */
 export function manifestHostBlockReason(
   manifest: Manifest | undefined,
   host: SyncHostKind
 ): string | undefined {
   if (host === "unsupported") {
-    return "This IDE is not supported. IDE Sync runs in Cursor and Devin Desktop.";
+    return UNSUPPORTED_IDE_MESSAGE;
   }
   if (!manifest) {
     return undefined;
   }
   if (manifest.host === undefined) {
     if (host === "devin") {
-      return "This sync folder has no host and is treated as a Cursor backup. Choose another destination path for Devin.";
+      return legacyGrokBuildBackupMessage();
     }
     return undefined;
   }

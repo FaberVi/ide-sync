@@ -197,3 +197,12 @@ button:disabled {
   padding: 12px 18px;
   border-top: 1px solid rgba(237, 236, 236, 0.08);
 }
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a37 #161614;
+}
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: #161614; }
+*::-webkit-scrollbar-thumb { background: #3a3a37; border-radius: 3px; }
+*::-webkit-scrollbar-thumb:hover { background: #4a4844; }
+*::-webkit-scrollbar-corner { background: #161614; }

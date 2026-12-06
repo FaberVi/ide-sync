@@ -1,12 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const showInformationMessage = vi.hoisted(() => vi.fn());
+
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
-import { renderConflictPanelHtml, unifiedDiff } from "../src/conflict-panel.js";
+vi.mock("../src/sidebar/index.js", () => ({
+  refreshSidebar: vi.fn(),
+}));
+
+import * as vscode from "./__mocks__/vscode.js";
+import {
+  __resetConflictPanelForTests,
+  renderConflictPanelHtml,
+  revealConflictPanelFromSidebar,
+  unifiedDiff,
+} from "../src/conflict-panel.js";
+
+Object.assign(vscode.window, { showInformationMessage });
 import { allConflictsResolved } from "../src/sync-conflicts.js";
 
 describe("conflict panel html", () => {
   afterEach(() => {
+    __resetConflictPanelForTests();
+    showInformationMessage.mockReset();
     vi.restoreAllMocks();
   });
 
@@ -56,6 +72,16 @@ describe("conflict panel html", () => {
     });
     expect(html).toContain('id="apply"');
     expect(html).not.toContain('id="apply" disabled');
+  });
+});
+
+describe("revealConflictPanelFromSidebar", () => {
+  it("shows a message when no conflict session is active", async () => {
+    const context = { extensionUri: { fsPath: "/ext" } } as never;
+    await revealConflictPanelFromSidebar(context);
+    expect(showInformationMessage).toHaveBeenCalled();
+    const message = String(showInformationMessage.mock.calls[0]?.[0] ?? "");
+    expect(message.length).toBeGreaterThan(10);
   });
 });
 

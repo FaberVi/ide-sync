@@ -7,8 +7,6 @@ export type UiLanguage = "en" | "it";
 
 export type MessageKey =
   | "tabSync"
-  | "tabChats"
-  | "chatsHostUnavailable"
   | "tabSettings"
   | "synced"
   | "notSynced"
@@ -21,9 +19,6 @@ export type MessageKey =
   | "resetToRemoteHint"
   | "openSyncClone"
   | "openSyncCloneHint"
-  | "pullReplaceConfirm"
-  | "pullReplaceConfirmFilesOnly"
-  | "pullReplaceConfirmChatsOnly"
   | "syncNowHint"
   | "pushHint"
   | "pullHint"
@@ -34,26 +29,16 @@ export type MessageKey =
   | "openCursorFolderUser"
   | "stopSyncHint"
   | "tabSyncHint"
-  | "tabChatsHint"
   | "tabSettingsHint"
   | "clearHint"
-  | "openChatHint"
-  | "revealFilesHint"
-  | "importBundleHint"
   | "prevHint"
   | "nextHint"
-  | "couldNotResolveChatFolder"
   | "filesTracked"
   | "fileTracked"
   | "notLinked"
-  | "chatsInBackup"
-  | "chatsLocalNotInBackup"
-  | "chatsNotIncluded"
   | "syncNow"
   | "actions"
   | "folders"
-  | "export"
-  | "import"
   | "history"
   | "noHistory"
   | "prev"
@@ -89,64 +74,19 @@ export type MessageKey =
   | "mcpSync"
   | "includeMcp"
   | "mcpSyncHint"
-  | "chatSync"
-  | "includeChats"
-  | "syncOnlyFullBackups"
-  | "pullUpdates"
-  | "pullUpdatePolicy"
-  | "pullPolicySkip"
-  | "pullPolicyRemoteWins"
-  | "pullPolicyNewerWins"
-  | "pullPolicyAsk"
-  | "chatSyncHint"
-  | "chatImport"
-  | "activateAfterImport"
-  | "strictActivation"
-  | "protobufHydration"
-  | "ideHydration"
-  | "strictDiskGates"
-  | "bridgeWait"
-  | "autoReloadAfterImport"
-  | "pythonPath"
-  | "pythonPathHint"
-  | "activeOperation"
-  | "localChatsByProject"
-  | "importsAndBundles"
-  | "bundleFiles"
   | "clear"
   | "loading"
   | "bootLoading"
-  | "noLocalChats"
-  | "groupLoadEmpty"
-  | "noImportHistory"
-  | "noBundleFiles"
-  | "chatsCount"
   | "timeJustNow"
   | "timeMinutesAgo"
   | "timeHoursAgo"
   | "timeDaysAgo"
   | "open"
-  | "opening"
   | "files"
-  | "unknownProject"
   | "invalidSetting"
-  | "phasePrefix"
-  | "textOnlyL4Badge"
-  | "textOnlyL4Detail"
-  | "warnCount"
-  | "toolBubblesCount"
-  | "transcriptsWritten"
   | "syncFailed"
   | "destBadgeRepo"
   | "extensionVersionTitle"
-  | "invalidConversationId"
-  | "invalidWorkspaceKey"
-  | "invalidProjectKey"
-  | "openWorkspaceFirst"
-  | "missingConversationIdOpen"
-  | "missingConversationIdFiles"
-  | "couldNotOpenChat"
-  | "couldNotRevealFiles"
   | "historyEntryNotFound"
   | "historyNoFileListRecorded"
   | "historyClearHint"
@@ -156,31 +96,8 @@ export type MessageKey =
   | "historyClearAllConfirm"
   | "historyErrorCancelled"
   | "historyErrorPullRequired"
-  | "openAnyway"
   | "cancel"
   | "stopSync"
-  | "openedTranscriptReload"
-  | "couldNotOpenChatDisk"
-  | "revealHeaderOnlyAgentTranscripts"
-  | "revealNoTranscriptProject"
-  | "revealComposerOnlyAgentTranscripts"
-  | "revealComposerOnlyProject"
-  | "revealNoDiskFolder"
-  | "tierFull"
-  | "tierResume"
-  | "tierPartial"
-  | "tierArchive"
-  | "tierWarningArchive"
-  | "tierWarningPartial"
-  | "openTierWarningArchive"
-  | "openTierWarningPartial"
-  | "backupDetailJsonl"
-  | "backupDetailNoJsonl"
-  | "backupDetailStore"
-  | "backupDetailNoStore"
-  | "backupDetailSubagentJsonl"
-  | "backupDetailDiskKvRows"
-  | "backupDetailToolBubbles"
   | "behind"
   | "diverged"
   | "later"
@@ -189,6 +106,8 @@ export type MessageKey =
   | "remoteDivergedBanner"
   | "localUnsyncedWarning"
   | "localUnsyncedLink"
+  | "unsyncedBulkTitle"
+  | "unsyncedBulkHint"
   | "unsyncedBulkBadge"
   | "unsyncedBulkConfirm"
   | "unsyncedBulkFileCount"
@@ -243,15 +162,14 @@ export type MessageKey =
   | "conflictDeletedRemote"
   | "conflictDeletedLocal"
   | "conflictsResolveToast"
+  | "conflictsReopenNone"
   | "openConflictTab"
   | "syncConfirmTitleSyncNow"
   | "syncConfirmTitlePull"
   | "syncConfirmTitleReset"
-  | "syncConfirmTitleChatsOnly"
   | "syncConfirmSubtitleSyncNow"
   | "syncConfirmSubtitlePull"
   | "syncConfirmSubtitleReset"
-  | "syncConfirmSubtitleChatsOnly"
   | "syncConfirmChipUpdate"
   | "syncConfirmChipDelete"
   | "syncConfirmChipConflict"
@@ -291,20 +209,6 @@ const CATALOG: Record<UiLanguage, Record<MessageKey, string>> = {
   en: EN,
   it: IT,
 };
-
-const PULL_POLICY_KEYS = {
-  skip: "pullPolicySkip",
-  remoteWins: "pullPolicyRemoteWins",
-  newerWins: "pullPolicyNewerWins",
-  ask: "pullPolicyAsk",
-} as const satisfies Record<string, MessageKey>;
-
-const TIER_KEYS = {
-  full: "tierFull",
-  resume: "tierResume",
-  partial: "tierPartial",
-  archive: "tierArchive",
-} as const satisfies Record<string, MessageKey>;
 
 export function readUiLanguage(): UiLanguage {
   try {
@@ -389,32 +293,12 @@ export function formatRelativeTime(
   return new Date(isoString).toLocaleDateString(lang === "it" ? "it-IT" : "en-US");
 }
 
-export function pullUpdatePolicyLabel(
-  policy: string,
-  lang: UiLanguage = readUiLanguage()
-): string {
-  const key = PULL_POLICY_KEYS[policy as keyof typeof PULL_POLICY_KEYS];
-  return key ? t(key, undefined, lang) : policy;
-}
-
-export function localizedBackupTierLabel(
-  tier: "full" | "resume" | "partial" | "archive",
-  lang: UiLanguage = readUiLanguage()
-): string {
-  return t(TIER_KEYS[tier], undefined, lang);
-}
-
 /** Strings the webview JS needs for dynamic UI. */
 export function webviewI18nPayload(lang: UiLanguage = readUiLanguage()): Record<string, string> {
   const keys: MessageKey[] = [
     "loading",
-    "noLocalChats",
-    "groupLoadEmpty",
-    "noImportHistory",
-    "noBundleFiles",
     "connectRepository",
     "connectRepoHint",
-    "chatsCount",
     "prev",
     "next",
     "clear",
@@ -429,24 +313,12 @@ export function webviewI18nPayload(lang: UiLanguage = readUiLanguage()): Record<
     "pushHint",
     "pullHint",
     "stopSyncHint",
-    "openChatHint",
-    "revealFilesHint",
-    "importBundleHint",
     "prevHint",
     "nextHint",
     "stopSync",
-    "import",
     "open",
-    "opening",
     "files",
-    "unknownProject",
     "invalidSetting",
-    "phasePrefix",
-    "textOnlyL4Badge",
-    "textOnlyL4Detail",
-    "warnCount",
-    "toolBubblesCount",
-    "transcriptsWritten",
     "timeJustNow",
     "timeMinutesAgo",
     "timeHoursAgo",

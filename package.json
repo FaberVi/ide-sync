@@ -1,8 +1,8 @@
 {
   "name": "cursor-sync",
   "displayName": "IDE Sync",
-  "description": "Sync Cursor or Devin Desktop settings, skills, rules, and extension lists to a private GitHub repository. Extension id stays fabervi.cursor-sync.",
-  "version": "3.0.0",
+  "description": "Sync Grok Build or Devin Desktop settings, extensions, hooks, MCP, subagents, and skills to a private GitHub repository. Extension id stays fabervi.cursor-sync.",
+  "version": "3.0.1",
   "icon": "assets/icon.png",
   "publisher": "FaberVi",
   "author": {
@@ -54,25 +54,7 @@
           "group": "navigation"
         }
       ],
-      "editor/title": [
-        {
-          "command": "cursorSync.exportCurrentChatBundle",
-          "when": "resourceScheme == 'cursor.composer'",
-          "group": "navigation"
-        }
-      ],
-      "editor/title/context": [
-        {
-          "command": "cursorSync.exportCurrentChatBundle",
-          "when": "resourceScheme == 'cursor.composer'",
-          "group": "navigation"
-        }
-      ],
       "commandPalette": [
-        {
-          "command": "cursorSync.exportCurrentChatBundle",
-          "when": "false"
-        },
         {
           "command": "cursorSync.syncNow",
           "when": "false"
@@ -115,62 +97,6 @@
         },
         {
           "command": "cursorSync.openCursorFolder",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.saveChatLocal",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.loadChatLocal",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.importChatBundle",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.exportChatBundle",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.importChatBundleActivate",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.verifyChatImport",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.validateChatBackups",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.setChatEncryptionPassword",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.refreshImportedTranscripts",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.openImportedTranscript",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.revealImportedTranscriptInExplorer",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.prepareStateReconciliation",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.finalizeStateReconciliation",
-          "when": "false"
-        },
-        {
-          "command": "cursorSync.prepareSyncFromLandingZone",
           "when": "false"
         }
       ]
@@ -230,69 +156,8 @@
       },
       {
         "command": "cursorSync.openCursorFolder",
-        "title": "IDE Sync: Open Cursor Data Folder",
+        "title": "IDE Sync: Open Grok Build Data Folder",
         "icon": "$(folder-opened)"
-      },
-      {
-        "command": "cursorSync.saveChatLocal",
-        "title": "IDE Sync: Save Chat Locally"
-      },
-      {
-        "command": "cursorSync.loadChatLocal",
-        "title": "IDE Sync: Load Chat from Local Bundle"
-      },
-      {
-        "command": "cursorSync.importChatBundle",
-        "title": "IDE Sync: Import Chat Bundle"
-      },
-      {
-        "command": "cursorSync.exportChatBundle",
-        "title": "IDE Sync: Export Chat Bundle"
-      },
-      {
-        "command": "cursorSync.exportCurrentChatBundle",
-        "title": "IDE Sync: Export into Bundle",
-        "icon": "$(archive)"
-      },
-      {
-        "command": "cursorSync.importChatBundleActivate",
-        "title": "IDE Sync: Import Chat Bundle (Activate)"
-      },
-      {
-        "command": "cursorSync.verifyChatImport",
-        "title": "IDE Sync: Verify Chat Import"
-      },
-      {
-        "command": "cursorSync.validateChatBackups",
-        "title": "IDE Sync: Validate Chat Backups"
-      },
-      {
-        "command": "cursorSync.setChatEncryptionPassword",
-        "title": "IDE Sync: Set Chat Encryption Password"
-      },
-      {
-        "command": "cursorSync.refreshImportedTranscripts",
-        "title": "IDE Sync: Refresh Imported Transcripts (Deprecated)"
-      },
-      {
-        "command": "cursorSync.openImportedTranscript",
-        "title": "IDE Sync: Open Imported Transcript (Deprecated)"
-      },
-      {
-        "command": "cursorSync.revealImportedTranscriptInExplorer",
-        "title": "IDE Sync: Reveal Imported Transcript in Explorer (Deprecated)"
-      },
-      {
-        "command": "cursorSync.prepareStateReconciliation",
-        "title": "IDE Sync: Prepare State Reconciliation (chats.json)"
-      },
-      {
-        "command": "cursorSync.finalizeStateReconciliation",
-        "title": "IDE Sync: Finalize Pending State Reconciliation"
-      },
-      {
-        "command": "cursorSync.prepareSyncFromLandingZone",
-        "title": "IDE Sync: Prepare Sync from Landing Zone"
       },
       {
         "command": "ideSync.syncNow",
@@ -348,115 +213,12 @@
       },
       {
         "command": "ideSync.openCursorFolder",
-        "title": "IDE Sync: Open Cursor Data Folder"
-      },
-      {
-        "command": "ideSync.saveChatLocal",
-        "title": "IDE Sync: Save Chat Locally"
-      },
-      {
-        "command": "ideSync.loadChatLocal",
-        "title": "IDE Sync: Load Chat from Local Bundle"
-      },
-      {
-        "command": "ideSync.importChatBundle",
-        "title": "IDE Sync: Import Chat Bundle"
-      },
-      {
-        "command": "ideSync.exportChatBundle",
-        "title": "IDE Sync: Export Chat Bundle"
-      },
-      {
-        "command": "ideSync.exportCurrentChatBundle",
-        "title": "IDE Sync: Export into Bundle"
-      },
-      {
-        "command": "ideSync.importChatBundleActivate",
-        "title": "IDE Sync: Import Chat Bundle (Activate)"
-      },
-      {
-        "command": "ideSync.verifyChatImport",
-        "title": "IDE Sync: Verify Chat Import"
-      },
-      {
-        "command": "ideSync.validateChatBackups",
-        "title": "IDE Sync: Validate Chat Backups"
-      },
-      {
-        "command": "ideSync.setChatEncryptionPassword",
-        "title": "IDE Sync: Set Chat Encryption Password"
-      },
-      {
-        "command": "ideSync.refreshImportedTranscripts",
-        "title": "IDE Sync: Refresh Imported Transcripts (Deprecated)"
-      },
-      {
-        "command": "ideSync.openImportedTranscript",
-        "title": "IDE Sync: Open Imported Transcript (Deprecated)"
-      },
-      {
-        "command": "ideSync.revealImportedTranscriptInExplorer",
-        "title": "IDE Sync: Reveal Imported Transcript in Explorer (Deprecated)"
-      },
-      {
-        "command": "ideSync.prepareStateReconciliation",
-        "title": "IDE Sync: Prepare State Reconciliation (chats.json)"
-      },
-      {
-        "command": "ideSync.finalizeStateReconciliation",
-        "title": "IDE Sync: Finalize Pending State Reconciliation"
-      },
-      {
-        "command": "ideSync.prepareSyncFromLandingZone",
-        "title": "IDE Sync: Prepare Sync from Landing Zone"
+        "title": "IDE Sync: Open Grok Build Data Folder"
       }
     ],
     "configuration": {
       "title": "IDE Sync",
       "properties": {
-        "cursorSync.enabledPaths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [
-            "settings.json",
-            "keybindings.json",
-            "snippets/**",
-            "extensions.json",
-            "vsix/**",
-            "skills/**",
-            "commands/**/*.md",
-            "rules/*.mdc",
-            "agents/*.md",
-            "cli-config.json",
-            "hooks.json",
-            "tasks.json"
-          ],
-          "description": "Glob patterns for included sync paths",
-          "deprecationMessage": "Use ideSync.enabledPaths instead."
-        },
-        "ideSync.enabledPaths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [
-            "settings.json",
-            "keybindings.json",
-            "snippets/**",
-            "extensions.json",
-            "vsix/**",
-            "skills/**",
-            "commands/**/*.md",
-            "rules/*.mdc",
-            "agents/*.md",
-            "cli-config.json",
-            "hooks.json",
-            "tasks.json"
-          ],
-          "description": "Glob patterns for included sync paths"
-        },
         "cursorSync.excludeGlobs": {
           "type": "array",
           "items": {
@@ -498,13 +260,13 @@
         "cursorSync.schedule.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable periodic auto-sync (push when local Cursor differs; skip pull until confirmed)",
+          "description": "Enable periodic auto-sync (push when local Grok Build differs; skip pull until confirmed)",
           "deprecationMessage": "Use ideSync.schedule.enabled instead."
         },
         "ideSync.schedule.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable periodic auto-sync (push when local Cursor differs; skip pull until confirmed)"
+          "description": "Enable periodic auto-sync (push when local Grok Build differs; skip pull until confirmed)"
         },
         "cursorSync.schedule.interval": {
           "type": "number",
@@ -583,7 +345,7 @@
         "ideSync.destination.path": {
           "type": "string",
           "default": "cursor-sync",
-          "description": "Directory inside the repository where sync files are stored. When unset on Devin Desktop the effective default is devin-sync; Cursor uses cursor-sync."
+          "description": "Directory inside the repository where sync files are stored. When unset on Devin Desktop the effective default is devin-sync; Grok Build uses cursor-sync."
         },
         "cursorSync.ui.language": {
           "type": "string",
@@ -665,232 +427,16 @@
           "default": false,
           "description": "On pull, automatically uninstall extensions that are installed locally but not in the synced list (use with caution)"
         },
-        "cursorSync.transcripts.autoReloadAfterImport": {
-          "type": "boolean",
-          "default": false,
-          "description": "Automatically reload Cursor after importing transcripts (skips the reload prompt)",
-          "deprecationMessage": "Use ideSync.transcripts.autoReloadAfterImport instead."
-        },
-        "ideSync.transcripts.autoReloadAfterImport": {
-          "type": "boolean",
-          "default": false,
-          "description": "Automatically reload Cursor after importing transcripts (skips the reload prompt)"
-        },
-        "cursorSync.chatImport.activateDefault": {
-          "type": "boolean",
-          "default": false,
-          "description": "Run composer.createNew activation after disk restore when importing a chat bundle (import-v2)",
-          "deprecationMessage": "Use ideSync.chatImport.activateDefault instead."
-        },
-        "ideSync.chatImport.activateDefault": {
-          "type": "boolean",
-          "default": false,
-          "description": "Run composer.createNew activation after disk restore when importing a chat bundle (import-v2)"
-        },
-        "cursorSync.chatImport.activateStrict": {
-          "type": "boolean",
-          "default": false,
-          "description": "Fail import if activation is staged only (no confirmed composer.createNew or result.json)",
-          "deprecationMessage": "Use ideSync.chatImport.activateStrict instead."
-        },
-        "ideSync.chatImport.activateStrict": {
-          "type": "boolean",
-          "default": false,
-          "description": "Fail import if activation is staged only (no confirmed composer.createNew or result.json)"
-        },
-        "cursorSync.chatImport.useProtobufHydration": {
-          "type": "boolean",
-          "default": true,
-          "description": "Hydrate composer partialState from bundle diskKv / native JSON before IDE activation (recommended).",
-          "deprecationMessage": "Use ideSync.chatImport.useProtobufHydration instead."
-        },
-        "ideSync.chatImport.useProtobufHydration": {
-          "type": "boolean",
-          "default": true,
-          "description": "Hydrate composer partialState from bundle diskKv / native JSON before IDE activation (recommended)."
-        },
-        "cursorSync.chatImport.useIdeHydration": {
-          "type": "boolean",
-          "default": false,
-          "description": "Skip protobuf hydration and rely on IDE composer.createNew only (use when hydration causes issues).",
-          "deprecationMessage": "Use ideSync.chatImport.useIdeHydration instead."
-        },
-        "ideSync.chatImport.useIdeHydration": {
-          "type": "boolean",
-          "default": false,
-          "description": "Skip protobuf hydration and rely on IDE composer.createNew only (use when hydration causes issues)."
-        },
-        "cursorSync.chatImport.strictDiskGates": {
-          "type": "boolean",
-          "default": false,
-          "description": "Fail import when partialState stays empty after protobuf hydration.",
-          "deprecationMessage": "Use ideSync.chatImport.strictDiskGates instead."
-        },
-        "ideSync.chatImport.strictDiskGates": {
-          "type": "boolean",
-          "default": false,
-          "description": "Fail import when partialState stays empty after protobuf hydration."
-        },
-        "cursorSync.chatImport.bridgeWaitResultSeconds": {
-          "type": "number",
-          "default": 0,
-          "minimum": 0,
-          "description": "Seconds to poll ~/.cursor/import-activation/result.json after staging activation (0 = no wait)",
-          "deprecationMessage": "Use ideSync.chatImport.bridgeWaitResultSeconds instead."
-        },
-        "ideSync.chatImport.bridgeWaitResultSeconds": {
-          "type": "number",
-          "default": 0,
-          "minimum": 0,
-          "description": "Seconds to poll ~/.cursor/import-activation/result.json after staging activation (0 = no wait)"
-        },
-        "cursorSync.chatImport.pingServer": {
-          "type": "boolean",
-          "default": false,
-          "description": "After activation, run agentClient server probe stub (v1: logs only, not implemented)",
-          "deprecationMessage": "Use ideSync.chatImport.pingServer instead."
-        },
-        "ideSync.chatImport.pingServer": {
-          "type": "boolean",
-          "default": false,
-          "description": "After activation, run agentClient server probe stub (v1: logs only, not implemented)"
-        },
-        "cursorSync.chatImport.pythonPath": {
-          "type": "string",
-          "default": "",
-          "description": "Absolute path to a Python 3 interpreter for chat-transport scripts. Empty = auto-detect (py -3 on Windows; python3/python elsewhere). Workspace settings are ignored for security.",
-          "deprecationMessage": "Use ideSync.chatImport.pythonPath instead."
-        },
-        "ideSync.chatImport.pythonPath": {
-          "type": "string",
-          "default": "",
-          "description": "Absolute path to a Python 3 interpreter for chat-transport scripts. Empty = auto-detect (py -3 on Windows; python3/python elsewhere). Workspace settings are ignored for security."
-        },
-        "cursorSync.chatImport.transportChatScriptDir": {
-          "type": "string",
-          "default": "",
-          "description": "User-level override directory for transport-chat scripts (cursor_chat_io.py, cursor_composer_bridge.py). Workspace settings are ignored for security. Empty = use the extension's bundled scripts.",
-          "deprecationMessage": "Use ideSync.chatImport.transportChatScriptDir instead."
-        },
-        "ideSync.chatImport.transportChatScriptDir": {
-          "type": "string",
-          "default": "",
-          "description": "User-level override directory for transport-chat scripts (cursor_chat_io.py, cursor_composer_bridge.py). Workspace settings are ignored for security. Empty = use the extension's bundled scripts."
-        },
-        "cursorSync.chats.encrypt": {
-          "type": "boolean",
-          "default": true,
-          "description": "When true, the synced chat collection (cursor-chat.json) is encrypted with your chat encryption password before it is written to the clone.",
-          "deprecationMessage": "Use ideSync.chats.encrypt instead."
-        },
-        "ideSync.chats.encrypt": {
-          "type": "boolean",
-          "default": true,
-          "description": "When true, the synced chat collection (cursor-chat.json) is encrypted with your chat encryption password before it is written to the clone."
-        },
-        "cursorSync.chats.syncEnabled": {
-          "type": "boolean",
-          "default": false,
-          "description": "Include chats in Sync Now, Push, and Pull (writes cursor-chat.json at the repository base path). Off by default.",
-          "deprecationMessage": "Use ideSync.chats.syncEnabled instead."
-        },
-        "ideSync.chats.syncEnabled": {
-          "type": "boolean",
-          "default": false,
-          "description": "Include chats in Sync Now, Push, and Pull (writes cursor-chat.json at the repository base path). Off by default."
-        },
         "cursorSync.mcp.syncEnabled": {
           "type": "boolean",
-          "default": false,
-          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` from both sync roots (`~/.cursor` and Cursor User). That file may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete an already-uploaded remote `mcp.json`.",
+          "default": true,
+          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` from both sync roots (`~/.cursor` and Grok Build User). That file may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete an already-uploaded remote `mcp.json`.",
           "deprecationMessage": "Use ideSync.mcp.syncEnabled instead."
         },
         "ideSync.mcp.syncEnabled": {
           "type": "boolean",
-          "default": false,
-          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` from both sync roots (`~/.cursor` and Cursor User). That file may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete an already-uploaded remote `mcp.json`."
-        },
-        "cursorSync.chats.maxCollectionSizeKB": {
-          "type": "number",
-          "default": 8192,
-          "minimum": 0,
-          "description": "Maximum size in KB for the synced chat collection (default 8192). Chats are packed newest-first; skipped chats are named in the push toast and Output log.",
-          "deprecationMessage": "Use ideSync.chats.maxCollectionSizeKB instead."
-        },
-        "ideSync.chats.maxCollectionSizeKB": {
-          "type": "number",
-          "default": 8192,
-          "minimum": 0,
-          "description": "Maximum size in KB for the synced chat collection (default 8192). Chats are packed newest-first; skipped chats are named in the push toast and Output log."
-        },
-        "cursorSync.chats.syncOnlyFullBackups": {
-          "type": "boolean",
-          "default": false,
-          "description": "When true, chat sync push skips transcript-only chats (requires resumable tier: store.db and/or Layer 4 diskKv).",
-          "deprecationMessage": "Use ideSync.chats.syncOnlyFullBackups instead."
-        },
-        "ideSync.chats.syncOnlyFullBackups": {
-          "type": "boolean",
-          "default": false,
-          "description": "When true, chat sync push skips transcript-only chats (requires resumable tier: store.db and/or Layer 4 diskKv)."
-        },
-        "cursorSync.chats.pullUpdates": {
-          "type": "boolean",
-          "default": false,
-          "description": "When true, pull may re-import chats that already exist locally (see pullUpdatePolicy).",
-          "deprecationMessage": "Use ideSync.chats.pullUpdates instead."
-        },
-        "ideSync.chats.pullUpdates": {
-          "type": "boolean",
-          "default": false,
-          "description": "When true, pull may re-import chats that already exist locally (see pullUpdatePolicy)."
-        },
-        "cursorSync.chats.pullUpdatePolicy": {
-          "type": "string",
-          "enum": [
-            "skip",
-            "remoteWins",
-            "newerWins",
-            "ask"
-          ],
-          "default": "newerWins",
-          "description": "How to handle remote chat bundles for conversation IDs already on this machine when pullUpdates is enabled.",
-          "deprecationMessage": "Use ideSync.chats.pullUpdatePolicy instead."
-        },
-        "ideSync.chats.pullUpdatePolicy": {
-          "type": "string",
-          "enum": [
-            "skip",
-            "remoteWins",
-            "newerWins",
-            "ask"
-          ],
-          "default": "newerWins",
-          "description": "How to handle remote chat bundles for conversation IDs already on this machine when pullUpdates is enabled."
-        },
-        "ideSync.devin.enabledPaths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [
-            "ide:settings.json",
-            "ide:keybindings.json",
-            "ide:snippets/**",
-            "ide:extensions.json",
-            "ide:vsix/**",
-            "agent:skills/**",
-            "agent:rules/**",
-            "agent:agents/**",
-            "agent:hooks.v1.json",
-            "agent:global_rules.md",
-            "dot:rules/**",
-            "dot:global_rules.md",
-            "dot:skills/**",
-            "codeium:windsurf/skills/**",
-            "codeium:windsurf/global_workflows/**"
-          ],
-          "description": "Devin Desktop paths as scope:glob. Unknown scopes are ignored. MCP files stay off unless mcp.syncEnabled is true."
+          "default": true,
+          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` from both sync roots (`~/.cursor` and Grok Build User). That file may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete an already-uploaded remote `mcp.json`."
         }
       }
     }
@@ -912,7 +458,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "hash-wasm": "^4.13.0",
     "minimatch": "^11.0.10"
   },
   "overrides": {

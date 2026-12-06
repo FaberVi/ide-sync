@@ -32,9 +32,6 @@ function titleFor(mode: SyncConfirmMode): string {
   if (mode === "resetMirror") {
     return t("syncConfirmTitleReset");
   }
-  if (mode === "chatsOnly") {
-    return t("syncConfirmTitleChatsOnly");
-  }
   return t("syncConfirmTitleSyncNow");
 }
 
@@ -44,9 +41,6 @@ function subtitleFor(mode: SyncConfirmMode): string {
   }
   if (mode === "resetMirror") {
     return t("syncConfirmSubtitleReset");
-  }
-  if (mode === "chatsOnly") {
-    return t("syncConfirmSubtitleChatsOnly");
   }
   return t("syncConfirmSubtitleSyncNow");
 }

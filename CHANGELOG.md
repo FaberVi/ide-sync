@@ -2,21 +2,27 @@
 
 ## Unreleased
 
+## v3.0.1
+
+### Removed
+- Chat and conversation backup is gone on Grok Build and Devin: the Chats tab, chat commands, chat settings, encryption, and the import stack. The next push deletes leftover `cursor-chat.json` and `chat-bundles.json` from the clone. Conversations already on disk stay where they are. File rollback for a failed sync is unchanged.
+
 ### Changed
-- Shipped `docs/` (chat import guide, transcript matrix, security audits, transport run log) use IDE Sync naming and `fabervi.cursor-sync`; transport-run paths anonymized
-- README and docs describe IDE Sync as a standalone multi-IDE product (no upstream fork references)
-- Transport-chat bundled docs point at [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync)
+- User-facing copy names the Cursor-line host **Grok Build** (sidebar, settings, errors, progress). Extension ids, sync keys (`cursor-user/`, `dot-cursor/`), and on-disk paths (`Cursor/User`, `~/.cursor`) are unchanged. Host detection treats `appName` values that contain `grok` like `cursor`.
+- The sync set is fixed in code: IDE settings, keybindings, snippets, installed extensions and their VSIX packages, hooks, MCP, subagents, and installed skills. Rules, commands, tasks, and `cli-config.json` are no longer published. Pull does not write those leftover clone files back, and it does not delete the local copies. A saved `enabledPaths` value is ignored. MCP sync defaults to on; turning it off still keeps a remote `mcp.json`. `hash-wasm` is no longer a dependency.
+- README describes IDE Sync as a standalone multi-IDE product (no upstream fork references). Historical `docs/` pages that covered chat import are marked retired at the top; they are not republished with the VSIX
+- Sidebar tabs and the Sync and Settings panes sit further in from the panel edges.
+- The sidebar notice for large local folders that stay off the sync set is a closed row (title and count). The folder list opens only when that row is expanded, and stays open across sidebar refreshes. File counts sit clear of the list scrollbar. Clicking a folder still opens it. Sync, Push, and Pull still ask before continuing. Scrollbars in the sidebar and the other sync panels use the same thin dark thumb.
 
 ### Fixed
-- Devin Desktop Settings tab hides Cursor-only chat sync and chat import controls; the webview cannot change those keys on Devin
-- Reset Extension State clears every contributed `ideSync` / `cursorSync` key, including `syncExtensions.*`, `chatImport.*`, and `transcripts.*`
+- Sync sidebar "reopen conflicts" opens the conflict editor again when the tab was closed, refreshes the banner when conflicts are cleared, and explains when nothing is pending
+- Reset Extension State clears every contributed `ideSync` / `cursorSync` key, including `syncExtensions.*` and `mcp.syncEnabled`
 
 ## v3.0.0
 
 ### Added
 - IDE Sync runs in Cursor and Devin Desktop. The public name is IDE Sync. Settings and commands use `ideSync.*`, and the existing `cursorSync.*` names stay as hidden aliases. The extension id remains `fabervi.cursor-sync`.
-- Devin Desktop syncs a separate folder (default `devin-sync`) and only the child paths in `ideSync.devin.enabledPaths`. It does not walk the Devin parent directory, copy `sessions.db` or `state.vscdb`, or import chats. A repository folder written by the other host is refused.
-- Chat sync stays available in Cursor. On Devin the Chats tab explains that chat databases are left untouched. A Devin session merge stays disabled until a schema version is explicitly recognized.
+- Devin Desktop syncs a separate folder (default `devin-sync`) with a fixed child-path set (IDE settings, extensions, hooks, agents, skills). It does not walk the Devin parent directory, copy `sessions.db` or `state.vscdb`, or sync conversations. A repository folder written by the other host is refused.
 - A sidebar notice lists local folders outside the sync set that contain at least 500 files. Sync, Push, and Pull ask before continuing so those folders can be reviewed first.
 
 ### Changed

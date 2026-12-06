@@ -1,4 +1,5 @@
 {
+  "retired_note": "IDE Sync 3.0+ removed the Chats sidebar and chat import stack. Findings that reference deleted files are historical. settings:set is allowlisted in settings-tab.ts for the remaining Settings keys.",
   "audit": "2026-08-04-sidebar-chat-packaging",
   "commit_hash": "7713dc7b147bfe35fd8c9d28139b92de55ef3c9a",
   "background_composer_id": "bc-78adfa2d-7164-4551-b620-98af81943c0c",

@@ -37,7 +37,7 @@ describe("executeOpenCursorFolder", () => {
     expect(revealFsPathInOs).toHaveBeenCalledWith(roots.dotCursor);
   });
 
-  it("opens Cursor User when folder is cursorUser", async () => {
+  it("opens Grok Build User when folder is cursorUser", async () => {
     const { executeOpenCursorFolder } = await import("../src/open-cursor-folder.js");
     const roots = resolveSyncRoots();
     await executeOpenCursorFolder({ folder: "cursorUser" });
@@ -48,7 +48,7 @@ describe("executeOpenCursorFolder", () => {
     const roots = resolveSyncRoots();
     showQuickPickMock.mockResolvedValueOnce({
       id: "cursorUser",
-      label: "Cursor User",
+      label: "Grok Build User",
       description: roots.cursorUser,
     });
 

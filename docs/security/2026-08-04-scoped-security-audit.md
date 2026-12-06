@@ -1,3 +1,5 @@
+> **Historical:** Audited a pre–3.0 build that included chat import paths. IDE Sync 3.0+ removed chat backup; several findings here no longer apply.
+
 # Scoped Security Audit — 2026-08-04
 
 **Commit audited:** `7713dc7b147bfe35fd8c9d28139b92de55ef3c9a`  

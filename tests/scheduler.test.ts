@@ -40,18 +40,6 @@ vi.mock("../src/pull.js", () => ({
   isPullLocked: isPullLockedMock,
 }));
 
-vi.mock("../src/chat-sync.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/chat-sync.js")>(
-    "../src/chat-sync.js"
-  );
-  return {
-    ...actual,
-    isChatSyncEnabled: vi.fn(() => false),
-    computeChatSyncLocalFingerprint: vi.fn(async () => "chat-fingerprint"),
-    readStoredChatSyncFingerprint: vi.fn(async () => undefined),
-  };
-});
-
 function mockContext(): import("vscode").ExtensionContext {
   return {
     globalStorageUri: { fsPath: "/tmp/cursor-sync-test" },
@@ -216,7 +204,6 @@ describe("determineSyncAction", () => {
         if (key === "destination.repo") return repo;
         if (key === "destination.branch") return "main";
         if (key === "destination.path") return "cursor-sync";
-        if (key === "chats.syncEnabled") return false;
         return undefined;
       },
       has: () => true,
@@ -356,26 +343,4 @@ describe("determineSyncAction", () => {
     expect(await determineSyncAction(context())).toEqual({ action: "push" });
   });
 
-  it("does not treat matching chat fingerprint and checksum as a Cursor diff", async () => {
-    const { computeChecksum } = await import("../src/packaging.js");
-    const raw = '{"v":1}';
-    const sum = computeChecksum(Buffer.from(raw, "utf8"));
-    const hashes = { "cursor-user/settings.json": "aaa111" };
-    await mockClone({
-      relation: "equal",
-      local: hashes,
-      clone: hashes,
-      stateLocal: { ...hashes, "dot-cursor/cursor-chat.json": sum },
-      completedFileSync: true,
-    });
-    const chat = await import("../src/chat-sync.js");
-    vi.spyOn(chat, "isChatSyncEnabled").mockReturnValue(true);
-    vi.spyOn(chat, "computeChatSyncLocalFingerprint").mockResolvedValue("fp");
-    vi.spyOn(chat, "readStoredChatSyncFingerprint").mockResolvedValue("fp");
-    const copy = await import("../src/sync-copy.js");
-    vi.spyOn(copy, "readCloneChatRaw").mockResolvedValue(raw);
-
-    const { determineSyncAction } = await import("../src/scheduler.js");
-    expect(await determineSyncAction(context())).toEqual({ action: "none" });
-  });
 });

@@ -10,7 +10,7 @@ import {
 } from "./sync-abort.js";
 
 export const GIT_NOT_FOUND_MESSAGE =
-  "Git was not found on PATH. Install Git for Windows (https://git-scm.com/download/win) and restart Cursor.";
+  "Git was not found on PATH. Install Git for Windows (https://git-scm.com/download/win) and restart Grok Build.";
 
 const WINDOWS_GIT_FALLBACKS = [
   "C:\\Program Files\\Git\\cmd\\git.exe",

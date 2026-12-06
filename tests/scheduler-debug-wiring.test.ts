@@ -40,18 +40,6 @@ vi.mock("../src/pull.js", () => ({
   isPullLocked: isPullLockedMock,
 }));
 
-vi.mock("../src/chat-sync.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/chat-sync.js")>(
-    "../src/chat-sync.js"
-  );
-  return {
-    ...actual,
-    isChatSyncEnabled: vi.fn(() => false),
-    computeChatSyncLocalFingerprint: vi.fn(async () => "chat-fingerprint"),
-    readStoredChatSyncFingerprint: vi.fn(async () => undefined),
-  };
-});
-
 function mockContext(): import("vscode").ExtensionContext {
   return {
     globalStorageUri: { fsPath: "/tmp/cursor-sync-test" },

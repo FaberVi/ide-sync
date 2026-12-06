@@ -1,12 +1,6 @@
 import * as vscode from "vscode";
-import { clearImports } from "./import-history.js";
 import { emitSyncActionsIdle } from "../sync-progress-events.js";
-import {
-  isComposerConversationId,
-  isSafePathSegment,
-} from "../composer-id.js";
 import { t } from "./i18n.js";
-import { activeHostKind } from "../host-profile.js";
 
 export type SidebarMessage =
   | {
@@ -17,34 +11,6 @@ export type SidebarMessage =
         path?: string;
       };
     }
-  | { command: "chats:listLocal" }
-  | { command: "chats:loadGroup"; projectKey: string }
-  | { command: "chats:listImports" }
-  | { command: "chats:listBundles" }
-  | { command: "chats:export"; conversationId: string }
-  | { command: "chats:importBundle"; bundlePath?: string }
-  | {
-      command: "chats:open";
-      conversationId: string;
-      workspaceKey?: string;
-      projectKey?: string;
-      backupTier?: string;
-    }
-  | {
-      command: "chats:revealFiles";
-      conversationId: string;
-      workspaceKey?: string;
-      projectKey?: string;
-    }
-  | {
-      command: "chats:reactivate";
-      conversationId: string;
-      workspaceKey?: string;
-      projectKey?: string;
-      backupTier?: string;
-    }
-  | { command: "chats:revealTranscripts"; conversationId: string; workspaceKey?: string; projectKey?: string }
-  | { command: "chats:clearHistory" }
   | { command: "history:details"; timestamp: string }
   | { command: "status:preview"; previewKind?: string }
   | { command: "history:delete"; timestamp: string; page?: number }
@@ -54,7 +20,7 @@ export type SidebarMessage =
   | { command: "settings:set"; key: string; value: unknown }
   | { command: "sync:cancel" }
   | { command: "conflicts:reveal" }
-  | { command: "bulk:reveal" };
+  | { command: "bulk:reveal"; label?: string };
 
 const KNOWN_COMMANDS = new Set<string>([
   "syncNow",
@@ -64,17 +30,6 @@ const KNOWN_COMMANDS = new Set<string>([
   "openSyncClone",
   "openCursorFolder",
   "configure",
-  "chats:listLocal",
-  "chats:loadGroup",
-  "chats:listImports",
-  "chats:listBundles",
-  "chats:export",
-  "chats:importBundle",
-  "chats:open",
-  "chats:revealFiles",
-  "chats:reactivate",
-  "chats:revealTranscripts",
-  "chats:clearHistory",
   "history:details",
   "status:preview",
   "history:delete",
@@ -86,29 +41,6 @@ const KNOWN_COMMANDS = new Set<string>([
   "conflicts:reveal",
   "bulk:reveal",
 ]);
-
-function assertSafeChatIds(msg: {
-  conversationId?: string;
-  workspaceKey?: string;
-  projectKey?: string;
-}): string | undefined {
-  if (msg.conversationId !== undefined && msg.conversationId !== "") {
-    if (!isComposerConversationId(msg.conversationId)) {
-      return t("invalidConversationId");
-    }
-  }
-  if (msg.workspaceKey !== undefined && msg.workspaceKey !== "") {
-    if (!isSafePathSegment(msg.workspaceKey)) {
-      return t("invalidWorkspaceKey");
-    }
-  }
-  if (msg.projectKey !== undefined && msg.projectKey !== "") {
-    if (!isSafePathSegment(msg.projectKey)) {
-      return t("invalidProjectKey");
-    }
-  }
-  return undefined;
-}
 
 async function postHistorySection(
   context: vscode.ExtensionContext,
@@ -142,13 +74,6 @@ export async function dispatchSidebarMessage(
   if (!KNOWN_COMMANDS.has(msg.command)) {
     return;
   }
-  if (msg.command.startsWith("chats:") && activeHostKind() !== "cursor") {
-    await webview.postMessage({
-      type: "chats:disabled",
-      message: t("chatsHostUnavailable"),
-    });
-    return;
-  }
 
   switch (msg.command) {
     case "syncNow":
@@ -166,13 +91,14 @@ export async function dispatchSidebarMessage(
       await vscode.commands.executeCommand("cursorSync.cancelSync");
       break;
     case "conflicts:reveal": {
-      const { revealConflictPanel } = await import("../conflict-panel.js");
-      revealConflictPanel();
+      const { revealConflictPanelFromSidebar } = await import("../conflict-panel.js");
+      await revealConflictPanelFromSidebar(context);
       break;
     }
     case "bulk:reveal": {
       const { revealUnsyncedBulk } = await import("../unsynced-bulk.js");
-      await revealUnsyncedBulk();
+      const label = typeof msg.label === "string" ? msg.label : undefined;
+      await revealUnsyncedBulk(label);
       break;
     }
     case "openSyncClone":
@@ -191,132 +117,6 @@ export async function dispatchSidebarMessage(
       await vscode.commands.executeCommand("cursorSync.configureGithub");
       break;
     }
-    case "chats:listLocal": {
-      const { listLocalConversationsGrouped } = await import("./chats-tab.js");
-      const result = await listLocalConversationsGrouped();
-      await webview.postMessage({
-        type: "chats:grouped",
-        groups: result.groups,
-        totalConversations: result.totalConversations,
-      });
-      break;
-    }
-    case "chats:loadGroup": {
-      const projectKey =
-        typeof msg.projectKey === "string" ? msg.projectKey : "";
-      if (!projectKey || !isSafePathSegment(projectKey)) {
-        void vscode.window.showWarningMessage(t("invalidProjectKey"));
-        await webview.postMessage({
-          type: "chats:groupRows",
-          projectKey,
-          rows: [],
-        });
-        break;
-      }
-      try {
-        const { loadConversationGroupRows } = await import("./chats-tab.js");
-        const rows = await loadConversationGroupRows(projectKey);
-        await webview.postMessage({
-          type: "chats:groupRows",
-          projectKey,
-          rows,
-        });
-      } catch (err) {
-        const logger = (await import("../diagnostics.js")).getLogger();
-        logger.appendLine(
-          `[${new Date().toISOString()}] chats:loadGroup failed for ${projectKey}: ${
-            err instanceof Error ? err.message : String(err)
-          }`
-        );
-        await webview.postMessage({
-          type: "chats:groupRows",
-          projectKey,
-          rows: [],
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      break;
-    }
-    case "chats:listImports": {
-      const { listImportHistory } = await import("./chats-tab.js");
-      const result = listImportHistory(context);
-      await webview.postMessage({ type: "chats:imports", rows: result.rows });
-      break;
-    }
-    case "chats:listBundles": {
-      const { listBundles } = await import("./chats-tab.js");
-      const result = await listBundles(context);
-      await webview.postMessage({ type: "chats:bundles", entries: result.entries });
-      break;
-    }
-    case "chats:export":
-      await vscode.commands.executeCommand("cursorSync.exportChatBundle");
-      break;
-    case "chats:importBundle":
-      await vscode.commands.executeCommand(
-        "cursorSync.importChatBundle",
-        msg.bundlePath
-      );
-      break;
-    case "chats:open":
-    case "chats:reactivate": {
-      const conversationId = msg.conversationId;
-      const idError = assertSafeChatIds(msg);
-      if (idError) {
-        void vscode.window.showWarningMessage(idError);
-        break;
-      }
-      try {
-        const folders = vscode.workspace.workspaceFolders;
-        if (!conversationId) {
-          void vscode.window.showWarningMessage(t("missingConversationIdOpen"));
-        } else if (!folders || folders.length === 0) {
-          void vscode.window.showWarningMessage(t("openWorkspaceFirst"));
-        } else {
-          try {
-            const { openConversation } = await import("./chats-tab.js");
-            await openConversation(context, conversationId, {
-              workspaceKey: msg.workspaceKey,
-              projectKey: msg.projectKey,
-              backupTier: msg.backupTier,
-            });
-          } catch (err) {
-            void vscode.window.showErrorMessage(t("couldNotOpenChat", { error: String(err) }));
-          }
-        }
-      } finally {
-        if (conversationId && isComposerConversationId(conversationId)) {
-          await webview.postMessage({
-            type: "chats:openComplete",
-            conversationId,
-          });
-        }
-      }
-      break;
-    }
-    case "chats:revealFiles":
-    case "chats:revealTranscripts": {
-      if (!msg.conversationId) {
-        void vscode.window.showWarningMessage(t("missingConversationIdFiles"));
-        break;
-      }
-      const idError = assertSafeChatIds(msg);
-      if (idError) {
-        void vscode.window.showWarningMessage(idError);
-        break;
-      }
-      try {
-        const { revealConversationFiles } = await import("./chats-tab.js");
-        await revealConversationFiles(msg.conversationId, msg.workspaceKey, msg.projectKey);
-      } catch (err) {
-        void vscode.window.showErrorMessage(t("couldNotRevealFiles", { error: String(err) }));
-      }
-      break;
-    }
-    case "chats:clearHistory":
-      await clearImports(context);
-      await webview.postMessage({ type: "chats:history-cleared" });
-      break;
     case "status:preview": {
       const { isStatusPreviewKind, showStatusPreview } = await import(
         "../status-preview.js"
@@ -394,7 +194,7 @@ export async function dispatchSidebarMessage(
         break;
       }
       await webview.postMessage({ type: "settings:current", values: readSettingsValues() });
-      if (msg.key === "chats.syncEnabled" || msg.key === "mcp.syncEnabled" || msg.key.startsWith("destination.")) {
+      if (msg.key === "mcp.syncEnabled" || msg.key.startsWith("destination.")) {
         const { refreshSidebar } = await import("./index.js");
         refreshSidebar();
         if (msg.key.startsWith("destination.")) {

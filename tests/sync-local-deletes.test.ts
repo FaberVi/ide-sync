@@ -19,7 +19,6 @@ describe("planLocalDeletes", () => {
     "dot-cursor/skills/a/SKILL.md",
     "dot-cursor/skills/b/SKILL.md",
     "dot-cursor/skills/new-local/SKILL.md",
-    CURSOR_CHAT_SYNC_KEY,
   ];
 
   it("mirror deletes all local-only except keepLocal and protected", () => {
@@ -92,9 +91,9 @@ describe("planLocalDeletes", () => {
     expect(planned).toEqual([]);
   });
 
-  it("protects chat sync keys", () => {
-    expect(isProtectedLocalDeleteKey(CURSOR_CHAT_SYNC_KEY)).toBe(true);
-    expect(isProtectedLocalDeleteKey(CHAT_BUNDLES_SYNC_KEY)).toBe(true);
+  it("does not protect leftover chat checksum keys", () => {
+    expect(isProtectedLocalDeleteKey(CURSOR_CHAT_SYNC_KEY)).toBe(false);
+    expect(isProtectedLocalDeleteKey(CHAT_BUNDLES_SYNC_KEY)).toBe(false);
   });
 });
 

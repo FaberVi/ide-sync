@@ -1,7 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { getSyncConfiguration } from "./ide-config.js";
 import {
   getDefaultEnabledPaths,
   includedRootDirectories,
@@ -9,6 +8,7 @@ import {
   resolveSyncRoots,
   type SyncRoots,
 } from "./paths.js";
+import { GROK_BUILD_PRODUCT_NAME } from "./product-display.js";
 import { t } from "./sidebar/i18n.js";
 import { activeHostKind } from "./host-profile.js";
 
@@ -28,12 +28,15 @@ export type UnsyncedBulkDir = {
 let lastFound: UnsyncedBulkDir[] = [];
 
 function syncedDirectoryNames(): Set<string> | undefined {
-  const config = getSyncConfiguration();
-  let enabledPaths = config.get<string[]>("enabledPaths") ?? getDefaultEnabledPaths();
+  let enabledPaths = getDefaultEnabledPaths();
   if (isMcpSyncEnabled() && !enabledPaths.includes("mcp.json")) {
     enabledPaths = [...enabledPaths, "mcp.json"];
   }
   return includedRootDirectories(enabledPaths);
+}
+
+export function formatUnsyncedBulkCount(fileCount: number, capped: boolean): string {
+  return fileCountLabel(fileCount, capped);
 }
 
 function fileCountLabel(fileCount: number, capped: boolean): string {
@@ -102,7 +105,7 @@ export async function findUnsyncedBulkDirs(
   const syncedNames = syncedDirectoryNames();
   const specs = [
     { abs: resolved.dotCursor, label: ".cursor" },
-    { abs: resolved.cursorUser, label: "Cursor User" },
+    { abs: resolved.cursorUser, label: `${GROK_BUILD_PRODUCT_NAME} User` },
   ];
   const pending: Promise<UnsyncedBulkDir | undefined>[] = [];
   for (const spec of specs) {
@@ -161,8 +164,8 @@ export async function confirmUnsyncedBulkProceed(
   }
   const choice = await vscode.window.showWarningMessage(
     t("unsyncedBulkConfirm", {
+      n: found.length,
       min: BULK_FILE_MIN,
-      names: formatUnsyncedBulkList(found),
     }),
     { modal: true },
     t("proceed")
@@ -170,9 +173,20 @@ export async function confirmUnsyncedBulkProceed(
   return choice === t("proceed");
 }
 
-export async function revealUnsyncedBulk(): Promise<void> {
+export async function revealUnsyncedBulk(label?: string): Promise<void> {
   const found = lastFound.length > 0 ? lastFound : await findUnsyncedBulkDirs();
   if (found.length === 0) {
+    return;
+  }
+  if (label) {
+    const match = found.find((dir) => dir.label === label);
+    if (!match) {
+      return;
+    }
+    await vscode.commands.executeCommand(
+      "revealFileInOS",
+      vscode.Uri.file(match.absolutePath)
+    );
     return;
   }
   let chosen = found[0];

@@ -129,16 +129,6 @@ select.settings-input-text {
     flex-wrap: nowrap;
   }
 }
-.chat-sync-disabled {
-  color: rgba(237, 236, 236, 0.32);
-}
-.chat-sync-status {
-  margin-bottom: 12px;
-}
-.chat-sync-loading {
-  color: rgba(237, 236, 236, 0.45);
-  font-style: italic;
-}
 input[type="checkbox"] {
   accent-color: #34d399;
   width: 14px;

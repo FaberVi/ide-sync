@@ -6,7 +6,7 @@ export function detectSyncHost(appName: string | undefined): SyncHostKind {
   if (name.includes("devin") || name.includes("windsurf")) {
     return "devin";
   }
-  if (name.includes("cursor")) {
+  if (name.includes("grok") || name.includes("cursor")) {
     return "cursor";
   }
   return "unsupported";

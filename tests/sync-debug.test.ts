@@ -12,7 +12,6 @@ import {
   __setRegisteredCommands,
   __setShowErrorMessageResult,
 } from "./__mocks__/vscode.js";
-import { CREATE_COMPOSER_COMMAND_ID } from "../src/chat-import-activate.js";
 import {
   buildSyncDebugPrompt,
   DEBUG_WITH_CURSOR_ACTION,
@@ -24,6 +23,8 @@ import {
   type SyncDebugFailure,
 } from "../src/sync-debug.js";
 import * as vscode from "vscode";
+
+const CREATE_COMPOSER_COMMAND_ID = "composer.createComposer";
 
 function baseFailure(overrides: Partial<SyncDebugFailure> = {}): SyncDebugFailure {
   return {
@@ -43,7 +44,7 @@ describe("sync-debug", () => {
   });
 
   it("exports DEBUG_WITH_CURSOR_ACTION label", () => {
-    expect(DEBUG_WITH_CURSOR_ACTION).toBe("Debug with Cursor");
+    expect(DEBUG_WITH_CURSOR_ACTION).toBe("Debug with Grok Build");
   });
 
   describe("readExtensionVersion", () => {
@@ -173,7 +174,7 @@ describe("sync-debug", () => {
   describe("showSyncFailureWithDebug", () => {
     const mockContext = {} as vscode.ExtensionContext;
 
-    it("calls createComposer when Debug with Cursor is selected", async () => {
+    it("calls createComposer when Debug with Grok Build is selected", async () => {
       __setRegisteredCommands([
         CREATE_COMPOSER_COMMAND_ID,
         "composer.openComposer",
@@ -217,7 +218,7 @@ describe("sync-debug", () => {
       expect(executed).toEqual([]);
     });
 
-    it("does not offer Debug with Cursor for CANCELLED", async () => {
+    it("does not offer Debug with Grok Build for CANCELLED", async () => {
       __setShowErrorMessageResult(DEBUG_WITH_CURSOR_ACTION);
       const executed: string[] = [];
       __setExecuteCommandImpl(async (command) => {

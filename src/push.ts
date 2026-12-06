@@ -46,21 +46,10 @@ import {
 } from "./extensions.js";
 import { migrateAndLogSkillArtifacts } from "./skill-artifacts-migrate.js";
 import {
-  isChatSyncEnabled,
-  canSkipChatPackaging,
-  prepareChatSyncPushPayload,
-  fetchRemoteChatCollectionFromFiles,
-  formatChatSyncFidelityToast,
-  CURSOR_CHAT_GIST_FILE_NAME,
-  storeChatSyncFingerprint,
-  computeChatSyncLocalFingerprint,
-} from "./chat-sync.js";
-import {
   cloneAbsForSyncKey,
   copyCursorToClone,
   hashCloneSyncFiles,
   hashCursorSyncFiles,
-  readCloneChatRaw,
 } from "./sync-copy.js";
 import { pendingDeletionsAfterPush } from "./intentional-deletions.js";
 import {
@@ -214,26 +203,12 @@ async function doPush(
     await migrateAndLogSkillArtifacts();
   }
 
-  let chatContent: string | undefined;
-  let chatFingerprint: string | undefined;
-  if (activeHostKind() === "cursor" && isChatSyncEnabled()) {
-    const resolved = await resolveChatPushContent(
-      context,
-      clone.clonePath,
-      clone.identity.basePath,
-      progress
-    );
-    chatContent = resolved.content;
-    chatFingerprint = resolved.fingerprint;
-  }
-
   throwIfAborted();
   const profileName = readSyncSetting<string>("syncProfileName") ?? "default";
   progress.report({ message: "Copying into git clone…" });
   const copied = await copyCursorToClone({
     clonePath: clone.clonePath,
     basePath: clone.identity.basePath,
-    chatContent,
     profileName,
   });
 
@@ -278,9 +253,6 @@ async function doPush(
     }),
   });
   await saveSyncState(context, next);
-  if (chatFingerprint) {
-    await storeChatSyncFingerprint(context, chatFingerprint);
-  }
 
   const createdOnPush = new Set(copied.createdKeys);
   const historyFiles = syncHistoryFromOperations({
@@ -437,40 +409,4 @@ async function writeLocalExtensionsJson(context: vscode.ExtensionContext): Promi
     cloneReset: journal?.cloneReset,
   });
   await writeExtensionsFile(path.dirname(extensionsPath), extensionsJson);
-}
-
-async function resolveChatPushContent(
-  context: vscode.ExtensionContext,
-  clonePath: string,
-  basePath: string,
-  progress: vscode.Progress<SyncProgressReport>
-): Promise<{ content?: string; fingerprint?: string }> {
-  const syncState = await loadSyncState(context);
-  const remoteChecksums = syncState?.remoteChecksums ?? {};
-  const skip = await canSkipChatPackaging(context, remoteChecksums, syncState);
-  if (skip) {
-    progress.report({ message: "Chat backup unchanged…" });
-    return { content: await readCloneChatRaw(clonePath, basePath) };
-  }
-  progress.report({ message: "Preparing chat backup…" });
-  const payload = await prepareChatSyncPushPayload(context, async () => {
-    const raw = await readCloneChatRaw(clonePath, basePath);
-    if (raw === undefined) {
-      return null;
-    }
-    return fetchRemoteChatCollectionFromFiles(context, {
-      [CURSOR_CHAT_GIST_FILE_NAME]: raw,
-    });
-  }, progress);
-  if (!payload) {
-    return { content: await readCloneChatRaw(clonePath, basePath) };
-  }
-  const toast = formatChatSyncFidelityToast(payload.fidelityReport);
-  if (toast) {
-    getLogger().appendLine(`[${new Date().toISOString()}] [chat-sync] ${toast}`);
-  }
-  return {
-    content: payload.content,
-    fingerprint: await computeChatSyncLocalFingerprint(),
-  };
 }

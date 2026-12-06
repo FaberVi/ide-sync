@@ -90,6 +90,41 @@ export async function saveSyncState(
   await fs.writeFile(filePath, JSON.stringify(state, null, 2), "utf-8");
 }
 
+const LEGACY_CHAT_CHECKSUM_KEYS = [
+  "dot-cursor/cursor-chat.json",
+  "dot-cursor/chat-bundles.json",
+] as const;
+
+/** Drop chat collection checksums left by older builds. Does not log values. */
+export async function stripLegacyChatSyncState(
+  context: vscode.ExtensionContext
+): Promise<void> {
+  const state = await loadSyncState(context);
+  if (!state) {
+    return;
+  }
+  let changed = false;
+  for (const key of LEGACY_CHAT_CHECKSUM_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(state.localChecksums, key)) {
+      delete state.localChecksums[key];
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(state.remoteChecksums, key)) {
+      delete state.remoteChecksums[key];
+      changed = true;
+    }
+  }
+  if (state.pendingDeletions?.some((key) => (LEGACY_CHAT_CHECKSUM_KEYS as readonly string[]).includes(key))) {
+    state.pendingDeletions = state.pendingDeletions.filter(
+      (key) => !(LEGACY_CHAT_CHECKSUM_KEYS as readonly string[]).includes(key)
+    );
+    changed = true;
+  }
+  if (changed) {
+    await saveSyncState(context, state);
+  }
+}
+
 export async function clearSyncState(
   context: vscode.ExtensionContext
 ): Promise<void> {

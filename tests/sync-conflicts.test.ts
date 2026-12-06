@@ -4,7 +4,7 @@ vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import { classifyPullConflicts, overlayPlanWithResolutions, allConflictsResolved, applyKeepLocalChecksums } from "../src/sync-conflicts.js";
 import type { PullReplacePlan } from "../src/sync-copy.js";
-import { CURSOR_CHAT_SYNC_KEY } from "../src/chat-sync-collection.js";
+const CURSOR_CHAT_SYNC_KEY = "dot-cursor/cursor-chat.json";
 
 describe("classifyPullConflicts", () => {
   it("flags both sides modified as a conflict", () => {

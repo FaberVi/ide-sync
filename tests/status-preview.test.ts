@@ -12,7 +12,6 @@ const readRepoIdentity = vi.hoisted(() => vi.fn());
 const getSyncClonePath = vi.hoisted(() => vi.fn());
 const hashCursorSyncFiles = vi.hoisted(() => vi.fn());
 const hashCloneSyncFiles = vi.hoisted(() => vi.fn());
-const isChatSyncEnabled = vi.hoisted(() => vi.fn());
 const getRemoteAheadCache = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/git-cli.js", () => ({
@@ -32,13 +31,6 @@ vi.mock("../src/sync-copy.js", async (importOriginal) => {
     ...actual,
     hashCursorSyncFiles,
     hashCloneSyncFiles,
-  };
-});
-vi.mock("../src/chat-sync.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/chat-sync.js")>();
-  return {
-    ...actual,
-    isChatSyncEnabled,
   };
 });
 vi.mock("../src/remote-ahead.js", async (importOriginal) => {
@@ -91,7 +83,6 @@ describe("listStatusPreviewEntries", () => {
     hashCloneSyncFiles.mockResolvedValue({
       "cursor-user/settings.json": "clone",
     });
-    isChatSyncEnabled.mockReturnValue(false);
     expect(await listStatusPreviewEntries(context(), "local")).toEqual([
       { syncKey: "cursor-user/settings.json", change: "modified" },
     ]);

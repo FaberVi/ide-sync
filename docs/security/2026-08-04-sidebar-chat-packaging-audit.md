@@ -1,3 +1,5 @@
+> **Historical:** Covers the Chats sidebar and chat import stack removed in IDE Sync 3.0+. Kept for traceability; current surface is Sync + Settings only.
+
 # Security audit: sidebar, chat import/export, packaging, scheduler
 
 **Date:** 2026-08-04  

@@ -2,14 +2,6 @@ import { EXTENSION_LABEL } from "./extension-branding.js";
 import { t } from "./sidebar/i18n.js";
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
-import {
-  COMPOSER_GET_HANDLE_COMMAND_ID,
-  CREATE_COMPOSER_COMMAND_ID,
-  FOCUS_COMPOSER_COMMAND_ID,
-  OPEN_COMPOSER_COMMAND_ID,
-  composerCommandAvailable,
-  parseComposerIdFromCommandResult,
-} from "./chat-import-activate.js";
 import { getLogger } from "./diagnostics.js";
 import { readExtensionVersion } from "./extension-version.js";
 
@@ -31,7 +23,30 @@ export type SyncDebugFailure = {
   platform: string;
 };
 
-export const DEBUG_WITH_CURSOR_ACTION = "Debug with Cursor";
+const CREATE_COMPOSER_COMMAND_ID = "composer.createComposer";
+const COMPOSER_GET_HANDLE_COMMAND_ID = "composer.getComposerHandleById";
+const OPEN_COMPOSER_COMMAND_ID = "composer.openComposer";
+const FOCUS_COMPOSER_COMMAND_ID = "composer.focusComposer";
+
+async function composerCommandAvailable(commandId: string): Promise<boolean> {
+  const commands = await vscode.commands.getCommands(true);
+  return commands.includes(commandId);
+}
+
+function parseComposerIdFromCommandResult(result: unknown, fallbackComposerId: string): string {
+  if (typeof result === "string" && result.trim()) {
+    return result.trim();
+  }
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    const composerId = (result as Record<string, unknown>).composerId;
+    if (typeof composerId === "string" && composerId.trim()) {
+      return composerId.trim();
+    }
+  }
+  return fallbackComposerId.trim();
+}
+
+export const DEBUG_WITH_CURSOR_ACTION = "Debug with Grok Build";
 
 export function offersTokenReconfigure(failure: SyncDebugFailure): boolean {
   if (failure.category === "AUTH_FAILED") {
@@ -44,7 +59,7 @@ export function offersTokenReconfigure(failure: SyncDebugFailure): boolean {
 }
 
 const CLIPBOARD_FALLBACK_MESSAGE =
-  "The debug prompt was copied to your clipboard. Paste it into Cursor chat to continue debugging.";
+  "The debug prompt was copied to your clipboard. Paste it into Grok Build chat to continue debugging.";
 
 const DEFAULT_CREATE_COMPOSER_OPTIONS = { openInNewTab: true, view: "editor" };
 

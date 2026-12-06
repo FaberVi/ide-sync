@@ -1,3 +1,5 @@
+> **Retired (IDE Sync 3.0+):** Chat transport is out of the extension. This run log is historical only.
+
 # Transport run: bergamota → cursor-ca-orchestrator
 
 > Historical QA capture from a single machine. Paths use a local Unix username (`user`), not any third-party maintainer. Workspace storage IDs and md5 project keys match the original folders at capture time; substitute your own paths when reproducing.

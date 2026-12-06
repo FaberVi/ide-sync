@@ -42,10 +42,6 @@
       if (actionProjectKey) actionExtra.projectKey = actionProjectKey;
       var actionBackupTier = actionBtn.getAttribute("data-backup-tier");
       if (actionBackupTier) actionExtra.backupTier = actionBackupTier;
-      if (actionCmd === "chats:open" && actionConversationId) {
-        CSW.groupedChatsState.openingConversationId = actionConversationId;
-        CSW.renderGroupedChats();
-      }
       CSW.post(actionCmd, actionExtra);
       return;
     }
@@ -75,42 +71,8 @@
     if (bundlePath) extra.bundlePath = bundlePath;
     var timestamp = cmdBtn.getAttribute("data-timestamp");
     if (timestamp) extra.timestamp = timestamp;
-    if (cmd === "chats:toggleGroup" && projectKey) {
-      var currently = CSW.isGroupExpanded(projectKey);
-      if (!currently) {
-        CSW.groupedChatsState.expanded = {};
-      }
-      CSW.groupedChatsState.expanded[projectKey] = !currently;
-      if (!currently) {
-        var group = CSW.groupedChatsState.groups.find(function (g) {
-          return g.projectKey === projectKey;
-        });
-        if (
-          group &&
-          (!group.rows || group.rows.length === 0) &&
-          (group.conversationCount || 0) > 0
-        ) {
-          CSW.groupedChatsState.loadingGroups[projectKey] = true;
-          CSW.renderGroupedChats();
-          CSW.post("chats:loadGroup", { projectKey: projectKey });
-          return;
-        }
-      }
-      CSW.renderGroupedChats();
-      return;
-    }
-    if (cmd === "chats:groupPrev" && projectKey) {
-      CSW.groupedChatsState.pageByGroup[projectKey] =
-        (CSW.groupedChatsState.pageByGroup[projectKey] || 0) - 1;
-      CSW.renderGroupedChats();
-      return;
-    }
-    if (cmd === "chats:groupNext" && projectKey) {
-      CSW.groupedChatsState.pageByGroup[projectKey] =
-        (CSW.groupedChatsState.pageByGroup[projectKey] || 0) + 1;
-      CSW.renderGroupedChats();
-      return;
-    }
+    var bulkLabel = cmdBtn.getAttribute("data-bulk-label");
+    if (bulkLabel) extra.label = bulkLabel;
     if (cmd === "history:delete") {
       ev.preventDefault();
       ev.stopPropagation();
@@ -188,7 +150,14 @@
       if (syncPane && msg.html) {
         var activeBtn = document.querySelector(".tab-btn.active");
         var activeTab = activeBtn ? activeBtn.getAttribute("data-tab") : "sync-pane";
+        var bulkWasOpen = false;
+        var previousBulk = document.querySelector("details.unsynced-bulk");
+        if (previousBulk && previousBulk.open) bulkWasOpen = true;
         syncPane.outerHTML = msg.html;
+        if (bulkWasOpen) {
+          var nextBulk = document.querySelector("details.unsynced-bulk");
+          if (nextBulk) nextBulk.open = true;
+        }
         if (activeTab !== "sync-pane") {
           var newSync = document.getElementById("sync-pane");
           if (newSync) newSync.style.display = "none";
@@ -214,34 +183,6 @@
         if (historyClear) historyClear.remove();
       }
       return;
-    }
-
-    if (msg.type === "chats:grouped") {
-      CSW.handleChatsGroupedMessage(msg);
-    }
-
-    if (msg.type === "chats:groupRows") {
-      CSW.handleChatsGroupRowsMessage(msg);
-    }
-
-    if (msg.type === "chats:openComplete") {
-      CSW.handleChatsOpenCompleteMessage(msg);
-    }
-
-    if (msg.type === "chats:imports") {
-      CSW.handleChatsImportsMessage(msg);
-    }
-
-    if (msg.type === "chats:bundles") {
-      CSW.handleChatsBundlesMessage(msg);
-    }
-
-    if (msg.type === "chats:progress") {
-      CSW.handleChatsProgressMessage(msg);
-    }
-
-    if (msg.type === "chats:history-cleared") {
-      CSW.handleChatsHistoryClearedMessage();
     }
 
     if (msg.type === "settings:error") {

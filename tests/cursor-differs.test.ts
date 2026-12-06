@@ -15,10 +15,7 @@ import {
   recordLocalDiffers,
   resolveSyncCardStatus,
 } from "../src/cursor-differs.js";
-import * as chat from "../src/chat-sync.js";
-import * as diagnostics from "../src/diagnostics.js";
 import * as copy from "../src/sync-copy.js";
-import { computeChecksum } from "../src/packaging.js";
 
 function context(): import("vscode").ExtensionContext {
   return {
@@ -139,7 +136,7 @@ describe("computeCursorDiffers", () => {
     __resetLocalDiffersForTests();
   });
 
-  it("is false when Cursor hashes match the clone and chat sync is off", async () => {
+  it("is false when local hashes match the clone", async () => {
     const hashes = { "cursor-user/settings.json": "aaa" };
     const order: string[] = [];
     ensureExtensionsJsonOnDisk.mockImplementation(async () => {
@@ -150,8 +147,6 @@ describe("computeCursorDiffers", () => {
       return hashes;
     });
     vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue(hashes);
-    vi.spyOn(chat, "isChatSyncEnabled").mockReturnValue(false);
-    vi.spyOn(diagnostics, "loadSyncState").mockResolvedValue(undefined);
     expect(await computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")).toBe(
       false
     );
@@ -164,37 +159,6 @@ describe("computeCursorDiffers", () => {
     });
     vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue({
       "cursor-user/settings.json": "clone",
-    });
-    vi.spyOn(chat, "isChatSyncEnabled").mockReturnValue(false);
-    vi.spyOn(diagnostics, "loadSyncState").mockResolvedValue(undefined);
-    expect(await computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")).toBe(
-      true
-    );
-  });
-
-  it("is true when chat fingerprint or checksum mismatch", async () => {
-    const hashes = { "cursor-user/settings.json": "aaa" };
-    const raw = '{"v":1}';
-    vi.spyOn(copy, "hashCursorSyncFiles").mockResolvedValue(hashes);
-    vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue(hashes);
-    vi.spyOn(copy, "readCloneChatRaw").mockResolvedValue(raw);
-    vi.spyOn(chat, "isChatSyncEnabled").mockReturnValue(true);
-    vi.spyOn(chat, "computeChatSyncLocalFingerprint").mockResolvedValue("fp-local");
-    vi.spyOn(chat, "readStoredChatSyncFingerprint").mockResolvedValue("fp-stored");
-    vi.spyOn(diagnostics, "loadSyncState").mockResolvedValue({
-      lastSyncTimestamp: new Date().toISOString(),
-      lastSyncDirection: "push",
-      destination: {
-        type: "repo",
-        owner: "o",
-        repo: "r",
-        branch: "main",
-        basePath: "cursor-sync",
-      },
-      localChecksums: {
-        "dot-cursor/cursor-chat.json": computeChecksum(Buffer.from(raw, "utf8")),
-      },
-      remoteChecksums: {},
     });
     expect(await computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")).toBe(
       true

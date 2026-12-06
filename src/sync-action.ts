@@ -10,8 +10,7 @@ export type SyncAction =
 
 /**
  * Read-only decision table (no copy into the clone).
- * `cursorDiffers` compares enumerateSyncFiles hashes to nested clone files
- * (chat uses fingerprint vs clone cursor-chat.json).
+ * `cursorDiffers` compares enumerated sync-file hashes to nested clone files.
  */
 export function decideSyncAction(input: {
   relation: GitRelation;

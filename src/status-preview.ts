@@ -1,13 +1,6 @@
-import * as vscode from "vscode";
-import {
-  computeChatSyncLocalFingerprint,
-  isChatSyncEnabled,
-  readStoredChatSyncFingerprint,
-  CURSOR_CHAT_SYNC_KEY,
-} from "./chat-sync.js";
+import type * as vscode from "vscode";
 import { loadSyncState } from "./diagnostics.js";
 import { ensureExtensionsJsonOnDisk } from "./extensions.js";
-import { computeChecksum } from "./packaging.js";
 import { runGit } from "./git-cli.js";
 import {
   listLocalOnlyKeys,
@@ -16,11 +9,7 @@ import {
 } from "./pull-confirm.js";
 import { getRemoteAheadCache } from "./remote-ahead.js";
 import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
-import {
-  hashCloneSyncFiles,
-  hashCursorSyncFiles,
-  readCloneChatRaw,
-} from "./sync-copy.js";
+import { hashCloneSyncFiles, hashCursorSyncFiles } from "./sync-copy.js";
 import {
   listHashDiffs,
 } from "./cursor-differs.js";
@@ -124,21 +113,6 @@ export async function listStatusPreviewEntries(
   }
 
   const diffs: SyncKeyPreviewEntry[] = listHashDiffs(localHashes, cloneHashes);
-  if (isChatSyncEnabled()) {
-    const syncState = await loadSyncState(context);
-    const fingerprint = await computeChatSyncLocalFingerprint();
-    const stored = await readStoredChatSyncFingerprint(context);
-    const cloneChat = await readCloneChatRaw(clonePath, identity.basePath);
-    const cloneChatChecksum = cloneChat
-      ? computeChecksum(Buffer.from(cloneChat, "utf8"))
-      : undefined;
-    const lastChat = syncState?.localChecksums[CURSOR_CHAT_SYNC_KEY];
-    if (stored !== fingerprint || lastChat !== cloneChatChecksum) {
-      if (!diffs.some((row) => row.syncKey === CURSOR_CHAT_SYNC_KEY)) {
-        diffs.push({ syncKey: CURSOR_CHAT_SYNC_KEY, change: "modified" });
-      }
-    }
-  }
   if (diffs.length > 0) {
     return diffs;
   }

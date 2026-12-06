@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import { buildSyncTabState, renderSidebarShellHtml } from "../src/sidebar/html.js";
-import * as chatSync from "../src/chat-sync.js";
 import * as cursorDiffers from "../src/cursor-differs.js";
 import * as diagnostics from "../src/diagnostics.js";
 import * as paths from "../src/paths.js";
@@ -42,7 +41,6 @@ describe("sidebar boot overlay", () => {
       completedFileSync: true,
     });
     vi.spyOn(diagnostics, "loadSyncHistory").mockResolvedValue([]);
-    vi.spyOn(chatSync, "countLocalDiscoveredChats").mockResolvedValue(0);
     vi.spyOn(cursorDiffers, "computeCursorDiffers").mockResolvedValue(false);
     vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
       {
@@ -75,7 +73,6 @@ describe("sidebar boot overlay", () => {
       completedFileSync: true,
     });
     vi.spyOn(diagnostics, "loadSyncHistory").mockResolvedValue([]);
-    vi.spyOn(chatSync, "countLocalDiscoveredChats").mockResolvedValue(0);
     vi.spyOn(cursorDiffers, "computeCursorDiffers").mockResolvedValue(false);
     vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([]);
 

@@ -225,25 +225,6 @@ describe("renderSyncConfirmHtml", () => {
     expect(html).toContain("Review Reset");
   });
 
-  it("uses chat-import copy for chatsOnly", () => {
-    const html = renderSyncConfirmHtml({
-      model: buildSyncConfirmModel({
-        mode: "chatsOnly",
-        incoming: {
-          subjects: [],
-          incomingSyncKeys: [],
-          incomingDisplayNames: [],
-        },
-        n: 0,
-        m: 0,
-      }),
-      cssUri: "css",
-      jsUri: "js",
-      csp: "default-src 'none'",
-    });
-    expect(html).toContain("Review chat import");
-    expect(html).toContain("chat collection");
-  });
 });
 
 describe("openSyncConfirmPanel abort", () => {

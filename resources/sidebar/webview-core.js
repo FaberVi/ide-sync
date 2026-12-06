@@ -23,10 +23,6 @@
     return text;
   };
 
-  CSW.formatChatsCount = function (n) {
-    return CSW.tr("chatsCount", "{n} chats").replace("{n}", String(n));
-  };
-
   CSW.post = function (command, extra) {
     CSW.vscode.postMessage(Object.assign({ command: command }, extra || {}));
   };
@@ -77,11 +73,7 @@
       .forEach(function (b) {
         b.classList.add("active");
       });
-    if (tabId === "chats-pane") {
-      CSW.post("chats:listLocal");
-      CSW.post("chats:listImports");
-      CSW.post("chats:listBundles");
-    } else if (tabId === "settings-pane") {
+    if (tabId === "settings-pane") {
       CSW.post("settings:get");
     }
   };

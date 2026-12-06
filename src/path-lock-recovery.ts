@@ -38,7 +38,7 @@ export interface LockingProcess {
 /** Restart Manager `RmCritical`: shutting these down can take the machine with them. */
 export const RESTART_MANAGER_CRITICAL_APP = 1000;
 
-const HOST_PROCESS_NAMES = new Set(["cursor", "code", "devin", "windsurf"]);
+const HOST_PROCESS_NAMES = new Set(["cursor", "grok", "code", "devin", "windsurf"]);
 
 const CRITICAL_PROCESS_NAMES = new Set([
   "system",
@@ -62,7 +62,7 @@ function processKey(name: string): string {
   return name.trim().toLowerCase().replace(/\.exe$/, "");
 }
 
-/** Cursor and VS Code stay open. Match the executable, not a name that merely contains "cursor". */
+/** Grok Build / Cursor and VS Code stay open. Match the executable, not a name that merely contains "cursor". */
 export function isHostIdeProcess(name: string, executablePath: string): boolean {
   const candidates = [name, executablePath ? path.win32.basename(executablePath) : ""];
   return candidates.some((candidate) => HOST_PROCESS_NAMES.has(processKey(candidate)));

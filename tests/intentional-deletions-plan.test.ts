@@ -23,7 +23,7 @@ describe("planCloneToCursor intentional deletions", () => {
     }
   });
 
-  it("does not write a deleted rule, a deleted skill, or a new file inside that skill", async () => {
+  it("does not write rules or a deleted skill, and still writes a live skill", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-deletions-"));
     const cursorUser = path.join(tmp, "user");
     const dotCursor = path.join(tmp, "dot");
@@ -83,10 +83,11 @@ describe("planCloneToCursor intentional deletions", () => {
     const written = filtered.filesToWrite.map((file) => file.syncKey);
 
     expect(written).not.toContain("dot-cursor/rules/old.mdc");
+    expect(written).not.toContain("dot-cursor/rules/keep.mdc");
     expect(written).not.toContain("dot-cursor/skills/foo/SKILL.md");
     expect(written).not.toContain("dot-cursor/skills/foo/notes.md");
-    expect(written).toContain("dot-cursor/rules/keep.mdc");
     expect(written).toContain("dot-cursor/skills/bar/SKILL.md");
+    expect(await fs.readFile(keep, "utf8")).toBe("local-keep");
     expect(filtered.skillReplace).not.toContain("dot-cursor/skills/foo");
     expect(deletionKeys).toContain("dot-cursor/skills/foo/notes.md");
   });

@@ -6,7 +6,6 @@ import { vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
-import { devinChatWriteAllowed } from "../src/devin-chat-schema.js";
 import { detectSyncHost } from "../src/host-kind.js";
 import {
   enumerateDevinEntries,
@@ -34,6 +33,7 @@ describe("host detection", () => {
     expect(detectSyncHost("Devin Desktop")).toBe("devin");
     expect(detectSyncHost("Windsurf")).toBe("devin");
     expect(detectSyncHost("Cursor Dev")).toBe("cursor");
+    expect(detectSyncHost("Grok Build")).toBe("cursor");
     expect(detectSyncHost("Visual Studio Code")).toBe("unsupported");
   });
 });
@@ -124,7 +124,7 @@ describe("Devin enumeration", () => {
 });
 
 describe("manifest host", () => {
-  it("lets Cursor continue a manifest that has no host and stops Devin", () => {
+  it("lets Grok Build continue a manifest that has no host and stops Devin", () => {
     const manifest = {
       schemaVersion: 1 as const,
       syncProfileName: "default",
@@ -134,7 +134,7 @@ describe("manifest host", () => {
       files: {},
     };
     expect(manifestHostBlockReason(manifest, "cursor")).toBeUndefined();
-    expect(manifestHostBlockReason(manifest, "devin")).toMatch(/Cursor backup/);
+    expect(manifestHostBlockReason(manifest, "devin")).toMatch(/Grok Build backup/);
     expect(manifestHostBlockReason({ ...manifest, host: "cursor" }, "devin")).toMatch(/belongs to cursor/);
     expect(manifestHostBlockReason(undefined, "devin")).toBeUndefined();
     expect(manifestHostBlockReason(undefined, "unsupported")).toMatch(/not supported/);
@@ -148,14 +148,6 @@ describe("skill keys", () => {
       "codeium-legacy/windsurf/skills/demo"
     );
     expect(skillFolderPrefix("devin-agent/skills/demo/skill-snapshot/x")).toBeUndefined();
-  });
-});
-
-describe("Devin chat gate", () => {
-  it("refuses every schema until one is recognized", () => {
-    expect(devinChatWriteAllowed(undefined)).toBe(false);
-    expect(devinChatWriteAllowed(1.5)).toBe(false);
-    expect(devinChatWriteAllowed(20)).toBe(false);
   });
 });
 
@@ -245,27 +237,25 @@ describe("Devin save and restore", () => {
     }
   });
 
-  it("copies settings, rules, skills, and extensions, then writes them back", async () => {
+  it("copies settings, hooks, agents, skills, and extensions, then writes them back", async () => {
     const layout = resolveDevinLayout();
     const settings = '{"editor.fontSize":14}\n';
-    const agentRule = "# agent rule\n";
-    const globalRules = "# global rules\n";
-    const dotRule = "# dot rule\n";
-    const dotGlobal = "# dot global\n";
+    const hooks = '{"hooks":[]}\n';
+    const agentBody = "# reviewer\n";
     const skillBody = "# demo skill\n";
     const dotSkillBody = "# dot skill\n";
     const codeiumSkillBody = "# codeium skill\n";
     const extensions = '[{"id":"demo.pack","version":"1.0.0","source":"vsix","package":"vsix/sample.vsix"}]\n';
     const vsix = Buffer.from("PK\u0003\u0004demo-vsix");
+    const localRule = "# stay local\n";
 
     const files: Array<[string, string | Buffer]> = [
       [path.join(layout.ideUser, "settings.json"), settings],
       [path.join(layout.ideUser, "extensions.json"), extensions],
       [path.join(layout.ideUser, "vsix", "sample.vsix"), vsix],
-      [path.join(layout.agentDir, "rules", "style.md"), agentRule],
-      [path.join(layout.agentDir, "global_rules.md"), globalRules],
-      [path.join(layout.dotDevin, "rules", "local.md"), dotRule],
-      [path.join(layout.dotDevin, "global_rules.md"), dotGlobal],
+      [path.join(layout.agentDir, "hooks.v1.json"), hooks],
+      [path.join(layout.agentDir, "agents", "reviewer.md"), agentBody],
+      [path.join(layout.agentDir, "rules", "style.md"), localRule],
       [path.join(layout.agentDir, "skills", "demo", "SKILL.md"), skillBody],
       [path.join(layout.dotDevin, "skills", "dot-demo", "SKILL.md"), dotSkillBody],
       [path.join(layout.codeium, "windsurf", "skills", "legacy", "SKILL.md"), codeiumSkillBody],
@@ -287,10 +277,8 @@ describe("Devin save and restore", () => {
       "devin-ide/settings.json",
       "devin-ide/extensions.json",
       "devin-ide/vsix/sample.vsix",
-      "devin-agent/rules/style.md",
-      "devin-agent/global_rules.md",
-      "dot-devin/rules/local.md",
-      "dot-devin/global_rules.md",
+      "devin-agent/hooks.v1.json",
+      "devin-agent/agents/reviewer.md",
       "devin-agent/skills/demo/SKILL.md",
       "dot-devin/skills/dot-demo/SKILL.md",
       "codeium-legacy/windsurf/skills/legacy/SKILL.md",
@@ -298,6 +286,7 @@ describe("Devin save and restore", () => {
     for (const key of cloneKeys) {
       await fs.access(path.join(cloneBase, ...key.split("/")));
     }
+    await expect(fs.access(path.join(cloneBase, "devin-agent", "rules", "style.md"))).rejects.toThrow();
     expect(await fs.readFile(path.join(cloneBase, "devin-ide", "settings.json"), "utf8")).toBe(settings);
     const manifest = JSON.parse(await fs.readFile(path.join(cloneBase, "manifest.json"), "utf8")) as {
       host?: string;
@@ -307,8 +296,9 @@ describe("Devin save and restore", () => {
     const skillDir = path.join(layout.agentDir, "skills", "demo");
     await fs.rm(path.join(skillDir, "SKILL.md"));
     await fs.writeFile(path.join(skillDir, "extra.txt"), "local-only");
+    const localRulePath = path.join(layout.agentDir, "rules", "style.md");
     for (const [filePath] of files) {
-      if (filePath.startsWith(skillDir)) {
+      if (filePath.startsWith(skillDir) || filePath === localRulePath) {
         continue;
       }
       await fs.rm(filePath);
@@ -322,10 +312,8 @@ describe("Devin save and restore", () => {
         "devin-ide/settings.json",
         "devin-ide/extensions.json",
         "devin-ide/vsix/sample.vsix",
-        "devin-agent/rules/style.md",
-        "devin-agent/global_rules.md",
-        "dot-devin/rules/local.md",
-        "dot-devin/global_rules.md",
+        "devin-agent/hooks.v1.json",
+        "devin-agent/agents/reviewer.md",
         "devin-agent/skills/demo/SKILL.md",
         "dot-devin/skills/dot-demo/SKILL.md",
         "codeium-legacy/windsurf/skills/legacy/SKILL.md",
@@ -350,10 +338,9 @@ describe("Devin save and restore", () => {
     expect(
       await fs.readFile(path.join(privateVsixRoot().packageRoot, "vsix", "sample.vsix"))
     ).toEqual(vsix);
-    expect(await fs.readFile(path.join(layout.agentDir, "rules", "style.md"), "utf8")).toBe(agentRule);
-    expect(await fs.readFile(path.join(layout.agentDir, "global_rules.md"), "utf8")).toBe(globalRules);
-    expect(await fs.readFile(path.join(layout.dotDevin, "rules", "local.md"), "utf8")).toBe(dotRule);
-    expect(await fs.readFile(path.join(layout.dotDevin, "global_rules.md"), "utf8")).toBe(dotGlobal);
+    expect(await fs.readFile(path.join(layout.agentDir, "hooks.v1.json"), "utf8")).toBe(hooks);
+    expect(await fs.readFile(path.join(layout.agentDir, "agents", "reviewer.md"), "utf8")).toBe(agentBody);
+    expect(await fs.readFile(path.join(layout.agentDir, "rules", "style.md"), "utf8")).toBe(localRule);
     expect(await fs.readFile(path.join(skillDir, "SKILL.md"), "utf8")).toBe(skillBody);
     await expect(fs.access(path.join(skillDir, "extra.txt"))).rejects.toThrow();
     expect((await fs.stat(skillDir)).isDirectory()).toBe(true);

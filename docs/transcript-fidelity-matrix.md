@@ -1,3 +1,5 @@
+> **Retired (IDE Sync 3.0+):** Conversation backup and transcript sync are no longer part of IDE Sync. This page is kept for historical reference only.
+
 # Transcript and chat backup fidelity matrix
 
 Cross-machine chat continuity in IDE Sync (Cursor host) uses a **four-layer** model. This document maps each layer to symptoms on import and what to do on the source machine before sync.

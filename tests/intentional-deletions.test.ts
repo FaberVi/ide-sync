@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
@@ -14,7 +14,12 @@ import {
   withoutDeletionKeys,
 } from "../src/intentional-deletions.js";
 import type { PullReplacePlan } from "../src/sync-copy.js";
-import { CURSOR_CHAT_SYNC_KEY } from "../src/chat-sync-collection.js";
+import { __clearMockGlobalConfigKeys, __setMockGlobalConfig } from "./__mocks__/vscode.js";
+
+afterEach(() => {
+  __clearMockGlobalConfigKeys("mcp.syncEnabled");
+});
+const CURSOR_CHAT_SYNC_KEY = "dot-cursor/cursor-chat.json";
 
 const RULE = "dot-cursor/rules/old.mdc";
 const SKILL = "dot-cursor/skills/foo/SKILL.md";
@@ -75,6 +80,7 @@ describe("detectIntentionalDeletions", () => {
   });
 
   it("ignores toggle-off MCP keys", () => {
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
     expect(
       detectIntentionalDeletions({
         localChecksums: { "dot-cursor/mcp.json": "mcp" },
@@ -168,6 +174,7 @@ describe("filters", () => {
   });
 
   it("keeps a toggle-off MCP key that the clone hash omits", () => {
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
     expect(
       pendingDeletionsAfterPush({
         pending: ["dot-cursor/mcp.json", RULE],

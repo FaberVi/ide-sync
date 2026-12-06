@@ -41,23 +41,193 @@ export type ConflictPreview = {
 
 type PanelSession = {
   panel: vscode.WebviewPanel;
+  extensionContext: vscode.ExtensionContext;
   conflicts: ConflictEntry[];
   clonePath: string;
   basePath: string;
   resolutions: Record<string, ConflictResolution | undefined>;
   selectedKey: string | undefined;
+  render: () => Promise<void>;
   finish: (result: ResolvedConflict[] | undefined) => void;
   settled: boolean;
 };
 
 let session: PanelSession | undefined;
 
+function refreshConflictSidebar(): void {
+  void import("./sidebar/index.js").then(({ refreshSidebar }) => refreshSidebar());
+}
+
+function attachConflictPanelHandlers(active: PanelSession, panel: vscode.WebviewPanel): void {
+  const context = active.extensionContext;
+
+  active.render = async () => {
+    const selected = active.conflicts.find(
+      (row) => row.relativeSyncKey === active.selectedKey
+    );
+    const preview = selected
+      ? await loadConflictPreview(selected, active.clonePath, active.basePath)
+      : undefined;
+    const cssUri = panel.webview
+      .asWebviewUri(
+        vscode.Uri.joinPath(context.extensionUri, "resources", "conflicts", "webview.css")
+      )
+      .toString();
+    const jsUri = panel.webview
+      .asWebviewUri(
+        vscode.Uri.joinPath(context.extensionUri, "resources", "conflicts", "webview.js")
+      )
+      .toString();
+    const csp = [
+      `default-src 'none'`,
+      `style-src ${panel.webview.cspSource}`,
+      `script-src ${panel.webview.cspSource}`,
+    ].join("; ");
+    panel.webview.html = renderConflictPanelHtml({
+      conflicts: active.conflicts,
+      resolutions: active.resolutions,
+      selectedKey: active.selectedKey,
+      preview,
+      cssUri,
+      jsUri,
+      csp,
+    });
+  };
+
+  panel.webview.onDidReceiveMessage((raw: unknown) => {
+    if (!raw || typeof raw !== "object") {
+      return;
+    }
+    const msg = raw as {
+      type?: string;
+      key?: string;
+      prefix?: string;
+      side?: string;
+    };
+    if (msg.type === "select" && typeof msg.key === "string") {
+      active.selectedKey = msg.key;
+      void active.render();
+      return;
+    }
+    if (msg.type === "choose" && typeof msg.key === "string") {
+      active.resolutions[msg.key] =
+        msg.side === "remote" ? "keepRemote" : "keepLocal";
+      active.selectedKey = msg.key;
+      void active.render();
+      return;
+    }
+    if (msg.type === "chooseFolder" && typeof msg.prefix === "string") {
+      applyResolutionToFolder(
+        active.conflicts,
+        active.resolutions,
+        msg.prefix,
+        msg.side === "remote" ? "keepRemote" : "keepLocal"
+      );
+      void active.render();
+      return;
+    }
+    if (msg.type === "keepAll") {
+      const resolution: ConflictResolution =
+        msg.side === "remote" ? "keepRemote" : "keepLocal";
+      for (const row of active.conflicts) {
+        active.resolutions[row.relativeSyncKey] = resolution;
+      }
+      void active.render();
+      return;
+    }
+    if (msg.type === "apply") {
+      if (!allConflictsResolved(active.conflicts, active.resolutions)) {
+        return;
+      }
+      active.finish(
+        active.conflicts.map((row) => ({
+          relativeSyncKey: row.relativeSyncKey,
+          resolution: active.resolutions[row.relativeSyncKey] ?? "skip",
+        }))
+      );
+      return;
+    }
+    if (msg.type === "cancel") {
+      requestSyncCancel();
+      active.finish(undefined);
+    }
+  });
+
+  panel.onDidDispose(() => {
+    if (active.settled) {
+      return;
+    }
+    requestSyncCancel();
+    active.finish(undefined);
+  });
+}
+
+function reattachConflictPanelWebview(): void {
+  if (!session) {
+    return;
+  }
+  const active = session;
+  active.settled = true;
+  try {
+    active.panel.dispose();
+  } catch {
+    // Panel may already be gone.
+  }
+  active.settled = false;
+
+  const panel = vscode.window.createWebviewPanel(
+    "cursorSync.conflicts",
+    t("conflictPanelTitle"),
+    vscode.ViewColumn.Active,
+    {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(
+          active.extensionContext.extensionUri,
+          "resources",
+          "conflicts"
+        ),
+      ],
+    }
+  );
+  active.panel = panel;
+  attachConflictPanelHandlers(active, panel);
+  void active.render();
+}
+
+function revealConflictPanelSafe(): void {
+  if (!session) {
+    return;
+  }
+  try {
+    session.panel.reveal(vscode.ViewColumn.Active, false);
+  } catch {
+    reattachConflictPanelWebview();
+    session?.panel.reveal(vscode.ViewColumn.Active, false);
+  }
+}
+
 export function getPendingConflictCount(): number {
   return session?.conflicts.length ?? 0;
 }
 
 export function revealConflictPanel(): void {
-  session?.panel.reveal(vscode.ViewColumn.Active);
+  revealConflictPanelSafe();
+}
+
+export async function revealConflictPanelFromSidebar(
+  context: vscode.ExtensionContext
+): Promise<void> {
+  if (!session) {
+    refreshConflictSidebar();
+    await vscode.window.showInformationMessage(t("conflictsReopenNone"));
+    return;
+  }
+  if (!session.extensionContext) {
+    session.extensionContext = context;
+  }
+  revealConflictPanelSafe();
 }
 
 export function __resetConflictPanelForTests(): void {
@@ -340,7 +510,7 @@ export async function openConflictPanel(options: {
     return [];
   }
   if (session) {
-    session.panel.reveal(vscode.ViewColumn.Active);
+    revealConflictPanelSafe();
     return new Promise((resolve) => {
       const prev = session!;
       const original = prev.finish;
@@ -371,12 +541,14 @@ export async function openConflictPanel(options: {
 
     const current: PanelSession = {
       panel,
+      extensionContext: options.context,
       conflicts: options.conflicts,
       clonePath: options.clonePath,
       basePath: options.basePath,
       resolutions: {},
       selectedKey: options.conflicts[0]?.relativeSyncKey,
       settled: false,
+      render: async () => undefined,
       finish: (result) => {
         if (current.settled) {
           return;
@@ -384,130 +556,20 @@ export async function openConflictPanel(options: {
         current.settled = true;
         signal?.removeEventListener("abort", onAbort);
         session = undefined;
+        refreshConflictSidebar();
         endSyncChoiceUi();
         resolve(result);
         panel.dispose();
       },
     };
     session = current;
+    refreshConflictSidebar();
     onAbort = () => current.finish(undefined);
     signal?.addEventListener("abort", onAbort);
 
-    const render = async () => {
-      const selected = current.conflicts.find(
-        (row) => row.relativeSyncKey === current.selectedKey
-      );
-      const preview = selected
-        ? await loadConflictPreview(
-            selected,
-            current.clonePath,
-            current.basePath
-          )
-        : undefined;
-      const cssUri = panel.webview
-        .asWebviewUri(
-          vscode.Uri.joinPath(
-            options.context.extensionUri,
-            "resources",
-            "conflicts",
-            "webview.css"
-          )
-        )
-        .toString();
-      const jsUri = panel.webview
-        .asWebviewUri(
-          vscode.Uri.joinPath(
-            options.context.extensionUri,
-            "resources",
-            "conflicts",
-            "webview.js"
-          )
-        )
-        .toString();
-      const csp = [
-        `default-src 'none'`,
-        `style-src ${panel.webview.cspSource}`,
-        `script-src ${panel.webview.cspSource}`,
-      ].join("; ");
-      panel.webview.html = renderConflictPanelHtml({
-        conflicts: current.conflicts,
-        resolutions: current.resolutions,
-        selectedKey: current.selectedKey,
-        preview,
-        cssUri,
-        jsUri,
-        csp,
-      });
-    };
+    attachConflictPanelHandlers(current, panel);
 
-    panel.webview.onDidReceiveMessage((raw: unknown) => {
-      if (!raw || typeof raw !== "object") {
-        return;
-      }
-      const msg = raw as {
-        type?: string;
-        key?: string;
-        prefix?: string;
-        side?: string;
-      };
-      if (msg.type === "select" && typeof msg.key === "string") {
-        current.selectedKey = msg.key;
-        void render();
-        return;
-      }
-      if (msg.type === "choose" && typeof msg.key === "string") {
-        current.resolutions[msg.key] =
-          msg.side === "remote" ? "keepRemote" : "keepLocal";
-        current.selectedKey = msg.key;
-        void render();
-        return;
-      }
-      if (msg.type === "chooseFolder" && typeof msg.prefix === "string") {
-        applyResolutionToFolder(
-          current.conflicts,
-          current.resolutions,
-          msg.prefix,
-          msg.side === "remote" ? "keepRemote" : "keepLocal"
-        );
-        void render();
-        return;
-      }
-      if (msg.type === "keepAll") {
-        const resolution: ConflictResolution =
-          msg.side === "remote" ? "keepRemote" : "keepLocal";
-        for (const row of current.conflicts) {
-          current.resolutions[row.relativeSyncKey] = resolution;
-        }
-        void render();
-        return;
-      }
-      if (msg.type === "apply") {
-        if (!allConflictsResolved(current.conflicts, current.resolutions)) {
-          return;
-        }
-        current.finish(
-          current.conflicts.map((row) => ({
-            relativeSyncKey: row.relativeSyncKey,
-            resolution: current.resolutions[row.relativeSyncKey] ?? "skip",
-          }))
-        );
-        return;
-      }
-      if (msg.type === "cancel") {
-        requestSyncCancel();
-        current.finish(undefined);
-      }
-    });
-
-    panel.onDidDispose(() => {
-      if (current.settled) {
-        return;
-      }
-      requestSyncCancel();
-      current.finish(undefined);
-    });
-
-    void render();
+    void current.render();
     if (signal?.aborted) {
       current.finish(undefined);
     }

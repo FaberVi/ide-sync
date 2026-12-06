@@ -10,35 +10,16 @@ function readPackageJson(): Record<string, any> {
 }
 
 describe("package menu contributions", () => {
-  it("declares the current-chat bundle export command", () => {
+  it("does not contribute chat export commands or editor title menus", () => {
     const pkg = readPackageJson();
-    const command = pkg.contributes.commands.find(
-      (entry: { command: string }) => entry.command === "cursorSync.exportCurrentChatBundle"
+    const commands = (pkg.contributes.commands as Array<{ command: string }>).map(
+      (entry) => entry.command
     );
-    expect(command).toEqual({
-      command: "cursorSync.exportCurrentChatBundle",
-      title: "IDE Sync: Export into Bundle",
-      icon: "$(archive)",
-    });
-  });
-
-  it("contributes current-chat export to editor title and tab context menus", () => {
-    const pkg = readPackageJson();
-    expect(pkg.contributes.menus["editor/title"]).toContainEqual({
-      command: "cursorSync.exportCurrentChatBundle",
-      when: "resourceScheme == 'cursor.composer'",
-      group: "navigation",
-    });
-    expect(pkg.contributes.menus["editor/title/context"]).toContainEqual({
-      command: "cursorSync.exportCurrentChatBundle",
-      when: "resourceScheme == 'cursor.composer'",
-      group: "navigation",
-    });
-  });
-
-  it("hides the context command from the Command Palette", () => {
-    const pkg = readPackageJson();
-    expect(pkg.contributes.menus.commandPalette).toContainEqual({
+    expect(commands).not.toContain("cursorSync.exportCurrentChatBundle");
+    expect(commands).not.toContain("cursorSync.setChatEncryptionPassword");
+    expect(pkg.contributes.menus["editor/title"]).toBeUndefined();
+    expect(pkg.contributes.menus["editor/title/context"]).toBeUndefined();
+    expect(pkg.contributes.menus.commandPalette).not.toContainEqual({
       command: "cursorSync.exportCurrentChatBundle",
       when: "false",
     });
@@ -54,21 +35,12 @@ describe("package menu contributions", () => {
     expect(commands).not.toContain("cursorSync.resolveConflicts");
     expect(commands).not.toContain("cursorSync.exportChatToGist");
     expect(commands).not.toContain("cursorSync.importChatFromGist");
-    expect(pkg.contributes.menus["editor/title"]).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ command: "cursorSync.exportCurrentChatBundleToGist" }),
-      ])
-    );
   });
 
-  it("declares chat encryption setting default true", () => {
+  it("does not declare chat encryption settings", () => {
     const pkg = readPackageJson();
-    expect(pkg.contributes.configuration.properties["cursorSync.chats.encrypt"]).toEqual({
-      type: "boolean",
-      default: true,
-      description: expect.stringMatching(/encrypt/i),
-      deprecationMessage: "Use ideSync.chats.encrypt instead.",
-    });
+    expect(pkg.contributes.configuration.properties["cursorSync.chats.encrypt"]).toBeUndefined();
+    expect(pkg.contributes.configuration.properties["ideSync.chats.encrypt"]).toBeUndefined();
     expect(pkg.contributes.configuration.properties["cursorSync.chatGist.encrypt"]).toBeUndefined();
     expect(pkg.contributes.configuration.properties["cursorSync.destination.type"]).toBeUndefined();
     expect(pkg.contributes.configuration.properties["cursorSync.safeMode"]).toBeUndefined();
@@ -110,16 +82,15 @@ describe("package menu contributions", () => {
     });
   });
 
-  it("defaults chats and MCP sync off and includes extra file globs", () => {
+  it("defaults MCP sync on and does not expose chat or path-list settings", () => {
     const pkg = readPackageJson();
     const props = pkg.contributes.configuration.properties;
-    expect(props["cursorSync.chats.syncEnabled"].default).toBe(false);
-    expect(props["cursorSync.mcp.syncEnabled"].default).toBe(false);
+    expect(props["cursorSync.chats.syncEnabled"]).toBeUndefined();
+    expect(props["ideSync.enabledPaths"]).toBeUndefined();
+    expect(props["ideSync.devin.enabledPaths"]).toBeUndefined();
+    expect(props["cursorSync.mcp.syncEnabled"].default).toBe(true);
+    expect(props["ideSync.mcp.syncEnabled"].default).toBe(true);
     expect(props["cursorSync.syncExtensions.autoInstall"].default).toBe(true);
-    expect(props["cursorSync.enabledPaths"].default).toEqual(
-      expect.arrayContaining(["cli-config.json", "hooks.json", "tasks.json"])
-    );
-    expect(props["cursorSync.enabledPaths"].default).not.toContain("mcp.json");
     expect(props["cursorSync.excludeJsonKeys"].default).toEqual([
       "python.defaultInterpreterPath",
     ]);
@@ -150,11 +121,4 @@ describe("package menu contributions", () => {
     expect(ignore).toMatch(/!package\.nls\.\*\.json/);
   });
 
-  it("declares set chat encryption password command", () => {
-    const pkg = readPackageJson();
-    const command = pkg.contributes.commands.find(
-      (entry: { command: string }) => entry.command === "cursorSync.setChatEncryptionPassword"
-    );
-    expect(command?.title).toMatch(/Set Chat Encryption Password/i);
-  });
 });

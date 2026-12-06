@@ -3,8 +3,6 @@ import {
   skillFolderDisplayName,
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
-import { CURSOR_CHAT_SYNC_KEY } from "./chat-sync-collection.js";
-import { CURSOR_CHAT_GIST_FILE_NAME } from "./chat-bundle-format.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
 
 const MANIFEST_NAME = "manifest.json";
@@ -43,10 +41,7 @@ export function cloneDiffPathToSyncKey(
   if (!SYNC_KEY_PREFIXES.some((keyPrefix) => rest.startsWith(keyPrefix))) {
     return undefined;
   }
-  if (rest === CURSOR_CHAT_SYNC_KEY || rest.endsWith(`/${MANIFEST_NAME}`)) {
-    return undefined;
-  }
-  if (rest.endsWith(`/${CURSOR_CHAT_GIST_FILE_NAME}`) || rest === CURSOR_CHAT_GIST_FILE_NAME) {
+  if (rest.endsWith(`/${MANIFEST_NAME}`)) {
     return undefined;
   }
   return rest;
@@ -85,7 +80,6 @@ export function listLocalOnlyKeys(options: {
   const previous = new Set(Object.keys(options.previousRemoteChecksums));
   return options.localKeys
     .filter((key) => !remote.has(key) && !previous.has(key))
-    .filter((key) => key !== CURSOR_CHAT_SYNC_KEY)
     .sort();
 }
 
@@ -152,11 +146,7 @@ export async function readIncomingCommitSummary(options: {
   };
 }
 
-export type SyncConfirmMode =
-  | "syncNow"
-  | "pullMirror"
-  | "resetMirror"
-  | "chatsOnly";
+export type SyncConfirmMode = "syncNow" | "pullMirror" | "resetMirror";
 
 export type SyncConfirmModel = {
   mode: SyncConfirmMode;

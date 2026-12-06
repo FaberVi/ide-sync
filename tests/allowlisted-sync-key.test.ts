@@ -1,0 +1,50 @@
+import { describe, expect, it, beforeEach, vi } from "vitest";
+
+vi.mock("vscode", () => import("./__mocks__/vscode.js"));
+
+import { isActiveAllowlistedSyncKey } from "../src/allowlisted-sync-key.js";
+import {
+  __setAppName,
+  __setMockGlobalConfig,
+  __clearMockGlobalConfigKeys,
+} from "./__mocks__/vscode.js";
+
+describe("isActiveAllowlistedSyncKey", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    __setAppName("Cursor");
+    __clearMockGlobalConfigKeys("mcp.syncEnabled");
+    __setMockGlobalConfig({ "mcp.syncEnabled": true });
+  });
+
+  it("accepts Cursor settings, hooks, nested agents, and skills", () => {
+    expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/hooks/pre-commit.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/agents/nested/reviewer.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/skills/foo/SKILL.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/mcp.json")).toBe(true);
+  });
+
+  it("rejects Cursor rules, commands, tasks, and cli-config", () => {
+    expect(isActiveAllowlistedSyncKey("dot-cursor/rules/style.mdc")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/commands/docs/note.md")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("cursor-user/tasks.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/cli-config.json")).toBe(false);
+  });
+
+  it("drops MCP keys when the toggle is off", () => {
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+    expect(isActiveAllowlistedSyncKey("dot-cursor/mcp.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(true);
+  });
+
+  it("accepts Devin scoped paths and rejects rules", () => {
+    __setAppName("Devin Desktop");
+    expect(isActiveAllowlistedSyncKey("devin-ide/settings.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("devin-agent/agents/reviewer.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("devin-agent/hooks.v1.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("devin-agent/mcp_config.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("devin-agent/rules/style.md")).toBe(false);
+    __setAppName("Cursor");
+  });
+});

@@ -31,17 +31,6 @@ import {
 } from "./sync-abort.js";
 import { t } from "./sidebar/i18n.js";
 import { migrateAndLogSkillArtifacts } from "./skill-artifacts-migrate.js";
-import {
-  isChatSyncEnabled,
-  pullChatCollectionFromRemoteFiles,
-  storeChatSyncFingerprint,
-  computeChatSyncLocalFingerprint,
-  readStoredChatSyncFingerprint,
-  CURSOR_CHAT_GIST_FILE_NAME,
-  CURSOR_CHAT_SYNC_KEY,
-} from "./chat-sync.js";
-import { CHAT_BUNDLES_GIST_FILE_NAME } from "./chat-bundle-format.js";
-import { computeChecksum } from "./packaging.js";
 import { ensureExtensionsJsonOnDisk, syncExtensionsFromRemoteFiles } from "./extensions.js";
 import {
   applyCloneToCursor,
@@ -49,7 +38,6 @@ import {
   hashCursorSyncFiles,
   planCloneToCursor,
   pullConfirmCounts,
-  withChatCollectionChecksum,
   type PullReplacePlan,
 } from "./sync-copy.js";
 import {
@@ -263,7 +251,7 @@ async function doPull(
     sha: preSha,
   });
 
-  progress.report({ message: "Comparing clone to Cursor folders…" });
+  progress.report({ message: "Comparing clone to Grok Build folders…" });
   await ensureExtensionsJsonOnDisk();
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
@@ -316,7 +304,6 @@ async function doPull(
     );
   }
   const counts = pullConfirmCounts(plan);
-  const importChat = await chatImportNeeded(context, plan);
   const incoming = await readIncomingCommitSummary({
     clonePath: clone.clonePath,
     basePath: clone.identity.basePath,
@@ -332,14 +319,13 @@ async function doPull(
     counts.n === 0 &&
     counts.m === 0 &&
     counts.k === 0 &&
-    !importChat &&
     classified.conflicts.length === 0 &&
     deletionKeys.length === 0
   ) {
     await saveCompletedState(
       context,
       clone.identity,
-      withChatCollectionChecksum(plan.remoteChecksums, plan.chatRaw),
+      plan.remoteChecksums,
       "pull",
       resetToRemote ? [] : deletionKeys
     );
@@ -360,34 +346,22 @@ async function doPull(
   }
 
   if (trigger === "manual" || trigger === "syncNow") {
-    const model =
-      counts.n === 0 &&
-      counts.m === 0 &&
-      counts.k === 0 &&
-      importChat &&
-      deletionKeys.length === 0
-        ? buildSyncConfirmModel({
-            mode: "chatsOnly",
-            incoming,
-            n: 0,
-            m: 0,
-          })
-        : buildSyncConfirmModel({
-            mode: preserveLocalOnly
-              ? "syncNow"
-              : resetToRemote
-                ? "resetMirror"
-                : "pullMirror",
-            incoming,
-            writeKeys: plan.filesToWrite.map((file) => file.syncKey),
-            deleteKeys: plan.keysToDelete,
-            localOnlyKeys,
-            conflictKeys: classified.conflicts.map((row) => row.relativeSyncKey),
-            n: counts.n,
-            m: counts.m,
-            k: counts.k,
-            intentionalDeletionKeys: deletionKeys,
-          });
+    const model = buildSyncConfirmModel({
+      mode: preserveLocalOnly
+        ? "syncNow"
+        : resetToRemote
+          ? "resetMirror"
+          : "pullMirror",
+      incoming,
+      writeKeys: plan.filesToWrite.map((file) => file.syncKey),
+      deleteKeys: plan.keysToDelete,
+      localOnlyKeys,
+      conflictKeys: classified.conflicts.map((row) => row.relativeSyncKey),
+      n: counts.n,
+      m: counts.m,
+      k: counts.k,
+      intentionalDeletionKeys: deletionKeys,
+    });
     const confirmed = await openSyncConfirmPanel({ context, model });
     if (!confirmed) {
       logger.appendLine(`[${new Date().toISOString()}] Pull cancelled by user`);
@@ -430,7 +404,7 @@ async function doPull(
   }
 
   throwIfAborted();
-  progress.report({ message: "Writing Cursor files…" });
+  progress.report({ message: "Writing Grok Build files…" });
   const applied = await applyCloneToCursor(context, plan);
   const journal = (await import("./sync-abort.js")).getSyncFileJournal();
   const seenBackups = new Set((journal?.backupEntries ?? []).map((entry) => entry.absolutePath));
@@ -460,25 +434,8 @@ async function doPull(
   }
   await applyExtensionsFromClone(context, clone.clonePath, clone.identity.basePath, logger);
 
-  if (activeHostKind() === "cursor" && importChat && plan.chatRaw !== undefined) {
-    progress.report({ message: "Importing chat backup…" });
-    await pullChatCollectionFromRemoteFiles(
-      context,
-      {
-        [CURSOR_CHAT_GIST_FILE_NAME]: plan.chatRaw,
-        [CHAT_BUNDLES_GIST_FILE_NAME]: plan.chatRaw,
-      },
-      progress
-    );
-    await storeChatSyncFingerprint(context, await computeChatSyncLocalFingerprint());
-  }
-
   const checksums = checksumsWithoutDeletions(
-    applyKeepLocalChecksums(
-      withChatCollectionChecksum(applied.checksums, plan.chatRaw),
-      previousChecksums,
-      keepLocalKeys
-    ),
+    applyKeepLocalChecksums(applied.checksums, previousChecksums, keepLocalKeys),
     deletionKeys
   );
   const next = await saveCompletedState(
@@ -570,20 +527,6 @@ async function applyExtensionsFromClone(
     { [extensionListSyncKey()]: content },
     logger
   );
-}
-
-async function chatImportNeeded(
-  context: vscode.ExtensionContext,
-  plan: PullReplacePlan
-): Promise<boolean> {
-  if (activeHostKind() !== "cursor" || !isChatSyncEnabled() || plan.chatRaw === undefined) {
-    return false;
-  }
-  const fingerprint = await computeChatSyncLocalFingerprint();
-  const stored = await readStoredChatSyncFingerprint(context);
-  const cloneSum = computeChecksum(Buffer.from(plan.chatRaw, "utf8"));
-  const last = (await loadSyncState(context))?.localChecksums[CURSOR_CHAT_SYNC_KEY];
-  return stored !== fingerprint || last !== cloneSum;
 }
 
 export function isEmptyPullPlan(plan: PullReplacePlan): boolean {

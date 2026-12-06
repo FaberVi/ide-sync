@@ -85,14 +85,7 @@ export enum ConfigurationTarget {
   WorkspaceFolder = 3,
 }
 
-const mockGlobalConfig: Record<string, unknown> = {
-  "chats.syncEnabled": false,
-  "chatImport.activateDefault": false,
-  "chatImport.activateStrict": false,
-  "chatImport.bridgeWaitResultSeconds": 0,
-  "transcripts.autoReloadAfterImport": false,
-  "chatImport.pythonPath": "",
-};
+const mockGlobalConfig: Record<string, unknown> = {};
 
 export function __setMockGlobalConfig(values: Record<string, unknown>): void {
   Object.assign(mockGlobalConfig, values);
@@ -111,13 +104,10 @@ const mockConfigDefaults: Record<string, unknown> = {
     "snippets/**",
     "extensions.json",
     "vsix/**",
-    "skills/**",
-    "commands/**/*.md",
-    "rules/*.mdc",
-    "agents/*.md",
-    "cli-config.json",
     "hooks.json",
-    "tasks.json",
+    "hooks/**",
+    "agents/**/*.md",
+    "skills/**",
   ],
   excludeGlobs: [],
   excludeJsonKeys: ["python.defaultInterpreterPath"],
@@ -130,8 +120,7 @@ const mockConfigDefaults: Record<string, unknown> = {
   "destination.repo": "",
   "destination.branch": "main",
   "destination.path": "cursor-sync",
-  "mcp.syncEnabled": false,
-  "chats.syncEnabled": false,
+  "mcp.syncEnabled": true,
 };
 
 const mockIdeConfig: Record<string, unknown> = {};

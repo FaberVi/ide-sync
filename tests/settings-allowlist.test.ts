@@ -31,11 +31,8 @@ describe("updateSettingValue allowlist", () => {
   it("accepts allowlisted keys with valid values", async () => {
     await expect(updateSettingValue("schedule.enabled", true)).resolves.toBeUndefined();
     await expect(updateSettingValue("ui.language", "it")).resolves.toBeUndefined();
-    expect(SIDEBAR_SETTING_KEYS).toContain("chatImport.pythonPath");
+    expect(SIDEBAR_SETTING_KEYS).not.toContain("chatImport.pythonPath");
     expect(SIDEBAR_SETTING_KEYS).toContain("mcp.syncEnabled");
     await expect(updateSettingValue("mcp.syncEnabled", true)).resolves.toBeUndefined();
-    await expect(
-      updateSettingValue("chatImport.pythonPath", "/evil/python")
-    ).resolves.toBeUndefined();
   });
 });

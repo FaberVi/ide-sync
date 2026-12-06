@@ -9,16 +9,7 @@ import { removePathResolvingLocks } from "./path-lock-recovery.js";
 
 export type LocalDeleteMode = "mirror" | "remoteRemoved";
 
-/** Keep chat transport out of file wipe (D5); strings match chat-sync keys. */
-const PROTECTED_SYNC_KEYS = new Set([
-  "dot-cursor/cursor-chat.json",
-  "dot-cursor/chat-bundles.json",
-]);
-
 export function isProtectedLocalDeleteKey(syncKey: string): boolean {
-  if (PROTECTED_SYNC_KEYS.has(syncKey)) {
-    return true;
-  }
   return isExcludedSyncKey(syncKey);
 }
 

@@ -1,20 +1,7 @@
-import * as vscode from "vscode";
-import { detectSyncHost } from "./host-kind.js";
-import {
-  computeChatSyncLocalFingerprint,
-  isChatSyncEnabled,
-  readStoredChatSyncFingerprint,
-  CURSOR_CHAT_SYNC_KEY,
-} from "./chat-sync.js";
-import { loadSyncState } from "./diagnostics.js";
-import { computeChecksum } from "./packaging.js";
+import type * as vscode from "vscode";
 import type { GitRelation } from "./sync-clone.js";
 import { ensureExtensionsJsonOnDisk } from "./extensions.js";
-import {
-  hashCloneSyncFiles,
-  hashCursorSyncFiles,
-  readCloneChatRaw,
-} from "./sync-copy.js";
+import { hashCloneSyncFiles, hashCursorSyncFiles } from "./sync-copy.js";
 
 export type SyncCardStatus =
   | "synced"
@@ -79,34 +66,18 @@ export function __resetLocalDiffersForTests(): void {
 }
 
 /**
- * Compare Cursor sync files (and chat fingerprint when enabled) to the clone.
+ * Compare enumerated sync files to the clone.
  * Hash failures count as differs so the UI never claims Synced on error.
  */
 export async function computeCursorDiffers(
-  context: vscode.ExtensionContext,
+  _context: vscode.ExtensionContext,
   clonePath: string,
   basePath: string
 ): Promise<boolean> {
   await ensureExtensionsJsonOnDisk();
-  const syncState = await loadSyncState(context);
   const localHashes = await hashCursorSyncFiles();
   const cloneHashes = await hashCloneSyncFiles(clonePath, basePath);
-  let cursorDiffers = listHashDiffs(localHashes, cloneHashes).length > 0;
-
-  const host = detectSyncHost(vscode.env.appName);
-  if (host === "cursor" && isChatSyncEnabled()) {
-    const fingerprint = await computeChatSyncLocalFingerprint();
-    const stored = await readStoredChatSyncFingerprint(context);
-    const cloneChat = await readCloneChatRaw(clonePath, basePath);
-    const cloneChatChecksum = cloneChat
-      ? computeChecksum(Buffer.from(cloneChat, "utf8"))
-      : undefined;
-    const lastChat = syncState?.localChecksums[CURSOR_CHAT_SYNC_KEY];
-    if (stored !== fingerprint || lastChat !== cloneChatChecksum) {
-      cursorDiffers = true;
-    }
-  }
-  return cursorDiffers;
+  return listHashDiffs(localHashes, cloneHashes).length > 0;
 }
 
 export function resolveSyncCardStatus(input: {

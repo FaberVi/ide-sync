@@ -158,10 +158,7 @@ export function resolveSyncRoots(
 }
 
 export function isMcpSyncEnabled(): boolean {
-  return (
-    readSyncSetting<boolean>("mcp.syncEnabled") ??
-    false
-  );
+  return readSyncSetting<boolean>("mcp.syncEnabled") ?? true;
 }
 
 /** Root-only MCP config files (`dot-cursor/mcp.json` and `cursor-user/mcp.json`). */
@@ -190,7 +187,7 @@ export async function enumerateSyncFiles(
   roots?: SyncRoots
 ): Promise<SyncFileEntry[]> {
   const resolved = roots ?? resolveSyncRoots();
-  let enabledPaths = readSyncSetting<string[]>("enabledPaths") ?? getDefaultEnabledPaths();
+  let enabledPaths = getDefaultEnabledPaths();
   const excludeGlobs = readSyncSetting<string[]>("excludeGlobs") ?? [];
   const maxFileSizeKB = readSyncSetting<number>("maxFileSizeKB") ?? 512;
   const maxBytes = maxFileSizeKB * 1024;
@@ -387,13 +384,10 @@ export function getDefaultEnabledPaths(): string[] {
     "snippets/**",
     "extensions.json",
     "vsix/**",
-    "skills/**",
-    "commands/**/*.md",
-    "rules/*.mdc",
-    "agents/*.md",
-    "cli-config.json",
     "hooks.json",
-    "tasks.json",
+    "hooks/**",
+    "agents/**/*.md",
+    "skills/**",
   ];
 }
 

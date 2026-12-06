@@ -1,5 +1,5 @@
 import type { SyncHistoryEntry } from "../types.js";
-import { BULK_FILE_MIN, formatUnsyncedBulkList } from "../unsynced-bulk.js";
+import { formatUnsyncedBulkCount } from "../unsynced-bulk.js";
 import { formatRelativeTime, t } from "./i18n.js";
 
 /** Visible sync-history rows per page in the sidebar. */
@@ -20,11 +20,6 @@ export interface SyncTabState {
   history: SyncHistoryEntry[];
   /** True while sync history is still being loaded (startup shell). */
   historyLoading?: boolean;
-  chatsSyncEnabled: boolean;
-  localChatCount: number;
-  remoteChatCount: number | undefined;
-  /** True while local/remote chat counts are still being computed. */
-  chatCountsLoading?: boolean;
   behindCount?: number;
   conflictCount?: number;
   /** Large workspace-copy folders that this sync does not include. */
@@ -195,7 +190,7 @@ export function renderHistoryPager(
   const totalPages = historyPageCount(totalEntries, pageSize);
   const safePage = clampHistoryPage(page, totalEntries, pageSize);
   return `<div class="history-pager" data-history-page="${safePage}" data-history-total="${totalEntries}" data-history-page-size="${pageSize}">
-    <div class="chats-pager">
+    <div class="pager-row">
       <button type="button" class="pager-btn" data-command="history:prev" title="${escapeHtml(t("prevHint"))}"${
         safePage <= 0 ? " disabled" : ""
       }>${escapeHtml(t("prev"))}</button>
@@ -278,19 +273,6 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
     loading: state.historyLoading === true,
   });
 
-  const chatStatusLine = state.chatCountsLoading
-    ? `<span class="chat-sync-loading">${escapeHtml(t("loading"))}</span>`
-    : state.chatsSyncEnabled
-    ? state.remoteChatCount !== undefined
-      ? escapeHtml(
-          t("chatsInBackup", {
-            remote: state.remoteChatCount,
-            local: state.localChatCount,
-          })
-        )
-      : escapeHtml(t("chatsLocalNotInBackup", { local: state.localChatCount }))
-    : `<span class="chat-sync-disabled">${escapeHtml(t("chatsNotIncluded"))}</span>`;
-
   const remoteAhead =
     state.status === "behind" || state.status === "diverged" ? state.status : "";
   const conflictCount = state.conflictCount ?? 0;
@@ -309,12 +291,26 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
   const bulk = state.unsyncedBulk ?? [];
   const bulkHtml =
     bulk.length > 0
-      ? `<button type="button" class="unsynced-bulk" data-command="bulk:reveal">${escapeHtml(
-          t("unsyncedBulkBadge", {
-            min: BULK_FILE_MIN,
-            names: formatUnsyncedBulkList(bulk),
-          })
-        )}</button>`
+      ? `<details class="unsynced-bulk">
+    <summary class="unsynced-bulk-summary">
+      <span class="codicon codicon-chevron-right unsynced-bulk-chevron" aria-hidden="true"></span>
+      <span class="unsynced-bulk-title">${escapeHtml(t("unsyncedBulkTitle"))}</span>
+      <span class="unsynced-bulk-total">${bulk.length}</span>
+    </summary>
+    <p class="unsynced-bulk-hint">${escapeHtml(t("unsyncedBulkHint"))}</p>
+    <ul class="unsynced-bulk-list">
+      ${bulk
+        .map(
+          (dir) => `<li>
+        <button type="button" class="unsynced-bulk-row" data-command="bulk:reveal" data-bulk-label="${escapeHtml(dir.label)}">
+          <span class="unsynced-bulk-name">${escapeHtml(dir.label)}</span>
+          <span class="unsynced-bulk-count">${escapeHtml(formatUnsyncedBulkCount(dir.fileCount, dir.capped))}</span>
+        </button>
+      </li>`
+        )
+        .join("")}
+    </ul>
+  </details>`
       : "";
   const conflictRow =
     conflictCount > 0
@@ -367,10 +363,6 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
       ${warningHtml}
     </div>
   </div>
-
-  <div class="file-count chat-sync-status">${chatStatusLine}</div>
-
-  ${""}
 
   <button class="sync-now-btn" data-command="syncNow" title="${escapeHtml(t("syncNowHint"))}">
     <span class="codicon codicon-sync" aria-hidden="true"></span>

@@ -1,3 +1,5 @@
+> **Retired (IDE Sync 3.0+):** Chat and conversation import/export were removed from the extension. This page is kept for historical reference only.
+
 # Chat import IDE activation (import-v2)
 
 **import-v2** splits work between bundled **transport-chat** Python scripts (disk) and **IDE Sync** TypeScript (IDE). Extension id `fabervi.cursor-sync`. Starting in v0.7.0 the Python scripts ship inside the extension VSIX; no separate skill install is required.

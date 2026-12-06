@@ -56,7 +56,6 @@ import {
   indexCloneSyncFiles,
   planCloneToCursor,
   readCloneBuffer,
-  withChatCollectionChecksum,
   type PullReplacePlan,
 } from "../src/sync-copy.js";
 import * as paths from "../src/paths.js";
@@ -78,17 +77,6 @@ describe("sync-copy", () => {
       await fs.rm(tmp, { recursive: true, force: true });
       tmp = "";
     }
-  });
-
-  it("adds the chat collection checksum under the sync key", async () => {
-    const { computeChecksum } = await import("../src/packaging.js");
-    const raw = '{"v":1}';
-    const sum = computeChecksum(Buffer.from(raw, "utf8"));
-    expect(withChatCollectionChecksum({ "cursor-user/settings.json": "aaa" }, raw)).toEqual({
-      "cursor-user/settings.json": "aaa",
-      "dot-cursor/cursor-chat.json": sum,
-    });
-    expect(withChatCollectionChecksum({ a: "1" }, undefined)).toEqual({ a: "1" });
   });
 
   it("indexes leftover dashed names at the basePath root", async () => {
@@ -177,6 +165,7 @@ describe("sync-copy", () => {
     vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
     ]);
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
 
     await copyCursorToClone({
       clonePath: clone,
@@ -187,7 +176,7 @@ describe("sync-copy", () => {
     expect(await fs.readFile(mcpAbs, "utf8")).toBe('{"keep":true}');
   });
 
-  it("does not delete clone cursor-chat.json when chatContent is omitted", async () => {
+  it("deletes leftover chat collection files from the clone", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
     const cursorUser = path.join(tmp, "user");
     const dotCursor = path.join(tmp, "dot");
@@ -198,8 +187,10 @@ describe("sync-copy", () => {
     await fs.writeFile(settings, "{}");
 
     const chatAbs = path.join(clone, "cursor-sync", "cursor-chat.json");
+    const bundlesAbs = path.join(clone, "cursor-sync", "chat-bundles.json");
     await fs.mkdir(path.dirname(chatAbs), { recursive: true });
     await fs.writeFile(chatAbs, '{"keep":"chats"}');
+    await fs.writeFile(bundlesAbs, '{"legacy":true}');
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
@@ -212,10 +203,41 @@ describe("sync-copy", () => {
       profileName: "default",
     });
 
-    expect(await fs.readFile(chatAbs, "utf8")).toBe('{"keep":"chats"}');
+    await expect(fs.access(chatAbs)).rejects.toThrow();
+    await expect(fs.access(bundlesAbs)).rejects.toThrow();
   });
 
-  it("does not plan pulling mcp.json or chats when those toggles are off", async () => {
+  it("does not hash or pull clone files outside the allowlist", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
+    const cursorUser = path.join(tmp, "user");
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    await fs.mkdir(path.join(dotCursor, "rules"), { recursive: true });
+    await fs.writeFile(path.join(dotCursor, "rules", "style.mdc"), "# stay");
+    const cloneRule = path.join(clone, "cursor-sync", "dot-cursor", "rules", "style.mdc");
+    const cloneTasks = path.join(clone, "cursor-sync", "cursor-user", "tasks.json");
+    const nestedChat = path.join(clone, "cursor-sync", "dot-cursor", "cursor-chat.json");
+    await fs.mkdir(path.dirname(cloneRule), { recursive: true });
+    await fs.mkdir(path.dirname(cloneTasks), { recursive: true });
+    await fs.writeFile(cloneRule, "# remote rule");
+    await fs.writeFile(cloneTasks, "{}");
+    await fs.writeFile(nestedChat, "{}");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
+    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([]);
+
+    const hashes = await hashCloneSyncFiles(clone, "cursor-sync");
+    expect(hashes["dot-cursor/rules/style.mdc"]).toBeUndefined();
+    expect(hashes["cursor-user/tasks.json"]).toBeUndefined();
+    expect(hashes["dot-cursor/cursor-chat.json"]).toBeUndefined();
+
+    const plan = await planCloneToCursor(clone, "cursor-sync");
+    expect(plan.filesToWrite.map((file) => file.syncKey)).toEqual([]);
+    expect(plan.keysToDelete).not.toContain("dot-cursor/rules/style.mdc");
+    expect(await fs.readFile(path.join(dotCursor, "rules", "style.mdc"), "utf8")).toBe("# stay");
+  });
+
+  it("does not plan pulling mcp.json when MCP sync is off; leftover chat root files are not imported", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
     const cursorUser = path.join(tmp, "user");
     const dotCursor = path.join(tmp, "dot");
@@ -239,12 +261,13 @@ describe("sync-copy", () => {
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
     ]);
 
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
     const hashes = await hashCloneSyncFiles(clone, "cursor-sync");
     expect(hashes["dot-cursor/mcp.json"]).toBeUndefined();
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
     expect(plan.filesToWrite.some((f) => f.syncKey === "dot-cursor/mcp.json")).toBe(false);
-    expect(plan.chatRaw).toBeUndefined();
+    expect("chatRaw" in plan).toBe(false);
   });
 
   it("preserveLocalOnly does not wipe a local-only skill", async () => {

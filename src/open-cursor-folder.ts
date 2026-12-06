@@ -57,7 +57,7 @@ async function openFolderTarget(target: FolderTarget): Promise<void> {
   await revealFsPathInOs(target.fsPath);
 }
 
-/** Open ~/.cursor or Cursor User in the OS file manager. */
+/** Open ~/.cursor or Grok Build User in the OS file manager. */
 export async function executeOpenCursorFolder(
   options: { pick?: boolean; folder?: CursorDataFolder } = {}
 ): Promise<void> {

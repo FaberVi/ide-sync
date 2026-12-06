@@ -12,6 +12,8 @@ import {
   type SyncRoots,
 } from "./paths.js";
 import { enumerateActiveHostFiles, activeHostKind, isBlockedDevinSyncKey } from "./host-profile.js";
+import { UNSUPPORTED_IDE_MESSAGE } from "./product-display.js";
+import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
 import { isLegacyDashedRelative, joinRemotePath } from "./remote/path-map.js";
 import { syncKeyToAbsolutePath, planLocalDeletes, applyLocalDeletes } from "./sync-local-deletes.js";
 import {
@@ -33,10 +35,6 @@ import {
   type DirectoryRestore,
 } from "./rollback.js";
 import { getSyncFileJournal, throwIfAborted } from "./sync-abort.js";
-import { CURSOR_CHAT_GIST_FILE_NAME } from "./chat-bundle-format.js";
-import { CHAT_BUNDLES_GIST_FILE_NAME } from "./chat-bundle-format.js";
-import { CURSOR_CHAT_SYNC_KEY } from "./chat-sync-collection.js";
-import { isChatSyncEnabled } from "./chat-sync.js";
 import {
   readExcludeJsonKeys,
   restoreExcludedJsonKeys,
@@ -51,10 +49,12 @@ import {
 } from "./remove-path-with-retry.js";
 
 const MANIFEST_NAME = "manifest.json";
+const CURSOR_CHAT_ROOT_FILE = "cursor-chat.json";
+const CHAT_BUNDLES_ROOT_FILE = "chat-bundles.json";
 const SPECIAL_ROOT_FILES = new Set([
   MANIFEST_NAME,
-  CURSOR_CHAT_GIST_FILE_NAME,
-  CHAT_BUNDLES_GIST_FILE_NAME,
+  CURSOR_CHAT_ROOT_FILE,
+  CHAT_BUNDLES_ROOT_FILE,
 ]);
 
 export function cloneBaseAbs(clonePath: string, basePath: string): string {
@@ -67,10 +67,6 @@ export function cloneAbsForSyncKey(
   syncKey: string
 ): string {
   return path.join(cloneBaseAbs(clonePath, basePath), ...syncKey.split("/"));
-}
-
-export function cloneChatAbs(clonePath: string, basePath: string): string {
-  return path.join(cloneBaseAbs(clonePath, basePath), CURSOR_CHAT_GIST_FILE_NAME);
 }
 
 export function cloneManifestAbs(clonePath: string, basePath: string): string {
@@ -184,20 +180,6 @@ export async function readCloneBuffer(
   return buf;
 }
 
-export async function readCloneChatRaw(
-  clonePath: string,
-  basePath: string
-): Promise<string | undefined> {
-  const index = await indexCloneSyncFiles(clonePath, basePath);
-  const native = index.special.get(CURSOR_CHAT_GIST_FILE_NAME);
-  const legacy = index.special.get(CHAT_BUNDLES_GIST_FILE_NAME);
-  const abs = native ?? legacy;
-  if (!abs) {
-    return undefined;
-  }
-  return fs.readFile(abs, "utf8");
-}
-
 export async function hashCursorSyncFiles(
   roots?: SyncRoots
 ): Promise<Record<string, string>> {
@@ -217,6 +199,15 @@ export async function hashCursorSyncFiles(
   return out;
 }
 
+function cloneKeyInSyncSet(key: string): boolean {
+  return (
+    isActiveAllowlistedSyncKey(key) &&
+    !isToggleOffPreservedSyncKey(key) &&
+    !isExcludedSyncKey(key) &&
+    !isBlockedDevinSyncKey(key)
+  );
+}
+
 export async function hashCloneSyncFiles(
   clonePath: string,
   basePath: string
@@ -227,12 +218,7 @@ export async function hashCloneSyncFiles(
   const excludeKeys = readExcludeJsonKeys();
   const out: Record<string, string> = {};
   for (const key of keys) {
-    if (
-      key === CURSOR_CHAT_SYNC_KEY ||
-      isToggleOffPreservedSyncKey(key) ||
-      isExcludedSyncKey(key) ||
-      isBlockedDevinSyncKey(key)
-    ) {
+    if (!cloneKeyInSyncSet(key)) {
       continue;
     }
     const abs = resolveCloneAbs(index, key);
@@ -269,29 +255,14 @@ export type CursorToCloneResult = {
   checksums: Record<string, string>;
 };
 
-export function withChatCollectionChecksum(
-  checksums: Record<string, string>,
-  chatRaw: string | undefined
-): Record<string, string> {
-  if (chatRaw === undefined) {
-    return checksums;
-  }
-  return {
-    ...checksums,
-    [CURSOR_CHAT_SYNC_KEY]: computeChecksum(Buffer.from(chatRaw, "utf8")),
-  };
-}
-
 export async function copyCursorToClone(options: {
   clonePath: string;
   basePath: string;
-  /** UTF-8 chat collection to write at basePath/cursor-chat.json. Omit to leave an existing file. */
-  chatContent?: string;
   profileName: string;
 }): Promise<CursorToCloneResult> {
   throwIfAborted();
   if (activeHostKind() === "unsupported") {
-    throw new Error("This IDE is not supported. IDE Sync runs in Cursor and Devin Desktop.");
+    throw new Error(UNSUPPORTED_IDE_MESSAGE);
   }
   const roots = resolveSyncRoots();
   const { restoreVacantSkillFoldersFromClone } = await import(
@@ -333,14 +304,6 @@ export async function copyCursorToClone(options: {
       checksum,
       sizeBytes: stripped.length,
     };
-  }
-
-  if (options.chatContent !== undefined) {
-    const chatAbs = cloneChatAbs(options.clonePath, options.basePath);
-    const chatBuf = Buffer.from(options.chatContent, "utf8");
-    await writeAtomic(chatAbs, chatBuf);
-    keepRel.add(CURSOR_CHAT_GIST_FILE_NAME);
-    checksums[CURSOR_CHAT_SYNC_KEY] = computeChecksum(chatBuf);
   }
 
   const manifest: Manifest = {
@@ -396,13 +359,8 @@ export async function copyCursorToClone(options: {
     if (name === MANIFEST_NAME) {
       continue;
     }
-    if (name === CURSOR_CHAT_GIST_FILE_NAME) {
-      continue;
-    }
-    if (name === CHAT_BUNDLES_GIST_FILE_NAME) {
-      toDelete.push(abs);
-      deletedKeys.push(name);
-    }
+    toDelete.push(abs);
+    deletedKeys.push(name);
   }
 
   for (const abs of toDelete) {
@@ -422,7 +380,6 @@ export type PullReplacePlan = {
   skillReplace: string[];
   skillDeleteLocalOnly: string[];
   remoteChecksums: Record<string, string>;
-  chatRaw?: string;
 };
 
 export type PullCloneToCursorOptions = {
@@ -444,7 +401,9 @@ export async function planCloneToCursor(
   const preserveLocalOnly = options.preserveLocalOnly === true;
   const previousRemoteChecksums = options.previousRemoteChecksums ?? {};
 
-  const remoteKeys = [...new Set([...index.nested.keys(), ...index.dashed.keys()])];
+  const remoteKeys = [...new Set([...index.nested.keys(), ...index.dashed.keys()])].filter(
+    cloneKeyInSyncSet
+  );
   const folderPlan = preserveLocalOnly
     ? { replace: [] as string[], deleteLocalOnly: [] as string[] }
     : planSkillFolderWipes({
@@ -458,14 +417,6 @@ export async function planCloneToCursor(
   const excludeKeys = readExcludeJsonKeys();
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   for (const key of remoteKeys) {
-    if (
-      key === CURSOR_CHAT_SYNC_KEY ||
-      isToggleOffPreservedSyncKey(key) ||
-      isExcludedSyncKey(key) ||
-      isBlockedDevinSyncKey(key)
-    ) {
-      continue;
-    }
     const abs = resolveCloneAbs(index, key);
     if (!abs) {
       continue;
@@ -501,17 +452,12 @@ export async function planCloneToCursor(
   const coveredDeletes = new Set(keysCoveredBySkillFolders(rawKeysToDelete, wipePrefixes));
   const keysToDelete = rawKeysToDelete.filter((key) => !coveredDeletes.has(key));
 
-  const chatRaw = isChatSyncEnabled()
-    ? await readCloneChatRaw(clonePath, basePath)
-    : undefined;
-
   return {
     filesToWrite,
     keysToDelete,
     skillReplace: folderPlan.replace,
     skillDeleteLocalOnly: folderPlan.deleteLocalOnly,
     remoteChecksums,
-    chatRaw,
   };
 }
 
@@ -533,7 +479,7 @@ export async function applyCloneToCursor(
 ): Promise<ApplyCloneToCursorResult> {
   throwIfAborted();
   if (activeHostKind() === "unsupported") {
-    throw new Error("This IDE is not supported. IDE Sync runs in Cursor and Devin Desktop.");
+    throw new Error(UNSUPPORTED_IDE_MESSAGE);
   }
   const roots = resolveSyncRoots();
   const toSkillDir = (prefix: string): string | undefined => {

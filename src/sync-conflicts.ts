@@ -1,4 +1,3 @@
-import { CURSOR_CHAT_SYNC_KEY } from "./chat-sync-collection.js";
 import { isToggleOffPreservedSyncKey } from "./paths.js";
 import { stripSyncKeyPrefix } from "./sync-prefixes.js";
 import type { PullReplacePlan } from "./sync-copy.js";
@@ -16,8 +15,13 @@ function checksumOf(
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] ?? "" : "";
 }
 
+const LEGACY_CHAT_CHECKSUM_KEYS = new Set([
+  "dot-cursor/cursor-chat.json",
+  "dot-cursor/chat-bundles.json",
+]);
+
 export function isConflictExcludedKey(key: string): boolean {
-  return key === CURSOR_CHAT_SYNC_KEY || isToggleOffPreservedSyncKey(key);
+  return LEGACY_CHAT_CHECKSUM_KEYS.has(key) || isToggleOffPreservedSyncKey(key);
 }
 
 export function conflictDisplayPath(syncKey: string): string {

@@ -5,7 +5,6 @@ import {
   renderSyncPaneHtml,
 } from "./html.js";
 import { dispatchSidebarMessage } from "./messages.js";
-import { onChatImportProgress } from "../chat-progress-events.js";
 import { onSyncProgress } from "../sync-progress-events.js";
 let sidebarProviderInstance: SidebarProvider | undefined;
 
@@ -33,7 +32,6 @@ export function rebuildSidebar(): void {
 
 export class SidebarProvider implements vscode.WebviewViewProvider {
   private _view: vscode.WebviewView | undefined;
-  private _progressSub: vscode.Disposable | undefined;
   private _syncProgressSub: vscode.Disposable | undefined;
   private _htmlInitialized = false;
   private _hydrateGeneration = 0;
@@ -47,14 +45,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     webviewView.webview.onDidReceiveMessage((message: unknown) => {
       void dispatchSidebarMessage(this.context, webviewView.webview, message);
     });
-    this._progressSub = onChatImportProgress((event) => {
-      void webviewView.webview.postMessage({ type: "chats:progress", event });
-    });
     this._syncProgressSub = onSyncProgress((event) => {
       void webviewView.webview.postMessage({ type: "sync:progress", event });
     });
     webviewView.onDidDispose(() => {
-      this._progressSub?.dispose();
       this._syncProgressSub?.dispose();
       this._htmlInitialized = false;
       this._hydrateGeneration += 1;

@@ -4,7 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { readSyncSetting } from "./ide-config.js";
 import { detectSyncHost, type SyncHostKind } from "./host-kind.js";
-import { enumerateSyncFiles, resolveSyncRoots } from "./paths.js";
+import { enumerateSyncFiles, isMcpSyncEnabled, resolveSyncRoots } from "./paths.js";
 import { stripSyncKeyPrefix } from "./sync-prefixes.js";
 import type { SyncFileEntry } from "./types.js";
 
@@ -36,15 +36,10 @@ export const DEFAULT_DEVIN_ENABLED_PATHS = [
   "ide:extensions.json",
   "ide:vsix/**",
   "agent:skills/**",
-  "agent:rules/**",
   "agent:agents/**",
   "agent:hooks.v1.json",
-  "agent:global_rules.md",
-  "dot:rules/**",
-  "dot:global_rules.md",
   "dot:skills/**",
   "codeium:windsurf/skills/**",
-  "codeium:windsurf/global_workflows/**",
 ];
 
 const SCOPE_PREFIX: Record<string, string> = {
@@ -336,10 +331,9 @@ export async function enumerateActiveHostFiles(): Promise<SyncFileEntry[]> {
   if (host !== "devin") {
     return [];
   }
-  const patterns =
-    readSyncSetting<string[]>("devin.enabledPaths") ?? DEFAULT_DEVIN_ENABLED_PATHS;
+  const patterns = DEFAULT_DEVIN_ENABLED_PATHS;
   const maxFileSizeKB = readSyncSetting<number>("maxFileSizeKB") ?? 512;
-  const mcpEnabled = readSyncSetting<boolean>("mcp.syncEnabled") === true;
+  const mcpEnabled = isMcpSyncEnabled();
   return enumerateDevinEntries({
     layout: resolveDevinLayout(),
     patterns,

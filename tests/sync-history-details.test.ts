@@ -274,6 +274,31 @@ describe("renderSyncPane remote ahead", () => {
   });
 });
 
+describe("renderSyncPane unsynced bulk", () => {
+  it("lists each large local folder on its own row", () => {
+    const html = renderSyncPane(
+      {
+        ...minimalSyncState(),
+        unsyncedBulk: [
+          { label: ".cursor/chats", fileCount: 1361, capped: false },
+          { label: ".cursor/projects", fileCount: 2000, capped: true },
+        ],
+      },
+      0
+    );
+    expect(html).toContain('<details class="unsynced-bulk">');
+    expect(html).toContain("unsynced-bulk-summary");
+    expect(html).toContain("unsynced-bulk-total\">2<");
+    expect(html).not.toContain("<details class=\"unsynced-bulk\" open");
+    expect(html).toContain(".cursor/chats");
+    expect(html).toContain("1361 files");
+    expect(html).toContain(".cursor/projects");
+    expect(html).toContain("2000+ files");
+    expect(html).toContain('data-bulk-label=".cursor/chats"');
+    expect(html).not.toContain("Review them before Sync");
+  });
+});
+
 describe("renderSyncPane history header", () => {
   it("shows clear-all control when history has entries", () => {
     const state = minimalSyncState();
