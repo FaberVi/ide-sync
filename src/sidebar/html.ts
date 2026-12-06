@@ -225,14 +225,19 @@ function assembleSidebarDocument(params: {
 export function renderSidebarShellHtml(
   context: vscode.ExtensionContext,
   webview: vscode.Webview,
-  bootId: number
+  bootId: number,
+  settingsOptions: {
+    githubConnected?: boolean;
+    repositories?: string[];
+    repositoryError?: string;
+  } = {}
 ): string {
   const settingsValues = readSettingsValues();
   return assembleSidebarDocument({
     webview,
     context,
     syncPaneHtml: renderSyncPane(buildSyncTabStateShell(context)),
-    settingsPaneHtml: renderSettingsPane(settingsValues),
+    settingsPaneHtml: renderSettingsPane(settingsValues, settingsOptions),
     htmlLang: settingsValues["ui.language"] === "it" ? "it" : "en",
     bootId,
   });

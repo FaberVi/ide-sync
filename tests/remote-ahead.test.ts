@@ -38,6 +38,12 @@ vi.mock("../src/sync-clone.js", async (importOriginal) => {
       branch: "main",
       basePath: "cursor-sync",
     }),
+    loadRepoIdentity: async () => ({
+      owner: "o",
+      repo: "r",
+      branch: "main",
+      basePath: "cursor-sync",
+    }),
   };
 });
 vi.mock("../src/git-cli.js", () => ({

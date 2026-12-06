@@ -1,8 +1,8 @@
 {
   "name": "cursor-sync",
   "displayName": "IDE Sync",
-  "description": "Sync Grok Build or Devin Desktop settings, extensions, hooks, MCP, subagents, and skills to a private GitHub repository. Extension id stays fabervi.cursor-sync.",
-  "version": "3.0.1",
+  "description": "Sync Grok Build or Devin Desktop settings, extensions, hooks, MCP, subagents, and skills to a private GitHub repository. VSIX package ide-sync; marketplace extension id stays fabervi.cursor-sync.",
+  "version": "3.0.3",
   "icon": "assets/icon.png",
   "publisher": "FaberVi",
   "author": {
@@ -446,7 +446,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "test": "vitest run",
-    "package": "vsce package --no-dependencies",
+    "package": "node package-vsix.mjs",
     "lint": "tsc --noEmit"
   },
   "devDependencies": {

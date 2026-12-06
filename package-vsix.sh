@@ -9,6 +9,3 @@ if [[ ! -d node_modules ]]; then
 fi
 
 npm run package
-
-version="$(node -p "require('./package.json').version")"
-echo "VSIX: ${root}/cursor-sync-${version}.vsix"

@@ -48,6 +48,8 @@ export interface SyncState {
    * until a push drops them from the repository.
    */
   pendingDeletions?: string[];
+  /** `owner/repo` after main was moved onto the host branch. Absent until then. */
+  mainBranchMigratedFor?: string;
 }
 
 export interface PackagedFile {

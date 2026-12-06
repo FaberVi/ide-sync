@@ -9,7 +9,7 @@ import {
   ensureSyncClone,
   fetchOrigin,
   getSyncClonePath,
-  readRepoIdentity,
+  loadRepoIdentity,
   relationToOrigin,
   type GitRelation,
 } from "./sync-clone.js";
@@ -84,7 +84,7 @@ export async function probeRemoteAhead(
 
   probing = true;
   try {
-    const identity = readRepoIdentity();
+    const identity = await loadRepoIdentity(context);
     if (!identity) {
       return;
     }

@@ -47,6 +47,14 @@ export async function executeSyncNow(
   const progress = createSidebarSyncProgress("syncNow");
   beginSyncAbort();
   try {
+    progress.report({ message: "Checking repository branch…" });
+    const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
+    const migration = await migrateMainBranchIfNeeded(context);
+    if (migration.status === "cancelled" || migration.status === "failed") {
+      progress.complete(false);
+      return;
+    }
+
     progress.report({ message: "Determining sync action…" });
     const result = await determineSyncAction(context);
     switch (result.action) {

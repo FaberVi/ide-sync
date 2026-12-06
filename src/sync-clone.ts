@@ -14,8 +14,8 @@ import {
 import { throwIfAborted } from "./sync-abort.js";
 import {
   DEFAULT_REPO_BASE_PATH,
-  DEFAULT_REPO_BRANCH,
   cloneIdentityKey,
+  effectiveSyncBranch,
   parseOwnerRepo,
   readDestinationSettings,
 } from "./remote/destination.js";
@@ -43,7 +43,7 @@ export function getSyncClonePath(context: vscode.ExtensionContext): string {
   return path.join(context.globalStorageUri.fsPath, SYNC_CLONE_DIR);
 }
 
-export function readRepoIdentity(): RepoIdentity | undefined {
+export function readRepoIdentity(migratedFor?: string): RepoIdentity | undefined {
   const settings = readDestinationSettings();
   const parsed = parseOwnerRepo(settings.repo);
   if (!parsed) {
@@ -52,9 +52,18 @@ export function readRepoIdentity(): RepoIdentity | undefined {
   return {
     owner: parsed.owner,
     repo: parsed.repo,
-    branch: settings.branch || DEFAULT_REPO_BRANCH,
+    branch: effectiveSyncBranch(settings, migratedFor),
     basePath: settings.path || DEFAULT_REPO_BASE_PATH,
   };
+}
+
+export async function loadRepoIdentity(
+  context: vscode.ExtensionContext
+): Promise<RepoIdentity | undefined> {
+  const state = await loadSyncState(context);
+  const fromGlobal = context.globalState?.get<string>("mainBranchMigratedFor");
+  const migrated = state?.mainBranchMigratedFor ?? fromGlobal;
+  return readRepoIdentity(migrated);
 }
 
 export async function removeSyncClone(context: vscode.ExtensionContext): Promise<void> {
@@ -153,6 +162,11 @@ export async function checkoutBranch(
   } catch {
     await runGit({ args: ["checkout", "-B", branch], cwd: clonePath, pat });
   }
+}
+
+export async function gitStatusPorcelain(clonePath: string): Promise<string> {
+  const result = await runGit({ args: ["status", "--porcelain"], cwd: clonePath });
+  return result.stdout.trim();
 }
 
 export async function fetchOrigin(clonePath: string, pat: string): Promise<void> {
@@ -379,7 +393,7 @@ export async function ensureSyncClone(
   context: vscode.ExtensionContext,
   pat: string
 ): Promise<EnsuredClone> {
-  const identity = readRepoIdentity();
+  const identity = await loadRepoIdentity(context);
   if (!identity) {
     throw new Error("Repository destination is not configured (owner/name).");
   }
@@ -449,7 +463,7 @@ export async function commitCloneChanges(options: {
     return false;
   }
   const host = os.hostname();
-  const message = `cursor-sync: sync from ${host}`;
+  const message = `ide-sync: sync from ${host}`;
   await runGit({
     args: [
       "-c",

@@ -70,9 +70,21 @@ export const EN: Record<MessageKey, string> = {
   repositoryOwnerName: "Repository (owner/name)",
   branch: "Branch",
   pathInRepo: "Path in repo",
-  connectRepository: "Connect repository",
+  connectRepository: "Connect GitHub",
   connectRepoHint:
-    "Connect verifies the PAT and repo access. Git must be installed. If the repo is missing you can create it (private or public). Format: acme/cursor-backup.",
+    "Connect saves a GitHub token with repo scope. Then pick a repository from the list. Each IDE syncs its own branch.",
+  changeGithubToken: "Change token",
+  createRepository: "Create repository",
+  tokenSavedPickRepo: "GitHub token saved. Choose a repository in Settings.",
+  hostBranchHint:
+    "The next Push or Sync Now moves this IDE onto {branch}. Until then, pull and scheduled sync stay on the saved branch. The folder already in the repository stays where it is.",
+  migrateMainConfirm:
+    "IDE Sync will copy main onto {host}, create an empty {other} branch, delete main, and clone again on this computer. This cannot be undone.",
+  migrateMainProceed: "Move and delete main",
+  migrateNotAligned:
+    "The local clone is not an exact copy of origin/main, so the branch move waits. main was not changed. Sync continues on the saved branch.",
+  migrateCloneNotHost:
+    "main is already gone, and the local clone does not match {branch}. The clone was left in place.",
   storedTokenRejected:
     "Stored GitHub token cannot access the configured repository. Reconfigure it (repo scope required).",
   reconfigureToken: "Reconfigure token",

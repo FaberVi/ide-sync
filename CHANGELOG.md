@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## v3.0.3
+
+### Fixed
+- The other IDE branch is a root commit with only `.gitkeep`. GitHub rejects an empty tree (`Invalid tree info`) and rejects deleting that file (`Not Found`), which stopped the move and left `main` in place.
+- The VSIX installs as `fabervi.cursor-sync`, so it replaces the extension that is already running. The package file name stays `ide-sync-<version>.vsix`.
+- Rejected GitHub tokens are restored or cleared instead of replacing a working PAT. Create repository no longer saves `destination.repo` until GitHub accepts the new repo.
+- Branch migration rolls back branches created in a failed attempt and continues sync on the saved branch. The local clone is re-checked after you confirm.
+
+### Changed
+- Settings ask for a GitHub token, then a repository chosen from the account's list. Branch and path are no longer edited there. Grok Build syncs `grok-build` and Devin syncs `devin` after the first Push or Sync Now moves `main` onto that branch, creates the other branch for the other IDE, deletes `main`, and clones again. Until that move, pull and scheduled sync stay on the saved branch. A clone that is not an exact copy of `origin/main` postpones the move and that sync continues on the saved branch. If GitHub refuses the default-branch change or the `main` delete, branches created in that attempt are removed and sync continues. A local clone that does not match the host branch after `main` is already gone is left on disk.
+- `pnpm run package` writes `ide-sync-<version>.vsix` while the npm package name stays `cursor-sync` for extension id `fabervi.cursor-sync`.
+
+## v3.0.2
+
+### Changed
+- npm/VSIX package name is **ide-sync** (`ide-sync-<version>.vsix`). `displayName` stays **IDE Sync**; marketplace extension id stays `fabervi.cursor-sync`. Default GitHub folder name inside the repo remains `cursor-sync`.
+
 ## v3.0.1
 
 ### Removed

@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { runGit } from "./git-cli.js";
 import { resolveSyncRoots } from "./paths.js";
 import { t } from "./sidebar/i18n.js";
-import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
+import { getSyncClonePath, loadRepoIdentity } from "./sync-clone.js";
 import { cloneAbsForSyncKey } from "./sync-copy.js";
 import { openSyncKeyFile, syncKeyOpenCandidates } from "./sync-key-picker.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
@@ -93,7 +93,7 @@ export async function provideRemoteSyncKeyText(
   if (cached !== undefined) {
     return cached;
   }
-  const identity = readRepoIdentity();
+  const identity = await loadRepoIdentity(context);
   const syncKey = uri.path.replace(/^\/+/, "");
   if (!identity) {
     throw new Error(t("remoteBlobUnavailable"));
@@ -168,7 +168,7 @@ export async function openSyncKeyComparison(
   context: vscode.ExtensionContext,
   kind: "local" | "incoming" | "diverged"
 ): Promise<void> {
-  const identity = readRepoIdentity();
+  const identity = await loadRepoIdentity(context);
   if (!identity) {
     await openSyncKeyFile(syncKey, context);
     return;

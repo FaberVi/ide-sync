@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { escapeHtml } from "./sync-tab.js";
 import { resolveScheduleInterval } from "../schedule-interval.js";
-import { readDestinationSettings } from "../remote/destination.js";
+import { hostSyncBranch, readDestinationSettings } from "../remote/destination.js";
 import { readUiLanguage, t, type UiLanguage } from "./i18n.js";
 import { getSyncConfiguration } from "../ide-config.js";
 
@@ -12,8 +12,6 @@ export const SIDEBAR_SETTING_KEYS = [
   "schedule.interval",
   "schedule.intervalUnit",
   "destination.repo",
-  "destination.branch",
-  "destination.path",
   "mcp.syncEnabled",
 ] as const;
 
@@ -38,8 +36,6 @@ export function readSettingsValues(): SettingsTabValues {
     "schedule.interval": schedule.displayValue,
     "schedule.intervalUnit": schedule.unit,
     "destination.repo": dest.repo,
-    "destination.branch": dest.branch,
-    "destination.path": dest.path,
     "mcp.syncEnabled": cfg.get<boolean>("mcp.syncEnabled", true),
   };
 }
@@ -82,16 +78,10 @@ export async function updateSettingValue(
       next = value;
       break;
     case "destination.repo":
-    case "destination.branch":
-    case "destination.path":
       if (typeof value !== "string") {
         throw new Error(`${settingKey} must be a string`);
       }
-      next = value;
-      if (settingKey === "destination.path") {
-        const { normalizeBasePath } = await import("../remote/destination.js");
-        next = normalizeBasePath(value);
-      }
+      next = value.trim();
       break;
     default: {
       const _exhaustive: never = settingKey;
@@ -102,7 +92,14 @@ export async function updateSettingValue(
   await cfg.update(settingKey, next, vscode.ConfigurationTarget.Global);
 }
 
-export function renderSettingsPane(values: SettingsTabValues): string {
+export function renderSettingsPane(
+  values: SettingsTabValues,
+  options: {
+    githubConnected?: boolean;
+    repositories?: string[];
+    repositoryError?: string;
+  } = {}
+): string {
   function checkbox(id: SidebarSettingKey, label: string, checked: boolean): string {
     return `<div class="settings-row settings-row-check">
       <label class="settings-label">
@@ -113,6 +110,19 @@ export function renderSettingsPane(values: SettingsTabValues): string {
   }
 
   const lang = String(values["ui.language"]) as UiLanguage;
+  const currentRepo = String(values["destination.repo"] ?? "");
+  const repositories = [...(options.repositories ?? [])];
+  if (currentRepo && !repositories.includes(currentRepo)) {
+    repositories.unshift(currentRepo);
+  }
+  const repoOptions = repositories
+    .map(
+      (name) =>
+        `<option value="${escapeHtml(name)}"${name === currentRepo ? " selected" : ""}>${escapeHtml(name)}</option>`
+    )
+    .join("");
+  const connected = options.githubConnected === true;
+  const connectLabel = connected ? t("changeGithubToken") : t("connectRepository");
 
   return `<div id="settings-pane" class="tab-pane" style="display:none">
   <div class="section">
@@ -158,27 +168,31 @@ export function renderSettingsPane(values: SettingsTabValues): string {
       <div class="settings-row settings-row-field">
         <label class="settings-label">${escapeHtml(t("githubRepository"))}</label>
       </div>
-      <div id="destination-repo-fields">
-        <div class="settings-row settings-row-field">
+      ${
+        connected
+          ? `<div class="settings-row settings-row-field">
           <label class="settings-label" for="destination.repo">${escapeHtml(t("repositoryOwnerName"))}</label>
-          <input type="text" id="destination.repo" data-setting-key="destination.repo" value="${escapeHtml(String(values["destination.repo"]))}" class="settings-input settings-input-text settings-input-wide" placeholder="owner/repo" />
+          <select id="destination.repo" data-setting-key="destination.repo" class="settings-input settings-input-text settings-input-wide">
+            <option value=""${currentRepo ? "" : " selected"}></option>
+            ${repoOptions}
+          </select>
         </div>
-        <div class="settings-row settings-row-field">
-          <label class="settings-label" for="destination.branch">${escapeHtml(t("branch"))}</label>
-          <input type="text" id="destination.branch" data-setting-key="destination.branch" value="${escapeHtml(String(values["destination.branch"]))}" class="settings-input settings-input-text" />
-        </div>
-        <div class="settings-row settings-row-field">
-          <label class="settings-label" for="destination.path">${escapeHtml(t("pathInRepo"))}</label>
-          <input type="text" id="destination.path" data-setting-key="destination.path" value="${escapeHtml(String(values["destination.path"]))}" class="settings-input settings-input-text settings-input-wide" />
-        </div>
-      </div>
+        <button type="button" class="configure-btn" data-command="createRepo">${escapeHtml(t("createRepository"))}</button>`
+          : ""
+      }
       <button type="button" class="configure-btn settings-connect-btn" data-command="configure" title="${escapeHtml(
         t("connectRepoHint")
       )}">
         <span class="codicon codicon-github-alt"></span>
-        ${escapeHtml(t("connectRepository"))}
+        ${escapeHtml(connectLabel)}
       </button>
       <div class="settings-hint">${escapeHtml(t("connectRepoHint"))}</div>
+      ${
+        options.repositoryError
+          ? `<div class="settings-hint">${escapeHtml(options.repositoryError)}</div>`
+          : ""
+      }
+      <div class="settings-hint">${escapeHtml(t("hostBranchHint", { branch: hostSyncBranch() }))}</div>
     </div>
   </div>
   <div class="section">

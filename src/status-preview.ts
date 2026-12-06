@@ -8,7 +8,7 @@ import {
   syncKeysFromDiffNameOnly,
 } from "./pull-confirm.js";
 import { getRemoteAheadCache } from "./remote-ahead.js";
-import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
+import { getSyncClonePath, loadRepoIdentity } from "./sync-clone.js";
 import { hashCloneSyncFiles, hashCursorSyncFiles } from "./sync-copy.js";
 import {
   listHashDiffs,
@@ -52,7 +52,7 @@ export async function listStatusPreviewEntries(
   context: vscode.ExtensionContext,
   kind: StatusPreviewKind
 ): Promise<SyncKeyPreviewEntry[]> {
-  const identity = readRepoIdentity();
+  const identity = await loadRepoIdentity(context);
   if (!identity) {
     return [];
   }

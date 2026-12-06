@@ -59,7 +59,7 @@ describe("renderSyncConfirmHtml", () => {
   });
 
   const incoming = {
-    subjects: ["cursor-sync: sync from VincenzoMSI"],
+    subjects: ["ide-sync: sync from VincenzoMSI"],
     incomingSyncKeys: [
       "cursor-user/extensions.json",
       "dot-cursor/agents/plan-reviewer.md",
@@ -101,7 +101,7 @@ describe("renderSyncConfirmHtml", () => {
     expect(html).toContain('data-filter="local"');
     expect(html).toContain('data-section-filters="update"');
     expect(html).toContain('data-section-filters="local"');
-    expect(html).toContain("cursor-sync: sync from VincenzoMSI");
+    expect(html).toContain("ide-sync: sync from VincenzoMSI");
     expect(html).toContain("extensions.json");
     expect(html).toContain("extra-four.md");
     expect(html).toContain("precise-image-gen");

@@ -3,12 +3,11 @@ import { withRetry } from "./retry.js";
 import { getLogger, loadSyncState, saveSyncState } from "./diagnostics.js";
 import { t } from "./sidebar/i18n.js";
 import { updateStatusBar } from "./statusbar.js";
-import { refreshSidebar } from "./sidebar/index.js";
+import { rebuildSidebar } from "./sidebar/index.js";
 import { sendEvent } from "./analytics.js";
 import {
   applyRepoSettingsToSyncState,
   parseOwnerRepo,
-  persistDestinationSettings,
   readDestinationSettings,
 } from "./remote/destination.js";
 import { GitHubRepoClient } from "./github-repo.js";
@@ -41,42 +40,27 @@ export async function configureGithub(
   }
 
   const token = pat.trim();
+  const previousToken = await getToken(context);
+  await context.secrets.store(SECRET_KEY, token);
+  await refreshConfiguredContext(context);
 
-  let repo = dest.repo;
-  if (!parseOwnerRepo(repo || "")) {
-    const entered = await vscode.window.showInputBox({
-      prompt: "GitHub repository (owner/name)",
-      ignoreFocusOut: true,
-      placeHolder: "owner/repo",
-      value: repo && !repo.includes("/") ? `${repo}/` : repo || "",
-      validateInput: (value) => {
-        if (!parseOwnerRepo(value || "")) {
-          return "Use owner/name format (example: acme/cursor-backup)";
-        }
-        return undefined;
-      },
-    });
-    if (!entered) {
-      return;
-    }
-    repo = entered.trim();
-  }
-
-  const parsed = parseOwnerRepo(repo);
+  const parsed = parseOwnerRepo(dest.repo);
   if (!parsed) {
-    vscode.window.showErrorMessage("Invalid repository. Use owner/name.");
+    vscode.window.showInformationMessage(t("tokenSavedPickRepo"));
+    logger.appendLine(`[${new Date().toISOString()}] GitHub token configured`);
+    rebuildSidebar();
     return;
   }
-
-  dest = await persistDestinationSettings({
-    repo,
-    branch: dest.branch,
-    path: dest.path,
-  });
 
   const client = new GitHubRepoClient(token, parsed.owner, parsed.repo);
   const result = await ensureRepoExistsInteractive(client);
   if (!result.ok) {
+    if (previousToken && previousToken !== token) {
+      await context.secrets.store(SECRET_KEY, previousToken);
+    } else if (!previousToken) {
+      await context.secrets.delete(SECRET_KEY);
+    }
+    await refreshConfiguredContext(context);
     logger.appendLine(
       `[${new Date().toISOString()}] Token/repo validation failed: ${result.error.message}`
     );
@@ -85,9 +69,6 @@ export async function configureGithub(
     );
     return;
   }
-
-  await context.secrets.store(SECRET_KEY, token);
-  await refreshConfiguredContext(context);
 
   const previous = await loadSyncState(context);
   const previousPath = previous?.destination?.basePath;
@@ -123,13 +104,13 @@ export async function configureGithub(
         "Repository accessible. You can now pull your settings."
       );
     }
-    refreshSidebar();
+    rebuildSidebar();
   } catch (err) {
     logger.appendLine(
       `[${new Date().toISOString()}] Error discovering existing remote: ${err instanceof Error ? err.message : String(err)}`
     );
     sendEvent(context, "user_configured", { has_existing_remote: false });
-    refreshSidebar();
+    rebuildSidebar();
   }
 }
 

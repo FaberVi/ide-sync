@@ -20,6 +20,7 @@ vi.mock("../src/sync-clone.js", async (importOriginal) => {
   return {
     ...actual,
     readRepoIdentity,
+    loadRepoIdentity: async () => readRepoIdentity(),
   };
 });
 

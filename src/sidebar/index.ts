@@ -1,9 +1,5 @@
 import * as vscode from "vscode";
-import {
-  renderSidebarHtml,
-  renderSidebarShellHtml,
-  renderSyncPaneHtml,
-} from "./html.js";
+import { renderSidebarShellHtml, renderSyncPaneHtml } from "./html.js";
 import { dispatchSidebarMessage } from "./messages.js";
 import { onSyncProgress } from "../sync-progress-events.js";
 let sidebarProviderInstance: SidebarProvider | undefined;
@@ -82,14 +78,39 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private _showShell(): void {
+    void this._renderShell();
+  }
+
+  private async _renderShell(): Promise<void> {
     const view = this._view;
     if (!view) {
       return;
     }
     this._bootId += 1;
-    view.webview.html = renderSidebarShellHtml(this.context, view.webview, this._bootId);
+    const bootId = this._bootId;
+    const { getToken } = await import("../auth.js");
+    const { listUserRepos } = await import("../github-repo.js");
+    const token = await getToken(this.context);
+    let repositories: string[] = [];
+    let repositoryError: string | undefined;
+    if (token) {
+      const listed = await listUserRepos(token);
+      if (listed.ok) {
+        repositories = listed.data;
+      } else {
+        repositoryError = listed.error.message;
+      }
+    }
+    if (this._view !== view || bootId !== this._bootId) {
+      return;
+    }
+    view.webview.html = renderSidebarShellHtml(this.context, view.webview, bootId, {
+      githubConnected: Boolean(token),
+      repositories,
+      repositoryError,
+    });
     this._htmlInitialized = true;
-    void this._hydrateSidebar(this._bootId);
+    void this._hydrateSidebar(bootId);
   }
 
   private async _finishBoot(view: vscode.WebviewView, bootId: number): Promise<void> {

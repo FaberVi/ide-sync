@@ -106,8 +106,6 @@
       }
       extra.destination = {
         repo: settingValue("destination.repo"),
-        branch: settingValue("destination.branch"),
-        path: settingValue("destination.path"),
       };
     }
     CSW.post(cmd, extra);
@@ -188,7 +186,7 @@
     if (msg.type === "settings:error") {
       var errText = msg.message ? String(msg.message) : CSW.tr("invalidSetting", "Invalid setting");
       if (typeof console !== "undefined" && console.warn) {
-        console.warn("[cursor-sync settings]", errText);
+        console.warn("[ide-sync settings]", errText);
       }
       return;
     }

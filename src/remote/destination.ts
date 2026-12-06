@@ -1,15 +1,49 @@
 import * as vscode from "vscode";
+import { detectSyncHost } from "../host-kind.js";
 import type { SyncDestination, SyncState } from "../types.js";
 import { readSyncSetting, updateSyncSetting } from "../ide-config.js";
 
 export const DEFAULT_REPO_BRANCH = "main";
 export const DEFAULT_REPO_BASE_PATH = "cursor-sync";
+export const HOST_BRANCH_GROK_BUILD = "grok-build";
+export const HOST_BRANCH_DEVIN = "devin";
 
 export interface DestinationSettings {
   type: "repo";
   repo: string;
   branch: string;
   path: string;
+}
+
+/** Grok Build and Cursor-line hosts use `grok-build`. Devin and Windsurf use `devin`. */
+export function hostSyncBranch(appName?: string): string {
+  const host = detectSyncHost(appName ?? vscode.env.appName);
+  return host === "devin" ? HOST_BRANCH_DEVIN : HOST_BRANCH_GROK_BUILD;
+}
+
+export function otherHostSyncBranch(hostBranch: string): string {
+  return hostBranch === HOST_BRANCH_DEVIN ? HOST_BRANCH_GROK_BUILD : HOST_BRANCH_DEVIN;
+}
+
+export function repoIdentityId(owner: string, repo: string): string {
+  return `${owner}/${repo}`;
+}
+
+/**
+ * Saved branch until this repo is marked migrated. After that, the host branch.
+ * Does not write `destination.branch`.
+ */
+export function effectiveSyncBranch(
+  settings: DestinationSettings,
+  migratedFor: string | undefined,
+  appName?: string
+): string {
+  const parsed = parseOwnerRepo(settings.repo);
+  const id = parsed ? repoIdentityId(parsed.owner, parsed.repo) : "";
+  if (id && migratedFor === id) {
+    return hostSyncBranch(appName);
+  }
+  return settings.branch || DEFAULT_REPO_BRANCH;
 }
 
 export function readDestinationSettings(): DestinationSettings {
@@ -226,6 +260,11 @@ export function buildRepoSyncState(options: {
     options.pendingDeletions !== undefined
       ? [...options.pendingDeletions].sort()
       : options.previous?.pendingDeletions;
+  const repoId = repoIdentityId(options.owner, options.repo);
+  const migratedFor =
+    options.previous?.mainBranchMigratedFor === repoId
+      ? options.previous.mainBranchMigratedFor
+      : undefined;
   return {
     lastSyncTimestamp: new Date().toISOString(),
     lastSyncDirection: options.direction,
@@ -241,5 +280,6 @@ export function buildRepoSyncState(options: {
     completedFileSync: options.completedFileSync,
     cloneIdentity: options.completedFileSync ? identity : options.previous?.cloneIdentity,
     ...(pendingDeletions !== undefined ? { pendingDeletions } : {}),
+    ...(migratedFor ? { mainBranchMigratedFor: migratedFor } : {}),
   };
 }

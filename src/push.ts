@@ -170,6 +170,14 @@ async function doPush(
   const logger = getLogger();
   logger.appendLine(`[${new Date().toISOString()}] Push started`);
 
+  if (trigger === "manual") {
+    const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
+    const migration = await migrateMainBranchIfNeeded(context);
+    if (migration.status === "cancelled" || migration.status === "failed") {
+      return false;
+    }
+  }
+
   const prepared = await prepareRepoSync(context, "push", trigger, progress);
   if (!prepared) {
     return false;

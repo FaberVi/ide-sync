@@ -4,7 +4,15 @@ import { t } from "./i18n.js";
 
 export type SidebarMessage =
   | {
-      command: "syncNow" | "push" | "pull" | "resetToRemote" | "openSyncClone" | "configure" | "openCursorFolder";
+      command:
+        | "syncNow"
+        | "push"
+        | "pull"
+        | "resetToRemote"
+        | "openSyncClone"
+        | "configure"
+        | "createRepo"
+        | "openCursorFolder";
       destination?: {
         repo?: string;
         branch?: string;
@@ -30,6 +38,7 @@ const KNOWN_COMMANDS = new Set<string>([
   "openSyncClone",
   "openCursorFolder",
   "configure",
+  "createRepo",
   "history:details",
   "status:preview",
   "history:delete",
@@ -110,11 +119,56 @@ export async function dispatchSidebarMessage(
       break;
     }
     case "configure": {
-      if (msg.destination) {
-        const { persistDestinationSettings } = await import("../remote/destination.js");
-        await persistDestinationSettings(msg.destination);
+      const repo = msg.destination?.repo?.trim();
+      if (repo) {
+        const { parseOwnerRepo, persistDestinationSettings } = await import("../remote/destination.js");
+        if (parseOwnerRepo(repo)) {
+          await persistDestinationSettings({ repo });
+        }
       }
       await vscode.commands.executeCommand("cursorSync.configureGithub");
+      break;
+    }
+    case "createRepo": {
+      const { getToken } = await import("../auth.js");
+      const { configureGithub, refreshConfiguredContext } = await import("../auth.js");
+      let token = await getToken(context);
+      if (!token) {
+        await configureGithub(context);
+        token = await getToken(context);
+      }
+      if (!token) {
+        break;
+      }
+      const { GitHubRepoClient } = await import("../github-repo.js");
+      const { parseOwnerRepo, persistDestinationSettings } = await import("../remote/destination.js");
+      const { ensureRepoExistsInteractive } = await import("../remote/ensure-repo.js");
+      const login = await new GitHubRepoClient(token, "login", "login").getAuthenticatedLogin();
+      const entered = await vscode.window.showInputBox({
+        prompt: t("createRepository"),
+        ignoreFocusOut: true,
+        value: login.ok ? `${login.data}/` : "",
+        validateInput: (value) =>
+          parseOwnerRepo(value || "") ? undefined : "Use owner/name (example: acme/backup)",
+      });
+      if (!entered) {
+        break;
+      }
+      const parsed = parseOwnerRepo(entered);
+      if (!parsed) {
+        break;
+      }
+      const created = await ensureRepoExistsInteractive(
+        new GitHubRepoClient(token, parsed.owner, parsed.repo)
+      );
+      if (!created.ok) {
+        vscode.window.showErrorMessage(created.error.message);
+        break;
+      }
+      await persistDestinationSettings({ repo: `${parsed.owner}/${parsed.repo}` });
+      await refreshConfiguredContext(context);
+      const { rebuildSidebar } = await import("./index.js");
+      rebuildSidebar();
       break;
     }
     case "status:preview": {

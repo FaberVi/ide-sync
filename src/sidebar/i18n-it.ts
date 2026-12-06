@@ -70,9 +70,21 @@ export const IT: Record<MessageKey, string> = {
   repositoryOwnerName: "Repository (owner/nome)",
   branch: "Branch",
   pathInRepo: "Percorso nel repo",
-  connectRepository: "Collega repository",
+  connectRepository: "Collega GitHub",
   connectRepoHint:
-    "Collega verifica il PAT e l'accesso al repo. Git deve essere installato. Se manca puoi crearlo (privato o pubblico). Formato: acme/cursor-backup.",
+    "Collega salva un token GitHub con scope repo. Poi scegli un repository dall'elenco. Ogni IDE sincronizza il proprio branch.",
+  changeGithubToken: "Cambia token",
+  createRepository: "Crea repository",
+  tokenSavedPickRepo: "Token GitHub salvato. Scegli un repository nelle Impostazioni.",
+  hostBranchHint:
+    "Il prossimo Push o Sync Now sposta questo IDE su {branch}. Fino ad allora pull e sync programmato restano sul branch salvato. La cartella già nel repository resta dov'è.",
+  migrateMainConfirm:
+    "IDE Sync copierà main su {host}, creerà un branch {other} vuoto, eliminerà main e clonerà di nuovo su questo computer. Non si può annullare.",
+  migrateMainProceed: "Sposta ed elimina main",
+  migrateNotAligned:
+    "Il clone locale non è una copia esatta di origin/main, quindi lo spostamento del branch aspetta. main non è stato modificato. La sincronizzazione continua sul branch salvato.",
+  migrateCloneNotHost:
+    "main non c'è più e il clone locale non coincide con {branch}. Il clone è stato lasciato dov'è.",
   storedTokenRejected:
     "Il token GitHub salvato non può accedere al repository configurato. Riconfiguralo (serve lo scope repo).",
   reconfigureToken: "Riconfigura token",

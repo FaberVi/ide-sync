@@ -169,7 +169,7 @@ async function writePrivateVsix(
   const archive = buildStoredZip(install, files);
   const temporary = path.join(
     os.tmpdir(),
-    `cursor-sync-${install.id}-${Date.now()}.vsix.tmp`
+    `ide-sync-${install.id}-${Date.now()}.vsix.tmp`
   );
   try {
     await fs.writeFile(temporary, archive);

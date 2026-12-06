@@ -1,6 +1,6 @@
 # IDE Sync
 
-**IDE Sync** syncs IDE settings, installed extensions, hooks, MCP, subagents, and installed skills across machines for **Grok Build** and **Devin Desktop**, using a private GitHub repository. Repository: [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync). Maintained by **Vincenzo Fabiano**. The marketplace name is **IDE Sync**; the extension id stays `fabervi.cursor-sync` (npm package `cursor-sync`).
+**IDE Sync** syncs IDE settings, installed extensions, hooks, MCP, subagents, and installed skills across machines for **Grok Build** and **Devin Desktop**, using a private GitHub repository. Repository: [FaberVi/ide-sync](https://github.com/FaberVi/ide-sync). Maintained by **Vincenzo Fabiano**. The marketplace name is **IDE Sync**; the packaged VSIX is `ide-sync-<version>.vsix`. The extension id stays `fabervi.cursor-sync`.
 
 Sync the IDE you are running. **Grok Build** syncs user settings and the matching files under `~/.cursor`. **Devin Desktop** syncs the same kinds of files from its User folder and agent directories. Both use a **private GitHub repository** and a local `git` clone, with manual push/pull and optional scheduled sync. Conversations are not synced.
 
@@ -8,7 +8,7 @@ Sync the IDE you are running. **Grok Build** syncs user settings and the matchin
 
 **Highlights (2.2.x):** sync review panel, local deletion replay, Windows lock recovery, live files tracked count, Italian UI.
 
-Current version: **3.0.1**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build or Devin Desktop 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
+Current version: **3.0.3**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build or Devin Desktop 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
 
 ## Build and Install
 
@@ -35,10 +35,10 @@ npm run package
 This runs the production build (`esbuild`) and packages with `@vscode/vsce`. Output:
 
 ```
-cursor-sync-<version>.vsix
+ide-sync-<version>.vsix
 ```
 
-For example: `cursor-sync-3.0.1.vsix` in the repository root.
+For example: `ide-sync-3.0.3.vsix` in the repository root.
 
 On macOS or Linux you can also run `./package-vsix.sh`.
 
@@ -47,7 +47,7 @@ On macOS or Linux you can also run `./package-vsix.sh`.
 **Grok Build**:
 
 ```bash
-cursor --install-extension ./cursor-sync-3.0.1.vsix --force
+cursor --install-extension ./ide-sync-3.0.3.vsix --force
 ```
 
 Replace `3.0.0` with the version from `package.json`. Use `--force` to upgrade an existing install. Install the same VSIX from **Devin Desktop** (Extensions: Install from VSIX). Plain VS Code is not a supported host.
@@ -55,7 +55,7 @@ Replace `3.0.0` with the version from `package.json`. Use `--force` to upgrade a
 **Windows (PowerShell)**:
 
 ```powershell
-cursor --install-extension "C:\path\to\ide-sync\cursor-sync-3.0.1.vsix" --force
+cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.0.3.vsix" --force
 ```
 
 ### 4. Reload the window
@@ -108,7 +108,7 @@ Use a [classic PAT](https://github.com/settings/tokens) with **`repo`** scope, o
 
 1. Command Palette → **IDE Sync: Configure GitHub**.
 2. Paste your token (stored in VS Code SecretStorage). The PAT is passed to git only as `http.extraHeader`; it is never written into the remote URL or `.git/config`.
-3. Enter `owner/name`. If the repository does not exist you can create it (private or public).
+3. Choose the repository from the list. **Create repository** still asks for `owner/name` and can create it (private or public).
 
 The local clone lives under extension global storage (`sync-repo`), sparse-checked out to `ideSync.destination.path`. Grok Build defaults to `cursor-sync` (`{path}/cursor-user/…`, `{path}/dot-cursor/…`). Devin defaults to `devin-sync` when path is unset (`devin-ide/`, `devin-agent/`, `dot-devin/`, `codeium-legacy/`). Devin publishes settings, keybindings, snippets, extensions, VSIX packages, `hooks.v1.json`, agents, and skills. Legacy `cursorSync.*` keys still work as aliases.
 
@@ -125,7 +125,7 @@ The local clone lives under extension global storage (`sync-repo`), sparse-check
 
 Gist destination, one-shot Gist export/import, and the old Gist Mirror destination were removed in 2.0. Leftover `destination.type = gist` settings show a warning to connect a repository; there is no automatic Gist content migration.
 
-Configure destination in the sidebar **Settings** tab or via `ideSync.destination.repo` / `branch` / `path`.
+The sidebar **Settings** tab asks for the token and then a repository from the list. It does not edit branch or path. Until the first **Push** or **Sync Now**, pull and scheduled sync stay on the saved branch (usually `main`). That move copies `main` onto `grok-build` (Grok Build) or `devin` (Devin), creates the other branch empty, deletes `main`, and clones again. `ideSync.destination.path` stays the folder already saved.
 
 ## Commands
 
@@ -156,7 +156,7 @@ The **IDE Sync** activity bar view has two tabs:
 
 ### Settings
 
-Editable controls for schedule, repository (`owner/name`, branch, path), MCP sync, and UI language (English / Italian).
+Editable controls for schedule, the repository list, MCP sync, and UI language (English / Italian). Branch and path are not edited here.
 
 ## Settings (highlights)
 
@@ -165,8 +165,8 @@ Prefer `ideSync.*`; each key has a hidden `cursorSync.*` alias with the same beh
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `ideSync.destination.repo` | `""` | GitHub repository as `owner/name` |
-| `ideSync.destination.branch` | `main` | Branch used for the clone |
-| `ideSync.destination.path` | `cursor-sync` | Folder inside the repo (Devin uses `devin-sync` when unset) |
+| `ideSync.destination.branch` | `main` | Saved branch until the first Push or Sync Now. Then Grok Build uses `grok-build` and Devin uses `devin`. Not edited in the sidebar |
+| `ideSync.destination.path` | `cursor-sync` | Folder inside the repo (Devin uses `devin-sync` when unset). Not edited in the sidebar; an existing value stays |
 | `ideSync.schedule.enabled` | `true` | Periodic pull/push decision (pulls are skipped until confirmed) |
 | `ideSync.schedule.interval` | `30` | With `intervalUnit` (`seconds` or `minutes`) |
 | `ideSync.ui.language` | `en` | Sidebar UI: `en` or `it` |
