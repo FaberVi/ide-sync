@@ -133,4 +133,95 @@ describe("findLinkedSkillPaths / assertNoLinkedSkillPaths", () => {
     await fs.rm(innerLink, { force: true });
     await expect(assertNoLinkedSkillPaths()).resolves.toBeUndefined();
   });
+
+  it("exempts links whose target lives inside the synced scope roots", async () => {
+    const { __setAppName } = await import("./__mocks__/vscode.js");
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "link-scan-internal-"));
+    const home = path.join(tmp, "home");
+    for (const key of ["USERPROFILE", "HOME", "APPDATA"]) {
+      savedEnv[key] = process.env[key];
+    }
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+
+    const agentsRoot = path.join(home, ".agents", "skills");
+    const real = path.join(agentsRoot, "real-skill");
+    await fs.mkdir(real, { recursive: true });
+    await fs.writeFile(path.join(real, "SKILL.md"), "x");
+
+    // The Devin skill installer layout: windsurf/skills entries are junctions
+    // into the canonical ~/.agents/skills folder, inside the sync perimeter.
+    const windsurfRoot = path.join(home, ".codeium", "windsurf", "skills");
+    await fs.mkdir(windsurfRoot, { recursive: true });
+    const junction = path.join(windsurfRoot, "real-skill");
+    try {
+      await fs.symlink(real, junction, "junction");
+    } catch {
+      await fs.symlink(real, junction, "dir");
+    }
+
+    const { findLinkedSkillPaths, assertNoLinkedSkillPaths } = await import(
+      "../src/sync-skill-folders.js"
+    );
+    expect(await findLinkedSkillPaths()).toContain(junction);
+    await expect(assertNoLinkedSkillPaths()).resolves.toBeUndefined();
+  });
+
+  it("exempts dangling links whose target path is inside the perimeter", async () => {
+    const { __setAppName } = await import("./__mocks__/vscode.js");
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "link-scan-broken-"));
+    const home = path.join(tmp, "home");
+    for (const key of ["USERPROFILE", "HOME", "APPDATA"]) {
+      savedEnv[key] = process.env[key];
+    }
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+
+    // The installer layout that blocked sync in production: junctions in
+    // windsurf/skills pointing at not-yet-created targets in ~/.agents/skills.
+    const agentsRoot = path.join(home, ".agents", "skills");
+    await fs.mkdir(agentsRoot, { recursive: true });
+    const windsurfRoot = path.join(home, ".codeium", "windsurf", "skills");
+    await fs.mkdir(windsurfRoot, { recursive: true });
+    const dangling = path.join(windsurfRoot, "future-skill");
+    const missingTarget = path.join(agentsRoot, "future-skill");
+    try {
+      await fs.symlink(missingTarget, dangling, "junction");
+    } catch {
+      await fs.symlink(missingTarget, dangling, "dir");
+    }
+
+    const { assertNoLinkedSkillPaths } = await import("../src/sync-skill-folders.js");
+    await expect(assertNoLinkedSkillPaths()).resolves.toBeUndefined();
+  });
+
+  it("still refuses dangling links whose target path escapes the perimeter", async () => {
+    const { __setAppName } = await import("./__mocks__/vscode.js");
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "link-scan-dangling-ext-"));
+    const home = path.join(tmp, "home");
+    for (const key of ["USERPROFILE", "HOME", "APPDATA"]) {
+      savedEnv[key] = process.env[key];
+    }
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+
+    const agentsRoot = path.join(home, ".agents", "skills");
+    await fs.mkdir(agentsRoot, { recursive: true });
+    const dangling = path.join(agentsRoot, "broken-external");
+    const outsideTarget = path.join(tmp, "nowhere", "outside");
+    try {
+      await fs.symlink(outsideTarget, dangling, "junction");
+    } catch {
+      await fs.symlink(outsideTarget, dangling, "dir");
+    }
+
+    const { assertNoLinkedSkillPaths } = await import("../src/sync-skill-folders.js");
+    await expect(assertNoLinkedSkillPaths()).rejects.toThrow(/symlinks or junctions/);
+  });
 });

@@ -344,13 +344,10 @@ export async function collectSkillConflictWarnings(
  * never follow it. The scan covers the skill containers of the active host
  * and any linked entry inside them, without following links.
  */
-export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]> {
-  const resolved = roots ?? resolveSyncRoots();
-  const containers: string[] = [];
+function skillScopeRoots(resolved: SyncRoots): string[] {
   const scopeRoots = [resolved.cursorUser, resolved.dotCursor];
   if (activeHostKind() === "devin") {
     const layout = resolveDevinLayout();
-    containers.push(...devinSkillDirectories(layout));
     scopeRoots.push(
       layout.ideUser,
       layout.agentDir,
@@ -358,6 +355,16 @@ export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]>
       layout.codeium,
       layout.dotAgents
     );
+  }
+  return scopeRoots;
+}
+
+export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]> {
+  const resolved = roots ?? resolveSyncRoots();
+  const containers: string[] = [];
+  const scopeRoots = skillScopeRoots(resolved);
+  if (activeHostKind() === "devin") {
+    containers.push(...devinSkillDirectories(resolveDevinLayout()));
   } else {
     containers.push(
       path.join(resolved.cursorUser, "skills"),
@@ -402,13 +409,98 @@ export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]>
  * the three-way state, publish external content, or delete remote skills, so
  * the operation stops with an actionable message instead.
  */
+function normalizeForContainment(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function targetInsideRoot(target: string, root: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+/**
+ * Final target path of a link chain, following readlink hops without
+ * requiring the target to exist. Returns undefined on resolution loops.
+ * Relative link targets resolve against the link's parent directory.
+ */
+async function resolveLinkChainPath(linkedPath: string): Promise<string | undefined> {
+  let current = path.resolve(linkedPath);
+  for (let hop = 0; hop < 40; hop += 1) {
+    let rawTarget: string;
+    try {
+      rawTarget = await fs.readlink(current);
+    } catch {
+      // EINVAL/ENOENT: the chain ends here, at an existing real entry or at
+      // a not-yet-created target path. Either way this is the final path.
+      return current;
+    }
+    current = path.resolve(path.dirname(current), rawTarget);
+  }
+  return undefined;
+}
+
+/**
+ * True when the linked path resolves to a target inside one of the sync
+ * scope roots. A link's safety depends on where it points, not on whether
+ * the target exists yet: installers create junctions before populating
+ * targets, and a dangling link can never escape the perimeter if its target
+ * path is inside it. Existing targets go through realpath so intermediate
+ * symlinks resolve; dangling ones classify by their final chain path.
+ * Loops and unresolvable chains are never internal.
+ */
+async function linkTargetIsInternal(linkedPath: string, rootsReal: string[]): Promise<boolean> {
+  let target: string | undefined;
+  try {
+    target = await fs.realpath(linkedPath);
+  } catch {
+    target = await resolveLinkChainPath(linkedPath);
+  }
+  if (!target) {
+    return false;
+  }
+  const normalized = normalizeForContainment(target);
+  return rootsReal.some((root) => targetInsideRoot(normalized, root));
+}
+
+/**
+ * Fail-closed guard: refuse the whole sync operation when skill content is
+ * reachable through links that escape the sync perimeter. A partial sync
+ * around such linked folders would corrupt the three-way state, publish
+ * external content, or delete remote skills. Links whose target lives inside
+ * the synced scope roots are exempt: their content is already enumerated and
+ * published through the real folder, so the operation proceeds and the
+ * linked entries are skipped by enumeration instead.
+ */
 export async function assertNoLinkedSkillPaths(roots?: SyncRoots): Promise<void> {
   const linked = await findLinkedSkillPaths(roots);
   if (linked.length === 0) {
     return;
   }
-  const shown = linked.slice(0, 10).map((p) => ` - ${p}`).join("\n");
-  const extra = linked.length > 10 ? `\n - …and ${linked.length - 10} more` : "";
+  const resolved = roots ?? resolveSyncRoots();
+  const rootsReal = await Promise.all(
+    skillScopeRoots(resolved).map(async (root) => {
+      try {
+        return normalizeForContainment(await fs.realpath(root));
+      } catch {
+        return normalizeForContainment(root);
+      }
+    })
+  );
+  const dangerous: string[] = [];
+  for (const linkedPath of linked) {
+    if (!(await linkTargetIsInternal(linkedPath, rootsReal))) {
+      dangerous.push(linkedPath);
+    }
+  }
+  if (dangerous.length === 0) {
+    return;
+  }
+  const shown = dangerous.slice(0, 10).map((p) => ` - ${p}`).join("\n");
+  const extra = dangerous.length > 10 ? `\n - …and ${dangerous.length - 10} more` : "";
   throw new Error(
     `Sync refused: skill content is reachable through symlinks or junctions, which sync cannot safely update. Remove the linked entries or replace them with real folders, then retry:\n${shown}${extra}`
   );
