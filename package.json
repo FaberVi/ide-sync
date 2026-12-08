@@ -2,7 +2,7 @@
   "name": "cursor-sync",
   "displayName": "IDE Sync",
   "description": "Sync Grok Build or Devin Desktop settings, extensions, hooks, MCP, subagents, and skills to a private GitHub repository. VSIX package ide-sync; marketplace extension id stays fabervi.cursor-sync.",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "icon": "assets/icon.png",
   "publisher": "FaberVi",
   "author": {
@@ -430,13 +430,13 @@
         "cursorSync.mcp.syncEnabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` from both sync roots (`~/.cursor` and Grok Build User). That file may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete an already-uploaded remote `mcp.json`.",
+          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files.",
           "deprecationMessage": "Use ideSync.mcp.syncEnabled instead."
         },
         "ideSync.mcp.syncEnabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` from both sync roots (`~/.cursor` and Grok Build User). That file may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete an already-uploaded remote `mcp.json`."
+          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files."
         }
       }
     }

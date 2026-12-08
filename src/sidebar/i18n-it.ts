@@ -88,14 +88,19 @@ export const IT: Record<MessageKey, string> = {
   storedTokenRejected:
     "Il token GitHub salvato non può accedere al repository configurato. Riconfiguralo (serve lo scope repo).",
   reconfigureToken: "Riconfigura token",
+  debugWithHost: "Debug con {host}",
+  debugClipboardFallback:
+    "Il prompt di debug è stato copiato negli appunti. Incollalo nella chat di {host} per continuare il debug.",
+  debugClipboardFailure:
+    "Impossibile copiare il prompt di debug negli appunti. Copia manualmente l'errore di sincronizzazione nella chat di {host}.",
   language: "Lingua",
   languageEn: "English",
   languageIt: "Italiano",
   appearance: "Aspetto",
   mcpSync: "MCP",
-  includeMcp: "Sincronizza i server MCP (mcp.json)",
+  includeMcp: "Sincronizza i server MCP (mcp.json / mcp_config.json)",
   mcpSyncHint:
-    "Carica URL, token e header dei server MCP sul repository privato. Disattivando, mcp.json resta locale; la copia remota non viene cancellata.",
+    "Carica URL, token e header dei server MCP sul repository privato. Disattivando, la config MCP resta locale; la copia remota non viene cancellata.",
   clear: "Cancella",
   loading: "Caricamento…",
   bootLoading: "Caricamento",

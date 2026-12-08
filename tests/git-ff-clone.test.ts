@@ -23,6 +23,50 @@ function fileUrl(dir: string): string {
   return posix.startsWith("/") ? `file://${posix}` : `file:///${posix}`;
 }
 
+type GitRunner = typeof import("../src/git-cli.js").runGit;
+
+async function commitFile(
+  runGit: GitRunner,
+  cwd: string,
+  relativePath: string,
+  content: string,
+  message: string
+): Promise<void> {
+  const absolute = path.join(cwd, relativePath);
+  await fs.mkdir(path.dirname(absolute), { recursive: true });
+  await fs.writeFile(absolute, content);
+  await runGit({ args: ["add", relativePath], cwd });
+  await runGit({
+    args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", message],
+    cwd,
+    env: gitIdentity,
+  });
+}
+
+async function createUnrelatedHostBranchRepo(
+  runGit: GitRunner,
+  tmp: string
+): Promise<{ bare: string; seed: string }> {
+  const bare = path.join(tmp, "origin.git");
+  const seed = path.join(tmp, "seed");
+  await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+  await runGit({ args: ["clone", fileUrl(bare), seed] });
+  await commitFile(runGit, seed, "seed.txt", "grok", "grok branch");
+  await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+
+  await runGit({ args: ["checkout", "--orphan", "devin"], cwd: seed });
+  await runGit({ args: ["rm", "-rf", "."], cwd: seed });
+  await fs.writeFile(path.join(seed, ".gitkeep"), "\n");
+  await runGit({ args: ["add", ".gitkeep"], cwd: seed });
+  await runGit({
+    args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "empty devin"],
+    cwd: seed,
+    env: gitIdentity,
+  });
+  await runGit({ args: ["push", "origin", "HEAD:devin"], cwd: seed });
+  return { bare, seed };
+}
+
 describe("git fast-forward clone", () => {
   let tmp = "";
 
@@ -302,4 +346,138 @@ describe("git fast-forward clone", () => {
       vi.restoreAllMocks();
     }
   );
+
+  it.skipIf(!gitAvailable())(
+    "repairs an unrelated host branch copied from the other IDE branch when its SHA is preserved",
+    async () => {
+      const { runGit, gitRevParse } = await import("../src/git-cli.js");
+      const { checkoutBranch, relationToOrigin } = await import("../src/sync-clone.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-host-repair-"));
+      const { bare } = await createUnrelatedHostBranchRepo(runGit, tmp);
+      const local = path.join(tmp, "local");
+      await runGit({ args: ["clone", fileUrl(bare), local] });
+      await runGit({ args: ["checkout", "-B", "devin"], cwd: local });
+      await fs.writeFile(path.join(local, "seed.txt"), "dirty clone artifact");
+      await fs.writeFile(path.join(local, "untracked.txt"), "untracked clone artifact");
+
+      const copiedSha = await gitRevParse(local, "devin");
+      const orphanSha = await gitRevParse(local, "origin/devin");
+      expect(copiedSha).not.toBe(orphanSha);
+
+      await checkoutBranch(local, "devin");
+
+      expect(await gitRevParse(local, "devin")).toBe(orphanSha);
+      expect(await gitRevParse(local, "HEAD")).toBe(orphanSha);
+      expect(await gitRevParse(local, "grok-build")).toBe(copiedSha);
+      await expect(fs.access(path.join(local, "seed.txt"))).rejects.toThrow();
+      await expect(fs.access(path.join(local, "untracked.txt"))).rejects.toThrow();
+      const current = await runGit({ args: ["branch", "--show-current"], cwd: local });
+      expect(current.stdout.trim()).toBe("devin");
+      expect(await relationToOrigin(local, "devin")).toBe("equal");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "repairs an unrelated host branch when its copied SHA is still an ancestor of the other IDE branch",
+    async () => {
+      const { runGit, gitRevParse } = await import("../src/git-cli.js");
+      const { checkoutBranch, relationToOrigin } = await import("../src/sync-clone.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-host-ancestor-"));
+      const { bare, seed } = await createUnrelatedHostBranchRepo(runGit, tmp);
+      const local = path.join(tmp, "local");
+      await runGit({ args: ["clone", fileUrl(bare), local] });
+      await runGit({ args: ["checkout", "-B", "devin"], cwd: local });
+      const copiedSha = await gitRevParse(local, "devin");
+
+      await runGit({ args: ["checkout", "grok-build"], cwd: seed });
+      await commitFile(runGit, seed, "advanced.txt", "advanced", "advance grok branch");
+      await runGit({ args: ["push", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["fetch", "origin"], cwd: local });
+      await runGit({ args: ["branch", "-f", "grok-build", "origin/grok-build"], cwd: local });
+      const advancedSha = await gitRevParse(local, "origin/grok-build");
+      const orphanSha = await gitRevParse(local, "origin/devin");
+      expect(advancedSha).not.toBe(copiedSha);
+      expect(copiedSha).not.toBe(orphanSha);
+
+      await checkoutBranch(local, "devin");
+
+      expect(await gitRevParse(local, "devin")).toBe(orphanSha);
+      expect(await gitRevParse(local, "HEAD")).toBe(orphanSha);
+      expect(await relationToOrigin(local, "devin")).toBe("equal");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "does not repair an unrelated host branch when its HEAD commit is not preserved elsewhere",
+    async () => {
+      const { runGit, gitRevParse } = await import("../src/git-cli.js");
+      const { checkoutBranch } = await import("../src/sync-clone.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-host-unique-"));
+      const { bare } = await createUnrelatedHostBranchRepo(runGit, tmp);
+      const local = path.join(tmp, "local");
+      await runGit({ args: ["clone", fileUrl(bare), local] });
+      await runGit({ args: ["checkout", "-B", "devin"], cwd: local });
+      await commitFile(runGit, local, "local-only.txt", "unique", "unique local commit");
+
+      const uniqueSha = await gitRevParse(local, "devin");
+      const orphanSha = await gitRevParse(local, "origin/devin");
+      expect(uniqueSha).not.toBe(orphanSha);
+
+      await checkoutBranch(local, "devin");
+
+      expect(await gitRevParse(local, "devin")).toBe(uniqueSha);
+      expect(await gitRevParse(local, "HEAD")).toBe(uniqueSha);
+      expect(await gitRevParse(local, "origin/devin")).toBe(orphanSha);
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "does not repair branches that share a merge base even when the other host branch preserves the local SHA",
+    async () => {
+      const { runGit, gitRevParse } = await import("../src/git-cli.js");
+      const { checkoutBranch } = await import("../src/sync-clone.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-related-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const local = path.join(tmp, "local");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "base.txt", "base", "base");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+
+      await runGit({ args: ["clone", fileUrl(bare), local] });
+      await runGit({ args: ["checkout", "-B", "devin"], cwd: local });
+      await commitFile(runGit, local, "local.txt", "local", "local divergence");
+      const localSha = await gitRevParse(local, "devin");
+      await runGit({ args: ["branch", "-f", "grok-build", localSha], cwd: local });
+      await runGit({ args: ["push", "origin", "grok-build"], cwd: local });
+
+      await runGit({ args: ["checkout", "-B", "devin", "grok-build"], cwd: seed });
+      await commitFile(runGit, seed, "remote.txt", "remote", "remote divergence");
+      await runGit({ args: ["push", "origin", "HEAD:devin"], cwd: seed });
+      await runGit({ args: ["fetch", "origin"], cwd: local });
+      const originSha = await gitRevParse(local, "origin/devin");
+      expect(originSha).not.toBe(localSha);
+      expect(await gitRevParse(local, "grok-build")).toBe(localSha);
+
+      await checkoutBranch(local, "devin");
+
+      expect(await gitRevParse(local, "devin")).toBe(localSha);
+      expect(await gitRevParse(local, "HEAD")).toBe(localSha);
+      expect(await gitRevParse(local, "grok-build")).toBe(localSha);
+    }
+  );
+
+  it("warns that Reset to remote can delete local-only synced files", async () => {
+    const { divergedMessage } = await import("../src/sync-clone.js");
+
+    const message = divergedMessage();
+    expect(message).toMatch(/Reset to remote/);
+    expect(message).toMatch(/delete local-only synced files/i);
+    expect(message).toMatch(/Force-push is not available/);
+  });
 });

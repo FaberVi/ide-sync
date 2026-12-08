@@ -20,6 +20,7 @@ import {
   readDestinationSettings,
 } from "./remote/destination.js";
 import { getLogger, loadSyncState, saveSyncState } from "./diagnostics.js";
+import { repairUnrelatedBranchIfPreserved } from "./sync-branch-repair.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
 
 export const SYNC_CLONE_DIR = "sync-repo";
@@ -140,28 +141,37 @@ async function originUrl(clonePath: string): Promise<string | undefined> {
   }
 }
 
+async function refExists(clonePath: string, ref: string): Promise<boolean> {
+  try {
+    await gitRevParse(clonePath, ref);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Exported for tests. Prefers an existing local branch; otherwise tracks origin/<branch>. */
 export async function checkoutBranch(
   clonePath: string,
   branch: string,
   pat?: string
 ): Promise<void> {
-  try {
+  if (await repairUnrelatedBranchIfPreserved(clonePath, branch, pat)) {
+    return;
+  }
+  if (await refExists(clonePath, `refs/heads/${branch}`)) {
     await runGit({ args: ["checkout", branch], cwd: clonePath, pat });
     return;
-  } catch {
-    // Local branch missing — do not `checkout -B` from whatever HEAD is.
   }
-  try {
-    await gitRevParse(clonePath, `origin/${branch}`);
+  if (await refExists(clonePath, `refs/remotes/origin/${branch}`)) {
     await runGit({
       args: ["checkout", "-B", branch, `origin/${branch}`],
       cwd: clonePath,
       pat,
     });
-  } catch {
-    await runGit({ args: ["checkout", "-B", branch], cwd: clonePath, pat });
+    return;
   }
+  await runGit({ args: ["checkout", "-B", branch], cwd: clonePath, pat });
 }
 
 export async function gitStatusPorcelain(clonePath: string): Promise<string> {
@@ -278,7 +288,7 @@ export async function ffMergeFromOrigin(
   }
   if (relation === "diverged") {
     throw new Error(
-      "Local clone and origin have diverged. Reset to remote or fix the clone manually."
+      "Local clone and origin have diverged. Fix the clone manually, or use Reset to remote only if origin should overwrite this machine; Reset can delete local-only synced files."
     );
   }
   await runGit({
@@ -514,7 +524,7 @@ export async function pushClone(options: {
 }
 
 export function divergedMessage(): string {
-  return "Local clone and origin have diverged. Use Reset to remote, or open the clone and fix git manually. Force-push is not available.";
+  return "Local clone and origin have diverged. Open the clone and repair git manually, or use Reset to remote only if origin should overwrite this machine; Reset can delete local-only synced files. Force-push is not available.";
 }
 
 export function originAheadMessage(): string {

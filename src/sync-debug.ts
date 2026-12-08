@@ -4,6 +4,11 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
 import { readExtensionVersion } from "./extension-version.js";
+import { detectSyncHost } from "./host-kind.js";
+import {
+  DEVIN_DESKTOP_PRODUCT_NAME,
+  GROK_BUILD_PRODUCT_NAME,
+} from "./product-display.js";
 
 export { readExtensionVersion } from "./extension-version.js";
 
@@ -46,7 +51,26 @@ function parseComposerIdFromCommandResult(result: unknown, fallbackComposerId: s
   return fallbackComposerId.trim();
 }
 
-export const DEBUG_WITH_CURSOR_ACTION = "Debug with Grok Build";
+export const DEBUG_WITH_GROK_BUILD_ACTION = "Debug with Grok Build";
+
+function activeDebugHostName(): string {
+  if (detectSyncHost(vscode.env.appName) !== "devin") {
+    return GROK_BUILD_PRODUCT_NAME;
+  }
+  return /devin/i.test(vscode.env.appName) ? DEVIN_DESKTOP_PRODUCT_NAME : vscode.env.appName;
+}
+
+export function debugWithActiveHostAction(): string {
+  return t("debugWithHost", { host: activeDebugHostName() });
+}
+
+function debugClipboardFallbackMessage(): string {
+  return t("debugClipboardFallback", { host: activeDebugHostName() });
+}
+
+function debugClipboardFailureMessage(): string {
+  return t("debugClipboardFailure", { host: activeDebugHostName() });
+}
 
 export function offersTokenReconfigure(failure: SyncDebugFailure): boolean {
   if (failure.category === "AUTH_FAILED") {
@@ -57,9 +81,6 @@ export function offersTokenReconfigure(failure: SyncDebugFailure): boolean {
   }
   return /authentication failed\s*\(40[13]\)/i.test(failure.message);
 }
-
-const CLIPBOARD_FALLBACK_MESSAGE =
-  "The debug prompt was copied to your clipboard. Paste it into Grok Build chat to continue debugging.";
 
 const DEFAULT_CREATE_COMPOSER_OPTIONS = { openInNewTab: true, view: "editor" };
 
@@ -137,6 +158,7 @@ export function buildSyncDebugPrompt(failure: SyncDebugFailure): string {
     "- src/pull.ts",
     "- src/scheduler.ts",
     "- src/sync-clone.ts",
+    "- src/sync-branch-repair.ts",
     "- src/git-cli.ts",
     "- src/extension.ts",
     "- src/diagnostics.ts",
@@ -207,17 +229,23 @@ async function tryOpenComposer(
 }
 
 async function clipboardFallback(prompt: string): Promise<void> {
+  let copied = true;
   try {
     await vscode.env.clipboard.writeText(prompt);
   } catch (err) {
+    copied = false;
     const message = err instanceof Error ? err.message : String(err);
     logSyncDebug(`clipboard.writeText failed: ${message}`);
   }
   try {
-    await vscode.window.showInformationMessage(CLIPBOARD_FALLBACK_MESSAGE);
+    if (copied) {
+      await vscode.window.showInformationMessage(debugClipboardFallbackMessage());
+    } else {
+      await vscode.window.showErrorMessage(debugClipboardFailureMessage());
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    logSyncDebug(`showInformationMessage failed: ${message}`);
+    logSyncDebug(`clipboard fallback notification failed: ${message}`);
   }
 }
 
@@ -258,6 +286,10 @@ async function anyComposerCommandAvailable(): Promise<boolean> {
 
 export async function openComposerWithPrefilledPrompt(prompt: string): Promise<void> {
   try {
+    if (detectSyncHost(vscode.env.appName) === "devin") {
+      await clipboardFallback(prompt);
+      return;
+    }
     if (await composerCommandAvailable(CREATE_COMPOSER_COMMAND_ID)) {
       try {
         const composerId = randomUUID();
@@ -314,14 +346,15 @@ export async function showSyncFailureWithDebug(
   if (offersTokenReconfigure(failure)) {
     actions.push(t("reconfigureToken"));
   }
-  actions.push(DEBUG_WITH_CURSOR_ACTION);
+  const debugAction = debugWithActiveHostAction();
+  actions.push(debugAction);
 
   const selection = await showMessage(message, ...actions);
   if (selection === t("reconfigureToken")) {
     await vscode.commands.executeCommand("cursorSync.configureGithub");
     return;
   }
-  if (selection === DEBUG_WITH_CURSOR_ACTION) {
+  if (selection === debugAction) {
     await openComposerWithPrefilledPrompt(prompt);
   }
 }

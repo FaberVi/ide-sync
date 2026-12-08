@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v3.0.4
+
+### Fixed
+- Push and pull no longer stay stuck when the local host branch was accidentally created from the other IDE branch before the empty host branch existed. The clone is reset to `origin/<host>` only when the mistaken local HEAD is still an ancestor of the other IDE branch; unique or related histories are left for manual repair. Divergence errors now warn that Reset to remote can delete local-only synced files.
+- Sync failure debug actions follow the IDE that is running. Devin Desktop offers a Devin Desktop action and copies the debug prompt for its chat instead of offering Grok Build or invoking Composer commands. Grok Build keeps the existing Composer flow.
 
 ## v3.0.3
 
