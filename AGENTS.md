@@ -26,7 +26,7 @@ pnpm run package
 
 ## Repo workflow
 
-- Do not commit or push unless the user asks. When they ask to commit and push, open a pull request instead of pushing the default branch.
+- Do not commit or push unless the user asks. A requested commit-and-push pushes the current branch directly; this is the owner's own repo, so no pull request.
 - Maintenance commits: update `CHANGELOG.md` and `package.json` together, in phased semver commits. If the version was not bumped for the change set, ask before releasing. Keep `pnpm-lock.yaml` aligned with `package.json`.
 - Do not stage `docs/` unless the user asks. `docs/superpowers/specs/` and `docs/superpowers/plans/` are gitignored. Shipped docs live under `docs/`. `package-vsix.sh` is tracked.
 - Paths must work on Windows, macOS, and Linux. On Windows the shell is PowerShell 5.x: do not chain commands with `&&`.
@@ -53,7 +53,7 @@ Build, lint, and the tests that cover the change. Update `CHANGELOG.md` when beh
 
 ## Learned User Preferences
 
-- Do not commit or push without an explicit ask. A requested commit-and-push opens a pull request instead of pushing the default branch.
+- Do not commit or push without an explicit ask. A requested commit-and-push pushes the current branch directly (own repo, no pull request).
 - Package maintenance uses phased semver commits, `CHANGELOG.md`, and `package.json`. Ask before releasing when the version was not bumped.
 - Do not stage `docs/` unless asked. `docs/superpowers/` is gitignored.
 - Use pnpm for package operations.

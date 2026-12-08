@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c1f31"/>
+      <stop offset="1" stop-color="#12141f"/>
+    </linearGradient>
+    <linearGradient id="gA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6eb3ff"/>
+      <stop offset="1" stop-color="#3f7dff"/>
+    </linearGradient>
+    <linearGradient id="gB" x1="1" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#45e8a4"/>
+      <stop offset="1" stop-color="#1fbf7f"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="url(#bg)"/>
+  
+  <g opacity="0.95">
+    <rect x="56" y="52" width="88" height="62" rx="10" fill="#2e3350" stroke="#5a6390" stroke-width="2"/>
+    <rect x="56" y="52" width="88" height="14" rx="10" fill="#3d4266"/>
+    <rect x="56" y="60" width="88" height="6" fill="#3d4266"/>
+    <circle cx="66" cy="59" r="2.4" fill="#6b7399"/>
+    <circle cx="74" cy="59" r="2.4" fill="#6b7399"/>
+    <rect x="64" y="74" width="62" height="4" rx="2" fill="#4a5178"/>
+    <rect x="64" y="83" width="48" height="4" rx="2" fill="#4a5178"/>
+    <rect x="64" y="92" width="68" height="4" rx="2" fill="#4a5178"/>
+  </g>
+  
+  <g opacity="0.95">
+    <rect x="112" y="142" width="88" height="62" rx="10" fill="#2e3350" stroke="#5a6390" stroke-width="2"/>
+    <rect x="112" y="142" width="88" height="14" rx="10" fill="#3d4266"/>
+    <rect x="112" y="150" width="88" height="6" fill="#3d4266"/>
+    <circle cx="122" cy="149" r="2.4" fill="#6b7399"/>
+    <circle cx="130" cy="149" r="2.4" fill="#6b7399"/>
+    <rect x="120" y="164" width="62" height="4" rx="2" fill="#4a5178"/>
+    <rect x="120" y="173" width="48" height="4" rx="2" fill="#4a5178"/>
+    <rect x="120" y="182" width="68" height="4" rx="2" fill="#4a5178"/>
+  </g>
+  <!-- upper arc: sweeps right side clockwise, blue -->
+  <path d="M 75.43 103.49 A 58 58 0 0 1 180.57 103.49" stroke="url(#gA)" stroke-width="15" fill="none" stroke-linecap="round"/>
+  <path d="M 190.46 124.70 L 189.13 83.72 L 159.91 97.34 Z" fill="#3f7dff"/>
+  <!-- lower arc: sweeps left side clockwise, green -->
+  <path d="M 180.57 152.51 A 58 58 0 0 1 75.43 152.51" stroke="url(#gB)" stroke-width="15" fill="none" stroke-linecap="round"/>
+  <path d="M 65.54 131.30 L 66.87 172.28 L 96.09 158.66 Z" fill="#1fbf7f"/>
+</svg>
