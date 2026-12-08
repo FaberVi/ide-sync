@@ -167,7 +167,8 @@ export function isMcpSyncKey(syncKey: string): boolean {
     syncKey === "dot-cursor/mcp.json" ||
     syncKey === "cursor-user/mcp.json" ||
     syncKey === "devin-agent/mcp_config.json" ||
-    syncKey === "codeium-legacy/mcp_config.json"
+    syncKey === "codeium-legacy/mcp_config.json" ||
+    syncKey === "codeium-legacy/windsurf/mcp_config.json"
   );
 }
 
@@ -176,6 +177,7 @@ export const MCP_PRESERVE_SYNC_KEYS = [
   "cursor-user/mcp.json",
   "devin-agent/mcp_config.json",
   "codeium-legacy/mcp_config.json",
+  "codeium-legacy/windsurf/mcp_config.json",
 ] as const;
 
 /** Clone/remote copies kept when the matching sync toggle is off (not deleted, not pulled). */

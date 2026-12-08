@@ -3,12 +3,30 @@ import { getSyncConfiguration } from "./ide-config.js";
 
 export const DEFAULT_EXCLUDE_JSON_KEYS = ["python.defaultInterpreterPath"];
 
+/**
+ * Machine-local keys stripped only for one specific sync key. Unlike the
+ * user-configurable global list, these never leak into arbitrary JSON files:
+ * a generic key name like "shell" is legitimate content elsewhere.
+ */
+const MACHINE_LOCAL_JSON_KEYS_BY_SYNC_KEY: Record<string, readonly string[]> = {
+  "devin-agent/config.json": ["shell"],
+};
+
 export function readExcludeJsonKeys(): string[] {
   const raw = getSyncConfiguration().get("excludeJsonKeys");
   if (!Array.isArray(raw)) {
     return [...DEFAULT_EXCLUDE_JSON_KEYS];
   }
   return raw.filter((key): key is string => typeof key === "string" && key.length > 0);
+}
+
+export function excludeJsonKeysForSyncKey(syncKey: string): string[] {
+  const base = readExcludeJsonKeys();
+  const scoped = MACHINE_LOCAL_JSON_KEYS_BY_SYNC_KEY[syncKey];
+  if (!scoped) {
+    return base;
+  }
+  return [...base, ...scoped.filter((key) => !base.includes(key))];
 }
 
 export function stripExcludedJsonKeys(buf: Buffer, keys: string[]): Buffer {

@@ -4,6 +4,7 @@ vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import {
   DEFAULT_EXCLUDE_JSON_KEYS,
+  excludeJsonKeysForSyncKey,
   readExcludeJsonKeys,
   restoreExcludedJsonKeys,
   stripExcludedJsonKeys,
@@ -19,6 +20,12 @@ describe("json-key-filter", () => {
   it("defaults excludeJsonKeys to python.defaultInterpreterPath", () => {
     expect(DEFAULT_EXCLUDE_JSON_KEYS).toEqual([KEY]);
     expect(readExcludeJsonKeys()).toEqual([KEY]);
+  });
+
+  it("adds the machine-local shell key only for the devin agent config", () => {
+    expect(excludeJsonKeysForSyncKey("devin-agent/config.json")).toEqual([KEY, "shell"]);
+    expect(excludeJsonKeysForSyncKey("devin-ide/settings.json")).toEqual([KEY]);
+    expect(excludeJsonKeysForSyncKey("dot-agents/skills/demo/data.json")).toEqual([KEY]);
   });
 
   it("strips only listed own keys and keeps remaining order", () => {

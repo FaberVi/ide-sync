@@ -15,6 +15,7 @@ import {
   showSyncFailureWithDebug,
 } from "./sync-debug.js";
 import { createSidebarSyncProgress } from "./sync-progress-events.js";
+import { assertNoLinkedSkillPaths } from "./sync-skill-folders.js";
 import type { SyncProgressReport } from "./sync-progress-events.js";
 import { formatElapsedPrecise } from "./elapsed.js";
 import {
@@ -198,6 +199,8 @@ async function doPull(
   logger.appendLine(
     `[${new Date().toISOString()}] Pull started (trigger=${trigger}, reset=${resetToRemote})`
   );
+
+  await assertNoLinkedSkillPaths();
 
   const prepared = await prepareRepoSync(context, "pull", trigger, progress);
   if (!prepared) {

@@ -73,6 +73,7 @@ describe("Devin enumeration", () => {
       agentDir: path.join(root, "agent"),
       dotDevin: path.join(root, "dot"),
       codeium: path.join(root, "codeium"),
+      dotAgents: path.join(root, "dotagents"),
       installedExtensionsManifest: path.join(root, "dot", "extensions", "extensions.json"),
     };
   });
@@ -87,6 +88,98 @@ describe("Devin enumeration", () => {
     expect(parseDevinScopedPath("skills/**")).toBeUndefined();
     expect(parseDevinScopedPath("agent:./**")).toBeUndefined();
     expect(parseDevinScopedPath("ide:../outside.txt")).toBeUndefined();
+  });
+
+  it("parses nested file paths and the dotagents scope", () => {
+    expect(parseDevinScopedPath("codeium:windsurf/mcp_config.json")).toEqual({
+      kind: "file",
+      scope: "codeium",
+      relativeFile: "windsurf/mcp_config.json",
+    });
+    expect(parseDevinScopedPath("dotagents:.skill-lock.json")).toEqual({
+      kind: "file",
+      scope: "dotagents",
+      relativeFile: ".skill-lock.json",
+    });
+    expect(parseDevinScopedPath("dotagents:skills/**")).toEqual({
+      kind: "tree",
+      scope: "dotagents",
+      child: "skills",
+    });
+    expect(parseDevinScopedPath("codeium:windsurf/../mcp_config.json")).toBeUndefined();
+    expect(parseDevinScopedPath("agent:nested/*/file.json")).toBeUndefined();
+  });
+
+  it("enumerates rules, plans, config, hook scripts, memories, and dot-agents skills", async () => {
+    const writes: Array<[string, string]> = [
+      [path.join(layout.dotDevin, "rules", "core.md"), "rule"],
+      [path.join(layout.dotDevin, "plans", "plan-a.md"), "plan"],
+      [path.join(layout.agentDir, "config.json"), "{}"],
+      [path.join(layout.agentDir, "hooks", "stop-check.ps1"), "hook"],
+      [path.join(layout.codeium, "windsurf", "memories", "global_rules.md"), "mem"],
+      [path.join(layout.dotAgents, "skills", "unity-cli", "SKILL.md"), "skill"],
+      [path.join(layout.dotAgents, ".skill-lock.json"), "lock"],
+    ];
+    for (const [filePath, content] of writes) {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, content);
+    }
+
+    const entries = await enumerateDevinEntries({
+      layout,
+      patterns: [
+        "dot:rules/**",
+        "dot:plans/**",
+        "agent:config.json",
+        "agent:hooks/**",
+        "codeium:windsurf/memories/**",
+        "dotagents:skills/**",
+        "dotagents:.skill-lock.json",
+      ],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+    expect(entries.map((entry) => entry.relativeSyncKey)).toEqual([
+      "codeium-legacy/windsurf/memories/global_rules.md",
+      "devin-agent/config.json",
+      "devin-agent/hooks/stop-check.ps1",
+      "dot-agents/.skill-lock.json",
+      "dot-agents/skills/unity-cli/SKILL.md",
+      "dot-devin/plans/plan-a.md",
+      "dot-devin/rules/core.md",
+    ]);
+  });
+
+  it("gates the windsurf mcp_config on the MCP toggle but not one inside a skill", async () => {
+    const windsurfMcp = path.join(layout.codeium, "windsurf", "mcp_config.json");
+    const agentMcp = path.join(layout.agentDir, "mcp_config.json");
+    const skillMcp = path.join(layout.agentDir, "skills", "demo", "mcp_config.json");
+    for (const filePath of [windsurfMcp, agentMcp, skillMcp]) {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, "{}");
+    }
+
+    const on = await enumerateDevinEntries({
+      layout,
+      patterns: ["agent:skills/**"],
+      mcpEnabled: true,
+      maxBytes: 512 * 1024,
+    });
+    expect(on.map((entry) => entry.relativeSyncKey)).toEqual([
+      "codeium-legacy/windsurf/mcp_config.json",
+      "devin-agent/mcp_config.json",
+      "devin-agent/skills/demo/mcp_config.json",
+    ]);
+
+    const off = await enumerateDevinEntries({
+      layout,
+      patterns: ["agent:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+    expect(off.map((entry) => entry.relativeSyncKey)).toEqual([
+      "devin-agent/skills/demo/mcp_config.json",
+    ]);
   });
 
   it("does not publish sessions.db or state.vscdb from a wide child walk", async () => {
@@ -120,6 +213,14 @@ describe("Devin enumeration", () => {
     expect(isBlockedDevinSyncKey("devin-ide/../outside.txt")).toBe(true);
     expect(isBlockedDevinSyncKey("devin-agent/../../file")).toBe(true);
     expect(isDevinSyncExcluded("globalStorage/state.vscdb")).toBe(true);
+    expect(isDevinSyncExcluded("hooks/.env")).toBe(true);
+    expect(isDevinSyncExcluded("hooks/.envrc")).toBe(true);
+    expect(isDevinSyncExcluded("rules/.env.local")).toBe(true);
+    expect(isDevinSyncExcluded("memories/server.pem")).toBe(true);
+    expect(isDevinSyncExcluded("hooks/deploy.key")).toBe(true);
+    expect(isDevinSyncExcluded("plans/id_rsa")).toBe(true);
+    expect(isDevinSyncExcluded("hooks/run.ps1")).toBe(false);
+    expect(isDevinSyncExcluded("rules/core.md")).toBe(false);
   });
 });
 
@@ -146,6 +247,9 @@ describe("skill keys", () => {
     expect(skillFolderPrefix("devin-agent/skills/demo/SKILL.md")).toBe("devin-agent/skills/demo");
     expect(skillFolderPrefix("codeium-legacy/windsurf/skills/demo/SKILL.md")).toBe(
       "codeium-legacy/windsurf/skills/demo"
+    );
+    expect(skillFolderPrefix("dot-agents/skills/unity-cli/SKILL.md")).toBe(
+      "dot-agents/skills/unity-cli"
     );
     expect(skillFolderPrefix("devin-agent/skills/demo/skill-snapshot/x")).toBeUndefined();
   });
@@ -249,16 +353,27 @@ describe("Devin save and restore", () => {
     const vsix = Buffer.from("PK\u0003\u0004demo-vsix");
     const localRule = "# stay local\n";
 
+    const agentConfig = '{"theme_mode":"dark","shell":{"setup_complete":true}}\n';
+    const hookScript = "Write-Output hook\n";
+    const globalRule = "# global rule\n";
+    const dotAgentsSkillBody = "# unity skill\n";
+    const skillLock = '{"version":3}\n';
+
     const files: Array<[string, string | Buffer]> = [
       [path.join(layout.ideUser, "settings.json"), settings],
       [path.join(layout.ideUser, "extensions.json"), extensions],
       [path.join(layout.ideUser, "vsix", "sample.vsix"), vsix],
       [path.join(layout.agentDir, "hooks.v1.json"), hooks],
+      [path.join(layout.agentDir, "config.json"), agentConfig],
+      [path.join(layout.agentDir, "hooks", "stop-check.ps1"), hookScript],
       [path.join(layout.agentDir, "agents", "reviewer.md"), agentBody],
       [path.join(layout.agentDir, "rules", "style.md"), localRule],
       [path.join(layout.agentDir, "skills", "demo", "SKILL.md"), skillBody],
       [path.join(layout.dotDevin, "skills", "dot-demo", "SKILL.md"), dotSkillBody],
+      [path.join(layout.dotDevin, "rules", "core-directives.md"), globalRule],
       [path.join(layout.codeium, "windsurf", "skills", "legacy", "SKILL.md"), codeiumSkillBody],
+      [path.join(layout.dotAgents, "skills", "unity-cli", "SKILL.md"), dotAgentsSkillBody],
+      [path.join(layout.dotAgents, ".skill-lock.json"), skillLock],
     ];
     for (const [filePath, content] of files) {
       await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -278,10 +393,15 @@ describe("Devin save and restore", () => {
       "devin-ide/extensions.json",
       "devin-ide/vsix/sample.vsix",
       "devin-agent/hooks.v1.json",
+      "devin-agent/config.json",
+      "devin-agent/hooks/stop-check.ps1",
       "devin-agent/agents/reviewer.md",
       "devin-agent/skills/demo/SKILL.md",
       "dot-devin/skills/dot-demo/SKILL.md",
+      "dot-devin/rules/core-directives.md",
       "codeium-legacy/windsurf/skills/legacy/SKILL.md",
+      "dot-agents/skills/unity-cli/SKILL.md",
+      "dot-agents/.skill-lock.json",
     ];
     for (const key of cloneKeys) {
       await fs.access(path.join(cloneBase, ...key.split("/")));
@@ -313,10 +433,15 @@ describe("Devin save and restore", () => {
         "devin-ide/extensions.json",
         "devin-ide/vsix/sample.vsix",
         "devin-agent/hooks.v1.json",
+        "devin-agent/config.json",
+        "devin-agent/hooks/stop-check.ps1",
         "devin-agent/agents/reviewer.md",
         "devin-agent/skills/demo/SKILL.md",
         "dot-devin/skills/dot-demo/SKILL.md",
+        "dot-devin/rules/core-directives.md",
         "codeium-legacy/windsurf/skills/legacy/SKILL.md",
+        "dot-agents/skills/unity-cli/SKILL.md",
+        "dot-agents/.skill-lock.json",
       ].sort()
     );
     expect(plan.skillReplace).toEqual(
@@ -324,6 +449,7 @@ describe("Devin save and restore", () => {
         "devin-agent/skills/demo",
         "dot-devin/skills/dot-demo",
         "codeium-legacy/windsurf/skills/legacy",
+        "dot-agents/skills/unity-cli",
       ])
     );
     await applyCloneToCursor(
@@ -353,5 +479,25 @@ describe("Devin save and restore", () => {
         "utf8"
       )
     ).toBe(codeiumSkillBody);
+    const restoredConfig = JSON.parse(
+      await fs.readFile(path.join(layout.agentDir, "config.json"), "utf8")
+    ) as Record<string, unknown>;
+    expect(restoredConfig["theme_mode"]).toBe("dark");
+    expect("shell" in restoredConfig).toBe(false);
+    const cloneConfig = JSON.parse(
+      await fs.readFile(path.join(cloneBase, "devin-agent", "config.json"), "utf8")
+    ) as Record<string, unknown>;
+    expect("shell" in cloneConfig).toBe(false);
+    expect(cloneConfig["theme_mode"]).toBe("dark");
+    expect(
+      await fs.readFile(path.join(layout.agentDir, "hooks", "stop-check.ps1"), "utf8")
+    ).toBe(hookScript);
+    expect(
+      await fs.readFile(path.join(layout.dotDevin, "rules", "core-directives.md"), "utf8")
+    ).toBe(globalRule);
+    expect(
+      await fs.readFile(path.join(layout.dotAgents, "skills", "unity-cli", "SKILL.md"), "utf8")
+    ).toBe(dotAgentsSkillBody);
+    expect(await fs.readFile(path.join(layout.dotAgents, ".skill-lock.json"), "utf8")).toBe(skillLock);
   });
 });

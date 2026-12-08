@@ -10,7 +10,7 @@ import type { SyncFileEntry } from "./types.js";
 
 const MAX_SYNC_VSIX_BYTES = 50 * 1024 * 1024;
 
-const DEVIN_SCOPES = new Set(["ide", "agent", "dot", "codeium"]);
+const DEVIN_SCOPES = new Set(["ide", "agent", "dot", "codeium", "dotagents"]);
 
 const DEVIN_DENY_SEGMENTS = new Set([
   "globalStorage",
@@ -38,8 +38,17 @@ export const DEFAULT_DEVIN_ENABLED_PATHS = [
   "agent:skills/**",
   "agent:agents/**",
   "agent:hooks.v1.json",
+  "agent:hooks/**",
+  "agent:config.json",
   "dot:skills/**",
+  "dot:rules/**",
+  "dot:plans/**",
   "codeium:windsurf/skills/**",
+  "codeium:windsurf/memories/**",
+  "codeium:windsurf/rules/**",
+  "codeium:windsurf/global_workflows/**",
+  "dotagents:skills/**",
+  "dotagents:.skill-lock.json",
 ];
 
 const SCOPE_PREFIX: Record<string, string> = {
@@ -47,6 +56,7 @@ const SCOPE_PREFIX: Record<string, string> = {
   agent: "devin-agent",
   dot: "dot-devin",
   codeium: "codeium-legacy",
+  dotagents: "dot-agents",
 };
 
 export interface DevinLayout {
@@ -54,6 +64,7 @@ export interface DevinLayout {
   agentDir: string;
   dotDevin: string;
   codeium: string;
+  dotAgents: string;
   installedExtensionsManifest: string;
 }
 
@@ -75,7 +86,11 @@ export function pathStaysInside(base: string, candidate: string): boolean {
   if (relative === "") {
     return false;
   }
-  return !relative.startsWith("..") && !path.isAbsolute(relative);
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
 }
 
 function hasDotSegment(relative: string): boolean {
@@ -109,12 +124,26 @@ export function isDevinSyncExcluded(relativePath: string): boolean {
     return true;
   }
   const lower = fileName.toLowerCase();
+  if (
+    lower.startsWith(".env") ||
+    lower === "id_rsa" ||
+    lower === "id_ed25519" ||
+    lower === "id_ecdsa" ||
+    lower === "id_dsa"
+  ) {
+    return true;
+  }
   return (
     lower.endsWith(".db") ||
     lower.endsWith(".vscdb") ||
     lower.endsWith(".db-journal") ||
     lower.endsWith(".db-wal") ||
-    lower.endsWith(".log")
+    lower.endsWith(".log") ||
+    lower.endsWith(".pem") ||
+    lower.endsWith(".key") ||
+    lower.endsWith(".p12") ||
+    lower.endsWith(".pfx") ||
+    lower.endsWith(".ppk")
   );
 }
 
@@ -123,6 +152,7 @@ const DEVIN_KEY_PREFIXES = [
   "devin-agent/",
   "dot-devin/",
   "codeium-legacy/",
+  "dot-agents/",
 ];
 
 /** A Devin sync key whose relative path is on the Devin denylist. Cursor keys are unchanged. */
@@ -150,7 +180,7 @@ export function parseDevinScopedPath(entry: string): ScopedEntry | undefined {
     }
     return { kind: "tree", scope, child };
   }
-  if (pattern.includes("/") || pattern.includes("*")) {
+  if (pattern.includes("*")) {
     return undefined;
   }
   return { kind: "file", scope, relativeFile: pattern };
@@ -182,6 +212,7 @@ export function resolveDevinLayout(
     agentDir,
     dotDevin,
     codeium: path.join(home, ".codeium"),
+    dotAgents: path.join(home, ".agents"),
     installedExtensionsManifest: path.join(dotDevin, "extensions", "extensions.json"),
   };
 }
@@ -198,6 +229,9 @@ function scopeBase(layout: DevinLayout, scope: string): string | undefined {
   }
   if (scope === "codeium") {
     return layout.codeium;
+  }
+  if (scope === "dotagents") {
+    return layout.dotAgents;
   }
   return undefined;
 }
@@ -228,9 +262,13 @@ async function listFiles(dir: string): Promise<string[]> {
 }
 
 function isMcpFile(scope: string, relativeFile: string): boolean {
-  return (
-    (scope === "agent" || scope === "codeium") && relativeFile === "mcp_config.json"
-  );
+  if (scope === "agent") {
+    return relativeFile === "mcp_config.json";
+  }
+  if (scope === "codeium") {
+    return relativeFile === "mcp_config.json" || relativeFile === "windsurf/mcp_config.json";
+  }
+  return false;
 }
 
 export async function enumerateDevinEntries(
@@ -238,7 +276,11 @@ export async function enumerateDevinEntries(
 ): Promise<SyncFileEntry[]> {
   const patterns = [...options.patterns];
   if (options.mcpEnabled) {
-    patterns.push("agent:mcp_config.json", "codeium:mcp_config.json");
+    patterns.push(
+      "agent:mcp_config.json",
+      "codeium:mcp_config.json",
+      "codeium:windsurf/mcp_config.json"
+    );
   }
   const entries: SyncFileEntry[] = [];
   const seen = new Set<string>();
@@ -380,5 +422,6 @@ export function devinSkillDirectories(layout: DevinLayout = resolveDevinLayout()
     path.join(layout.agentDir, "skills"),
     path.join(layout.dotDevin, "skills"),
     path.join(layout.codeium, "windsurf", "skills"),
+    path.join(layout.dotAgents, "skills"),
   ];
 }

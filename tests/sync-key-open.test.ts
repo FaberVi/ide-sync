@@ -57,3 +57,46 @@ describe("syncKeyOpenCandidates", () => {
     await fs.rm(userRoot, { recursive: true, force: true });
   });
 });
+
+describe("syncKeyOpenCandidates on Devin", () => {
+  it("lists the .agents file before the clone copy", async () => {
+    const home = path.join("C:", "home");
+    const previousEnv = {
+      APPDATA: process.env.APPDATA,
+      USERPROFILE: process.env.USERPROFILE,
+      HOME: process.env.HOME,
+    };
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    const { __setAppName } = await import("./__mocks__/vscode.js");
+    __setAppName("Devin");
+    try {
+      const candidates = syncKeyOpenCandidates(
+        "dot-agents/skills/unity-cli/SKILL.md",
+        { cursorUser: path.join("C:", "Cursor", "User"), dotCursor: path.join("C:", "dot") },
+        { clonePath: path.join("C:", "clone"), basePath: "devin-sync" }
+      );
+      expect(candidates[0]).toBe(
+        path.resolve(path.join(home, ".agents", "skills", "unity-cli", "SKILL.md"))
+      );
+    } finally {
+      __setAppName("Cursor");
+      if (previousEnv.APPDATA === undefined) {
+        delete process.env.APPDATA;
+      } else {
+        process.env.APPDATA = previousEnv.APPDATA;
+      }
+      if (previousEnv.USERPROFILE === undefined) {
+        delete process.env.USERPROFILE;
+      } else {
+        process.env.USERPROFILE = previousEnv.USERPROFILE;
+      }
+      if (previousEnv.HOME === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = previousEnv.HOME;
+      }
+    }
+  });
+});

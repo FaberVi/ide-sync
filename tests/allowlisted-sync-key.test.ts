@@ -47,4 +47,25 @@ describe("isActiveAllowlistedSyncKey", () => {
     expect(isActiveAllowlistedSyncKey("devin-agent/rules/style.md")).toBe(false);
     __setAppName("Cursor");
   });
+
+  it("accepts the extended Devin coverage keys", () => {
+    __setAppName("Devin Desktop");
+    expect(isActiveAllowlistedSyncKey("devin-agent/config.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("devin-agent/hooks/stop-check.ps1")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-devin/rules/core-directives.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-devin/plans/plan-a.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("codeium-legacy/windsurf/memories/global_rules.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-agents/skills/unity-cli/SKILL.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-agents/.skill-lock.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("codeium-legacy/windsurf/mcp_config.json")).toBe(true);
+    __setAppName("Cursor");
+  });
+
+  it("drops the windsurf MCP key when the toggle is off", () => {
+    __setAppName("Devin Desktop");
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+    expect(isActiveAllowlistedSyncKey("codeium-legacy/windsurf/mcp_config.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("devin-agent/config.json")).toBe(true);
+    __setAppName("Cursor");
+  });
 });

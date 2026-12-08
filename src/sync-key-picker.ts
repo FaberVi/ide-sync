@@ -87,7 +87,7 @@ export function syncKeyOpenCandidates(
   const allowed = [roots.cursorUser, roots.dotCursor];
   if (activeHostKind() === "devin") {
     const layout = resolveDevinLayout();
-    allowed.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium);
+    allowed.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium, layout.dotAgents);
   }
   if (clone) {
     allowed.push(cloneBaseAbs(clone.clonePath, clone.basePath));

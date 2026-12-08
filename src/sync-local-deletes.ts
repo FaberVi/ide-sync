@@ -6,6 +6,7 @@ import { isExcludedSyncKey } from "./paths.js";
 import { activeHostKind, pathStaysInside, resolveDevinLayout } from "./host-profile.js";
 import { createBackup, type BackupEntry } from "./rollback.js";
 import { removePathResolvingLocks } from "./path-lock-recovery.js";
+import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
 
 export type LocalDeleteMode = "mirror" | "remoteRemoved";
 
@@ -105,6 +106,7 @@ export function syncKeyToAbsolutePath(
     ["devin-agent/", layout.agentDir],
     ["dot-devin/", layout.dotDevin],
     ["codeium-legacy/", layout.codeium],
+    ["dot-agents/", layout.dotAgents],
   ];
   for (const [prefix, base] of bases) {
     if (syncKey.startsWith(prefix)) {
@@ -174,12 +176,19 @@ export async function applyLocalDeletes(
   const stopRoots = [roots.cursorUser, roots.dotCursor];
   if (activeHostKind() === "devin") {
     const layout = resolveDevinLayout();
-    stopRoots.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium);
+    stopRoots.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium, layout.dotAgents);
   }
 
   for (const key of syncKeys) {
     const abs = keyToAbs.get(key);
     if (!abs) {
+      continue;
+    }
+    const containingRoot = findContainingRoot(abs, stopRoots);
+    if (containingRoot && (await pathCrossesLink(abs, containingRoot))) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Local delete skipped: path crosses a symlink or junction: ${abs}`
+      );
       continue;
     }
     try {

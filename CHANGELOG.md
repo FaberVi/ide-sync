@@ -1,5 +1,22 @@
 # Changelog
 
+## v3.1.0
+
+### Added
+- Devin sync now covers the user data that was left behind: global rules (`~/.devin/rules`), plan documents (`~/.devin/plans`), the agent config (`config.json` with permissions, theme, hooks, and model choices), hook scripts (`hooks/`), Windsurf legacy memories, rules, and global workflows (including `global_rules.md`), and the cross-vendor `~/.agents` folder (skills and `.skill-lock.json`) under the new `dot-agents/` prefix. Pull, local deletes, sidebar file preview, and skill-folder protection all understand the new scope.
+
+### Fixed
+- The Codeium MCP config was never synced: the pattern resolved to `~/.codeium/mcp_config.json`, but Windsurf writes `~/.codeium/windsurf/mcp_config.json`. Both paths are now covered and MCP-gated, so turning MCP sync off still preserves the remote copies.
+- Skill wipe, skill restore, and pull-side file deletes never follow symlinks or junctions: a linked skill folder is skipped with a log line instead of deleting the link target's content.
+- Secret-material file names (`.env*`, `*.pem`, `*.key`, keypairs, certificate stores) are excluded from every synced Devin tree.
+- The agent `config.json` syncs without its machine-local `shell` section; each machine keeps its own shell setup state. On debug toasts, a Windsurf host names itself instead of Devin Desktop.
+
+### Notes
+- The synced agent `config.json` and hook commands can contain machine-specific absolute paths (home directory, user name). They sync verbatim: useful between machines with the same user layout, review them after a pull onto a different one.
+- JSON key stripping (the machine-local `shell` section, `python.defaultInterpreterPath`) applies to strict JSON only. A JSONC file with comments is left verbatim — a pre-existing limitation of the exclude-keys mechanism. The Devin CLI writes plain JSON, so the agent config is covered in practice.
+- Rules, plans, memories, and hooks are user content like MCP configs: keep the destination repository private.
+- Upgrade every synced machine together. An older version's push mirror-deletes clone files it does not know, including the keys introduced here.
+
 ## v3.0.4
 
 ### Fixed

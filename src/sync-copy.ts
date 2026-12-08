@@ -11,7 +11,7 @@ import {
   resolveSyncRoots,
   type SyncRoots,
 } from "./paths.js";
-import { enumerateActiveHostFiles, activeHostKind, isBlockedDevinSyncKey } from "./host-profile.js";
+import { enumerateActiveHostFiles, activeHostKind, isBlockedDevinSyncKey, resolveDevinLayout } from "./host-profile.js";
 import { UNSUPPORTED_IDE_MESSAGE } from "./product-display.js";
 import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
 import { isLegacyDashedRelative, joinRemotePath } from "./remote/path-map.js";
@@ -36,13 +36,14 @@ import {
 } from "./rollback.js";
 import { getSyncFileJournal, throwIfAborted } from "./sync-abort.js";
 import {
-  readExcludeJsonKeys,
+  excludeJsonKeysForSyncKey,
   restoreExcludedJsonKeys,
   stripExcludedJsonKeys,
 } from "./json-key-filter.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { removePathResolvingLocks } from "./path-lock-recovery.js";
+import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
 import {
   clearDirectoryChildren,
   tryRemoveEmptyDirectory,
@@ -184,13 +185,12 @@ export async function hashCursorSyncFiles(
   roots?: SyncRoots
 ): Promise<Record<string, string>> {
   const entries = roots ? await enumerateSyncFiles(roots) : await enumerateActiveHostFiles();
-  const excludeKeys = readExcludeJsonKeys();
   const out: Record<string, string> = {};
   for (const entry of entries) {
     try {
       const buf = await fs.readFile(entry.absolutePath);
       out[entry.relativeSyncKey] = computeChecksum(
-        stripExcludedJsonKeys(buf, excludeKeys)
+        stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
       );
     } catch {
       // skip unreadable
@@ -215,7 +215,6 @@ export async function hashCloneSyncFiles(
   const index = await indexCloneSyncFiles(clonePath, basePath);
   const manifest = await readCloneManifest(clonePath, basePath);
   const keys = new Set([...index.nested.keys(), ...index.dashed.keys()]);
-  const excludeKeys = readExcludeJsonKeys();
   const out: Record<string, string> = {};
   for (const key of keys) {
     if (!cloneKeyInSyncSet(key)) {
@@ -227,7 +226,7 @@ export async function hashCloneSyncFiles(
     }
     try {
       const buf = await readCloneBuffer(abs, key, manifest);
-      out[key] = computeChecksum(stripExcludedJsonKeys(buf, excludeKeys));
+      out[key] = computeChecksum(stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key)));
     } catch {
       // skip
     }
@@ -279,12 +278,11 @@ export async function copyCursorToClone(options: {
   const writtenKeys: string[] = [];
   const createdKeys: string[] = [];
   const manifestFiles: Record<string, ManifestFileEntry> = {};
-  const excludeKeys = readExcludeJsonKeys();
 
   for (const entry of entries) {
     throwIfAborted();
     const buf = await fs.readFile(entry.absolutePath);
-    const stripped = stripExcludedJsonKeys(buf, excludeKeys);
+    const stripped = stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey));
     const dest = cloneAbsForSyncKey(options.clonePath, options.basePath, entry.relativeSyncKey);
     let existed = true;
     try {
@@ -414,7 +412,6 @@ export async function planCloneToCursor(
   const wipePrefixes = [...folderPlan.replace, ...folderPlan.deleteLocalOnly];
 
   const localHashes = await hashCursorSyncFiles();
-  const excludeKeys = readExcludeJsonKeys();
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   for (const key of remoteKeys) {
     const abs = resolveCloneAbs(index, key);
@@ -438,7 +435,7 @@ export async function planCloneToCursor(
     } catch {
       localBuf = Buffer.alloc(0);
     }
-    const content = restoreExcludedJsonKeys(cloneBuf, localBuf, excludeKeys);
+    const content = restoreExcludedJsonKeys(cloneBuf, localBuf, excludeJsonKeysForSyncKey(key));
     filesToWrite.push({ syncKey: key, absolutePath: cursorAbs, content });
   }
 
@@ -496,6 +493,34 @@ export async function applyCloneToCursor(
     .map(toSkillDir)
     .filter((p): p is string => typeof p === "string");
 
+  const skillScopeRoots = [roots.cursorUser, roots.dotCursor];
+  if (activeHostKind() === "devin") {
+    const layout = resolveDevinLayout();
+    skillScopeRoots.push(
+      layout.ideUser,
+      layout.agentDir,
+      layout.dotDevin,
+      layout.codeium,
+      layout.dotAgents
+    );
+  }
+  const linkedSkillPrefixes = new Set<string>();
+  const linkedSkillAbs = new Set<string>();
+  for (const prefix of [...plan.skillReplace, ...plan.skillDeleteLocalOnly]) {
+    const abs = toSkillDir(prefix);
+    if (!abs) {
+      continue;
+    }
+    const containing = findContainingRoot(abs, skillScopeRoots) ?? path.dirname(abs);
+    if (await pathCrossesLink(abs, containing)) {
+      linkedSkillPrefixes.add(prefix);
+      linkedSkillAbs.add(abs);
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Skill folder skipped: the path crosses a symlink or junction: ${abs}`
+      );
+    }
+  }
+
   const backupDir = createBackupDirectory(context);
   const writePaths = plan.filesToWrite.map((f) => f.absolutePath);
   const deletePaths = plan.keysToDelete
@@ -531,7 +556,7 @@ export async function applyCloneToCursor(
   const removedBySkill = new Set<string>();
   for (const prefix of [...plan.skillReplace, ...plan.skillDeleteLocalOnly]) {
     const abs = toSkillDir(prefix);
-    if (!abs) {
+    if (!abs || linkedSkillAbs.has(abs)) {
       continue;
     }
     for (const rel of await listFilesRelativePosix(abs)) {
@@ -550,11 +575,17 @@ export async function applyCloneToCursor(
 
   for (const abs of replaceAbs) {
     throwIfAborted();
+    if (linkedSkillAbs.has(abs)) {
+      continue;
+    }
     await clearDirectoryChildren(abs, removeChild);
   }
 
   for (const abs of deleteAbs) {
     throwIfAborted();
+    if (linkedSkillAbs.has(abs)) {
+      continue;
+    }
     await clearDirectoryChildren(abs, removeChild);
     const outcome = await tryRemoveEmptyDirectory(abs);
     if (outcome === "kept") {
@@ -566,6 +597,16 @@ export async function applyCloneToCursor(
 
   for (const file of plan.filesToWrite) {
     throwIfAborted();
+    let underLinkedSkill = false;
+    for (const prefix of linkedSkillPrefixes) {
+      if (keyUnderSkillPrefix(file.syncKey, prefix)) {
+        underLinkedSkill = true;
+        break;
+      }
+    }
+    if (underLinkedSkill) {
+      continue;
+    }
     let existed = true;
     try {
       await fs.access(file.absolutePath);

@@ -13,6 +13,7 @@ const DEVIN_PREFIX_BY_SCOPE: Record<string, string> = {
   agent: "devin-agent/",
   dot: "dot-devin/",
   codeium: "codeium-legacy/",
+  dotagents: "dot-agents/",
 };
 
 /** True when a clone key belongs to the active host's fixed sync set. */
@@ -55,7 +56,11 @@ function devinKeyOnAllowlist(syncKey: string): boolean {
   }
   const patterns = [...DEFAULT_DEVIN_ENABLED_PATHS];
   if (isMcpSyncEnabled()) {
-    patterns.push("agent:mcp_config.json", "codeium:mcp_config.json");
+    patterns.push(
+      "agent:mcp_config.json",
+      "codeium:mcp_config.json",
+      "codeium:windsurf/mcp_config.json"
+    );
   }
   return patterns.some((raw) => {
     const scoped = parseDevinScopedPath(raw);

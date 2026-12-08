@@ -5,6 +5,7 @@ export const SYNC_KEY_PREFIXES = [
   "devin-agent/",
   "dot-devin/",
   "codeium-legacy/",
+  "dot-agents/",
 ] as const;
 
 /** Drop the known sync prefix. Codeium skill checks use the path under `windsurf/`. */

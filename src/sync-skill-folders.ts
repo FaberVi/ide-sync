@@ -8,7 +8,8 @@ import {
   type SyncRoots,
 } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
-import { activeHostKind, devinSkillDirectories, enumerateActiveHostFiles } from "./host-profile.js";
+import { activeHostKind, devinSkillDirectories, enumerateActiveHostFiles, resolveDevinLayout } from "./host-profile.js";
+import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
 
 const DOT_PREFIX = "dot-cursor/";
 const USER_PREFIX = "cursor-user/";
@@ -35,6 +36,7 @@ function stripSyncRoot(syncKey: string): { prefix: string; rest: string } | unde
     "devin-agent/",
     "dot-devin/",
     "codeium-legacy/",
+    "dot-agents/",
   ] as const;
   for (const prefix of known) {
     if (syncKey.startsWith(prefix)) {
@@ -334,4 +336,80 @@ export async function collectSkillConflictWarnings(
     conflicts,
     localSkillFileKeys: [...localKeys],
   });
+}
+
+/**
+ * Skill paths that are reachable through a symlink or junction: the link can
+ * point outside the sync perimeter, and destructive sync operations must
+ * never follow it. The scan covers the skill containers of the active host
+ * and any linked entry inside them, without following links.
+ */
+export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]> {
+  const resolved = roots ?? resolveSyncRoots();
+  const containers: string[] = [];
+  const scopeRoots = [resolved.cursorUser, resolved.dotCursor];
+  if (activeHostKind() === "devin") {
+    const layout = resolveDevinLayout();
+    containers.push(...devinSkillDirectories(layout));
+    scopeRoots.push(
+      layout.ideUser,
+      layout.agentDir,
+      layout.dotDevin,
+      layout.codeium,
+      layout.dotAgents
+    );
+  } else {
+    containers.push(
+      path.join(resolved.cursorUser, "skills"),
+      path.join(resolved.dotCursor, "skills")
+    );
+  }
+
+  const linked = new Set<string>();
+  for (const container of containers) {
+    const containing = findContainingRoot(container, scopeRoots) ?? path.dirname(container);
+    if (await pathCrossesLink(container, containing)) {
+      linked.add(container);
+      continue;
+    }
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 12 || linked.size >= 25) {
+        return;
+      }
+      let dirents;
+      try {
+        dirents = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const dirent of dirents) {
+        const child = path.join(dir, dirent.name);
+        if (dirent.isSymbolicLink()) {
+          linked.add(child);
+        } else if (dirent.isDirectory()) {
+          await walk(child, depth + 1);
+        }
+      }
+    };
+    await walk(container, 0);
+  }
+  return [...linked].sort();
+}
+
+/**
+ * Fail-closed guard: refuse the whole sync operation when skill content is
+ * reachable through links. A partial sync around linked folders would corrupt
+ * the three-way state, publish external content, or delete remote skills, so
+ * the operation stops with an actionable message instead.
+ */
+export async function assertNoLinkedSkillPaths(roots?: SyncRoots): Promise<void> {
+  const linked = await findLinkedSkillPaths(roots);
+  if (linked.length === 0) {
+    return;
+  }
+  const shown = linked.slice(0, 10).map((p) => ` - ${p}`).join("\n");
+  const extra = linked.length > 10 ? `\n - …and ${linked.length - 10} more` : "";
+  throw new Error(
+    `Sync refused: skill content is reachable through symlinks or junctions, which sync cannot safely update. Remove the linked entries or replace them with real folders, then retry:\n${shown}${extra}`
+  );
 }

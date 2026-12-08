@@ -1,5 +1,8 @@
+import * as path from "node:path";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
+import { activeHostKind, resolveDevinLayout } from "./host-profile.js";
+import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
 import { resolveSyncRoots, type SyncRoots } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
 import {
@@ -41,10 +44,26 @@ export async function restoreVacantSkillFoldersFromClone(options: {
     byPrefix.set(prefix, keys);
   }
 
+  const scopeRoots = [roots.cursorUser, roots.dotCursor];
+  if (activeHostKind() === "devin") {
+    const layout = resolveDevinLayout();
+    scopeRoots.push(
+      layout.ideUser,
+      layout.agentDir,
+      layout.dotDevin,
+      layout.codeium,
+      layout.dotAgents
+    );
+  }
+
   const restored: string[] = [];
   for (const [prefix, keys] of byPrefix) {
     const skillDir = skillFolderAbsolutePath(prefix, roots);
     if (!skillDir || !isSafeSkillFolderPath(skillDir, roots)) {
+      continue;
+    }
+    const containing = findContainingRoot(skillDir, scopeRoots) ?? path.dirname(skillDir);
+    if (await pathCrossesLink(skillDir, containing)) {
       continue;
     }
     if (!(await isVacantSkillDirectory(skillDir))) {

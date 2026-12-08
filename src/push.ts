@@ -18,6 +18,7 @@ import {
   buildSyncDebugFailure,
   showSyncFailureWithDebug,
 } from "./sync-debug.js";
+import { assertNoLinkedSkillPaths } from "./sync-skill-folders.js";
 import { createSidebarSyncProgress } from "./sync-progress-events.js";
 import type { SyncProgressReport } from "./sync-progress-events.js";
 import { formatElapsedPrecise } from "./elapsed.js";
@@ -170,6 +171,8 @@ async function doPush(
   const logger = getLogger();
   logger.appendLine(`[${new Date().toISOString()}] Push started`);
 
+  await assertNoLinkedSkillPaths();
+
   if (trigger === "manual") {
     const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
     const migration = await migrateMainBranchIfNeeded(context);
@@ -315,6 +318,7 @@ export async function stageDeletionsAndRebase(
   context: vscode.ExtensionContext,
   progress: vscode.Progress<SyncProgressReport>
 ): Promise<StagedDeletions> {
+  await assertNoLinkedSkillPaths();
   const prepared = await prepareRepoSync(context, "push", "syncNow", progress);
   if (!prepared || prepared.clone.empty) {
     return { status: "skipped" };

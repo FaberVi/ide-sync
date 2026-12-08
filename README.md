@@ -8,7 +8,7 @@ Sync the IDE you are running. **Grok Build** syncs user settings and the matchin
 
 **Highlights (2.2.x):** sync review panel, local deletion replay, Windows lock recovery, live files tracked count, Italian UI.
 
-Current version: **3.0.3**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build or Devin Desktop 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
+Current version: **3.1.0**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build or Devin Desktop 1.128+** (`engines.vscode`), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
 
 ## Build and Install
 
@@ -38,7 +38,7 @@ This runs the production build (`esbuild`) and packages with `@vscode/vsce`. Out
 ide-sync-<version>.vsix
 ```
 
-For example: `ide-sync-3.0.3.vsix` in the repository root.
+For example: `ide-sync-3.1.0.vsix` in the repository root.
 
 On macOS or Linux you can also run `./package-vsix.sh`.
 
@@ -47,15 +47,15 @@ On macOS or Linux you can also run `./package-vsix.sh`.
 **Grok Build**:
 
 ```bash
-cursor --install-extension ./ide-sync-3.0.3.vsix --force
+cursor --install-extension ./ide-sync-3.1.0.vsix --force
 ```
 
-Replace `3.0.0` with the version from `package.json`. Use `--force` to upgrade an existing install. Install the same VSIX from **Devin Desktop** (Extensions: Install from VSIX). Plain VS Code is not a supported host.
+Replace `3.1.0` with the version from `package.json`. Use `--force` to upgrade an existing install. Install the same VSIX from **Devin Desktop** (Extensions: Install from VSIX). Plain VS Code is not a supported host.
 
 **Windows (PowerShell)**:
 
 ```powershell
-cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.0.3.vsix" --force
+cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.1.0.vsix" --force
 ```
 
 ### 4. Reload the window
@@ -92,7 +92,7 @@ Skill-creator / skill-forge eval artifacts (`skill-snapshot/`, `skill-*-backup/`
 
 ### MCP servers
 
-`ideSync.mcp.syncEnabled` defaults to **on**. Push/Pull then include `mcp.json`. That file can contain MCP server URLs, tokens, and headers — keep the destination private. Turning the toggle off does not delete a remote `mcp.json`.
+`ideSync.mcp.syncEnabled` defaults to **on**. Push/Pull then include `mcp.json` on Grok Build, and `mcp_config.json` on Devin (both the agent config and the Windsurf legacy copies under `~/.codeium`). Those files can contain MCP server URLs, tokens, and headers — keep the destination private. Turning the toggle off does not delete a remote MCP file.
 
 ### Always excluded
 
@@ -110,7 +110,7 @@ Use a [classic PAT](https://github.com/settings/tokens) with **`repo`** scope, o
 2. Paste your token (stored in VS Code SecretStorage). The PAT is passed to git only as `http.extraHeader`; it is never written into the remote URL or `.git/config`.
 3. Choose the repository from the list. **Create repository** still asks for `owner/name` and can create it (private or public).
 
-The local clone lives under extension global storage (`sync-repo`), sparse-checked out to `ideSync.destination.path`. Grok Build defaults to `cursor-sync` (`{path}/cursor-user/…`, `{path}/dot-cursor/…`). Devin defaults to `devin-sync` when path is unset (`devin-ide/`, `devin-agent/`, `dot-devin/`, `codeium-legacy/`). Devin publishes settings, keybindings, snippets, extensions, VSIX packages, `hooks.v1.json`, agents, and skills. Legacy `cursorSync.*` keys still work as aliases.
+The local clone lives under extension global storage (`sync-repo`), sparse-checked out to `ideSync.destination.path`. Grok Build defaults to `cursor-sync` (`{path}/cursor-user/…`, `{path}/dot-cursor/…`). Devin defaults to `devin-sync` when path is unset (`devin-ide/`, `devin-agent/`, `dot-devin/`, `codeium-legacy/`, `dot-agents/`). Devin publishes settings, keybindings, snippets, extensions, VSIX packages, `hooks.v1.json` and hook scripts, the agent `config.json`, agents, skills, global rules (`~/.devin/rules`), plans (`~/.devin/plans`), Windsurf legacy skills, memories, rules, and global workflows, and the cross-vendor `~/.agents` skills with their `.skill-lock.json`. Legacy `cursorSync.*` keys still work as aliases.
 
 ### 3. Push and pull
 
@@ -140,7 +140,7 @@ The sidebar **Settings** tab asks for the token and then a repository from the l
 | `IDE Sync: Show Status` | Show last sync metadata |
 | `IDE Sync: Reset Extension State` | Clear token, sync state, local clone, and reset core settings |
 
-Sync failures (push, pull, Sync Now, scheduled) offer **Debug with Grok Build** when available: a sanitized debug prompt with optional Composer prefill.
+Sync failures (push, pull, Sync Now, scheduled) offer a host-aware debug action when available. On Grok Build it can prefill Composer with a sanitized debug prompt and falls back to the clipboard. On Devin Desktop it copies that prompt for the Devin chat instead of invoking Composer commands.
 
 ## Sidebar
 
@@ -170,7 +170,7 @@ Prefer `ideSync.*`; each key has a hidden `cursorSync.*` alias with the same beh
 | `ideSync.schedule.enabled` | `true` | Periodic pull/push decision (pulls are skipped until confirmed) |
 | `ideSync.schedule.interval` | `30` | With `intervalUnit` (`seconds` or `minutes`) |
 | `ideSync.ui.language` | `en` | Sidebar UI: `en` or `it` |
-| `ideSync.mcp.syncEnabled` | `true` | Include `mcp.json` (may contain secrets) |
+| `ideSync.mcp.syncEnabled` | `true` | Include `mcp.json` / `mcp_config.json` (may contain secrets) |
 | `ideSync.syncExtensions.autoInstall` | `true` | Prompt to install missing extensions on pull (never silent) |
 
 See `package.json` `contributes.configuration` for the full list.
@@ -187,7 +187,7 @@ Push writes `extensions.json` (non-builtin extensions). Status checks and Sync N
 
 ## Diverged clone
 
-Push and Sync Now refuse when the local clone and origin have diverged (fast-forward only; no force-push). Use **Reset to remote** to discard local clone commits and replace Grok Build files from origin, or **Open clone** and fix the git history yourself.
+Push, pull, and Sync Now refuse when the local clone and origin have diverged (fast-forward only; no force-push). One migration accident is repaired automatically: if the local host branch was copied from the other IDE branch before the empty host branch existed, and that exact local HEAD is still an ancestor of the other IDE branch, the clone resets the host branch to `origin/<host>`. Unique local commits and related divergent histories are never discarded. For those, use **Reset to remote** to discard local clone commits and replace synced files for the active IDE from origin, or **Open clone** and fix the git history yourself.
 
 ## Recovery
 

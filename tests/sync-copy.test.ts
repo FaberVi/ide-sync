@@ -62,7 +62,7 @@ import * as paths from "../src/paths.js";
 import type { Manifest } from "../src/types.js";
 import { stripExcludedJsonKeys } from "../src/json-key-filter.js";
 import { computeChecksum } from "../src/packaging.js";
-import { __clearMockGlobalConfigKeys, __setMockGlobalConfig } from "./__mocks__/vscode.js";
+import { __clearMockGlobalConfigKeys, __setAppName, __setMockGlobalConfig } from "./__mocks__/vscode.js";
 
 describe("sync-copy", () => {
   let tmp = "";
@@ -625,4 +625,145 @@ describe("sync-copy", () => {
     expect(await fs.readdir(skillDir)).toEqual([]);
     expect((await fs.stat(skillDir)).isDirectory()).toBe(true);
   }, 15_000);
+});
+
+describe("devin windsurf MCP preservation", () => {
+  const previousEnv = {
+    APPDATA: process.env.APPDATA,
+    USERPROFILE: process.env.USERPROFILE,
+    HOME: process.env.HOME,
+  };
+  let tmp = "";
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    __setAppName("Cursor");
+    __clearMockGlobalConfigKeys("mcp.syncEnabled");
+    if (previousEnv.APPDATA === undefined) {
+      delete process.env.APPDATA;
+    } else {
+      process.env.APPDATA = previousEnv.APPDATA;
+    }
+    if (previousEnv.USERPROFILE === undefined) {
+      delete process.env.USERPROFILE;
+    } else {
+      process.env.USERPROFILE = previousEnv.USERPROFILE;
+    }
+    if (previousEnv.HOME === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousEnv.HOME;
+    }
+    if (tmp) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      tmp = "";
+    }
+  });
+
+  it("does not delete the clone windsurf mcp_config.json when MCP sync is off", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-mcp-devin-"));
+    const home = path.join(tmp, "home");
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+
+    const ideUser = path.join(home, "AppData", "Roaming", "Devin", "User");
+    await fs.mkdir(ideUser, { recursive: true });
+    await fs.writeFile(path.join(ideUser, "settings.json"), "{}");
+
+    const clone = path.join(tmp, "clone");
+    const mcpAbs = path.join(
+      clone,
+      "devin-sync",
+      "codeium-legacy",
+      "windsurf",
+      "mcp_config.json"
+    );
+    await fs.mkdir(path.dirname(mcpAbs), { recursive: true });
+    await fs.writeFile(mcpAbs, '{"keep":true}');
+
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "devin-sync",
+      profileName: "default",
+    });
+
+    expect(await fs.readFile(mcpAbs, "utf8")).toBe('{"keep":true}');
+  });
+
+  it("skips wiping a skill folder that is a symlink or junction", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-link-wipe-"));
+    const home = path.join(tmp, "home");
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+
+    const external = path.join(tmp, "external-target");
+    await fs.mkdir(external, { recursive: true });
+    await fs.writeFile(path.join(external, "important.txt"), "do not delete");
+    await fs.writeFile(path.join(external, "SKILL.md"), "# external original");
+
+    const skillsRoot = path.join(home, ".agents", "skills");
+    await fs.mkdir(skillsRoot, { recursive: true });
+    const link = path.join(skillsRoot, "unity-cli");
+    try {
+      await fs.symlink(external, link, "junction");
+    } catch {
+      await fs.symlink(external, link, "dir");
+    }
+
+    const clone = path.join(tmp, "clone");
+    const remoteSkill = path.join(clone, "devin-sync", "dot-agents", "skills", "unity-cli");
+    await fs.mkdir(remoteSkill, { recursive: true });
+    await fs.writeFile(path.join(remoteSkill, "SKILL.md"), "# clone copy");
+    await fs.writeFile(path.join(remoteSkill, "extra.txt"), "clone extra");
+
+    const plan = await planCloneToCursor(clone, "devin-sync");
+    const storage = path.join(tmp, "storage");
+    await fs.mkdir(storage);
+    await applyCloneToCursor(
+      { globalStorageUri: { fsPath: storage } } as import("vscode").ExtensionContext,
+      plan
+    );
+
+    expect(await fs.readFile(path.join(external, "important.txt"), "utf8")).toBe("do not delete");
+    expect(await fs.readFile(path.join(external, "SKILL.md"), "utf8")).toBe("# external original");
+    await expect(fs.access(path.join(external, "extra.txt"))).rejects.toThrow();
+  });
+
+  it("does not plan pulling the windsurf mcp_config.json when MCP sync is off", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-mcp-pull-"));
+    const home = path.join(tmp, "home");
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+
+    const clone = path.join(tmp, "clone");
+    const mcpAbs = path.join(
+      clone,
+      "devin-sync",
+      "codeium-legacy",
+      "windsurf",
+      "mcp_config.json"
+    );
+    await fs.mkdir(path.dirname(mcpAbs), { recursive: true });
+    await fs.writeFile(mcpAbs, '{"keep":true}');
+    const settingsAbs = path.join(clone, "devin-sync", "devin-ide", "settings.json");
+    await fs.mkdir(path.dirname(settingsAbs), { recursive: true });
+    await fs.writeFile(settingsAbs, "{}");
+
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+    const plan = await planCloneToCursor(clone, "devin-sync");
+    expect(
+      plan.filesToWrite.some(
+        (file) => file.syncKey === "codeium-legacy/windsurf/mcp_config.json"
+      )
+    ).toBe(false);
+  });
 });

@@ -9,7 +9,9 @@ import {
   planLocalDeletes,
   pruneEmptyAncestors,
   isProtectedLocalDeleteKey,
+  syncKeyToAbsolutePath,
 } from "../src/sync-local-deletes.js";
+import { __setAppName } from "./__mocks__/vscode.js";
 
 const CURSOR_CHAT_SYNC_KEY = "dot-cursor/cursor-chat.json";
 const CHAT_BUNDLES_SYNC_KEY = "dot-cursor/chat-bundles.json";
@@ -186,5 +188,78 @@ describe("pruneEmptyAncestors", () => {
 
     await expect(fs.access(path.join(tmpDir, "skills", "gone"))).rejects.toThrow();
     await expect(fs.readFile(keep, "utf-8")).resolves.toBe("keep");
+  });
+});
+
+describe("devin dot-agents key mapping", () => {
+  const previousEnv = {
+    APPDATA: process.env.APPDATA,
+    USERPROFILE: process.env.USERPROFILE,
+    HOME: process.env.HOME,
+  };
+  let home = "";
+
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-deletes-devin-"));
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Devin");
+  });
+
+  afterEach(async () => {
+    __setAppName("Cursor");
+    if (previousEnv.APPDATA === undefined) {
+      delete process.env.APPDATA;
+    } else {
+      process.env.APPDATA = previousEnv.APPDATA;
+    }
+    if (previousEnv.USERPROFILE === undefined) {
+      delete process.env.USERPROFILE;
+    } else {
+      process.env.USERPROFILE = previousEnv.USERPROFILE;
+    }
+    if (previousEnv.HOME === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previousEnv.HOME;
+    }
+    if (home) {
+      await fs.rm(home, { recursive: true, force: true });
+      home = "";
+    }
+  });
+
+  it("maps dot-agents keys into the .agents home", () => {
+    const abs = syncKeyToAbsolutePath("dot-agents/skills/unity-cli/SKILL.md", {
+      cursorUser: path.join(home, "unused-user"),
+      dotCursor: path.join(home, "unused-dot"),
+    });
+    expect(abs).toBe(
+      path.join(home, ".agents", "skills", "unity-cli", "SKILL.md")
+    );
+  });
+
+  it("returns undefined for dot-agents keys outside Devin", () => {
+    __setAppName("Cursor");
+    expect(
+      syncKeyToAbsolutePath("dot-agents/skills/unity-cli/SKILL.md", {
+        cursorUser: path.join(home, "unused-user"),
+        dotCursor: path.join(home, "unused-dot"),
+      })
+    ).toBeUndefined();
+  });
+
+  it("prune empty ancestors does not eat the .agents stop root", async () => {
+    const dotAgents = path.join(home, ".agents");
+    const file = path.join(dotAgents, "skills", "gone", "SKILL.md");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "x");
+    await fs.rm(file);
+
+    await pruneEmptyAncestors(file, [dotAgents]);
+
+    await expect(fs.access(path.join(dotAgents, "skills", "gone"))).rejects.toThrow();
+    await expect(fs.access(dotAgents)).resolves.toBeUndefined();
   });
 });
