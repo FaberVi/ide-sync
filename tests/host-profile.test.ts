@@ -110,13 +110,14 @@ describe("Devin enumeration", () => {
     expect(parseDevinScopedPath("agent:nested/*/file.json")).toBeUndefined();
   });
 
-  it("enumerates rules, plans, config, hook scripts, memories, and dot-agents skills", async () => {
+  it("enumerates rules, config, hook scripts, global rules memory, and dot-agents skills", async () => {
     const writes: Array<[string, string]> = [
       [path.join(layout.dotDevin, "rules", "core.md"), "rule"],
       [path.join(layout.dotDevin, "plans", "plan-a.md"), "plan"],
       [path.join(layout.agentDir, "config.json"), "{}"],
       [path.join(layout.agentDir, "hooks", "stop-check.ps1"), "hook"],
       [path.join(layout.codeium, "windsurf", "memories", "global_rules.md"), "mem"],
+      [path.join(layout.codeium, "windsurf", "memories", "7e47a422.pb"), "pb"],
       [path.join(layout.dotAgents, "skills", "unity-cli", "SKILL.md"), "skill"],
       [path.join(layout.dotAgents, ".skill-lock.json"), "lock"],
     ];
@@ -129,10 +130,9 @@ describe("Devin enumeration", () => {
       layout,
       patterns: [
         "dot:rules/**",
-        "dot:plans/**",
         "agent:config.json",
         "agent:hooks/**",
-        "codeium:windsurf/memories/**",
+        "codeium:windsurf/memories/global_rules.md",
         "dotagents:skills/**",
         "dotagents:.skill-lock.json",
       ],
@@ -145,7 +145,6 @@ describe("Devin enumeration", () => {
       "devin-agent/hooks/stop-check.ps1",
       "dot-agents/.skill-lock.json",
       "dot-agents/skills/unity-cli/SKILL.md",
-      "dot-devin/plans/plan-a.md",
       "dot-devin/rules/core.md",
     ]);
   });
@@ -347,7 +346,6 @@ describe("Devin save and restore", () => {
     const hooks = '{"hooks":[]}\n';
     const agentBody = "# reviewer\n";
     const skillBody = "# demo skill\n";
-    const dotSkillBody = "# dot skill\n";
     const codeiumSkillBody = "# codeium skill\n";
     const extensions = '[{"id":"demo.pack","version":"1.0.0","source":"vsix","package":"vsix/sample.vsix"}]\n';
     const vsix = Buffer.from("PK\u0003\u0004demo-vsix");
@@ -369,7 +367,6 @@ describe("Devin save and restore", () => {
       [path.join(layout.agentDir, "agents", "reviewer.md"), agentBody],
       [path.join(layout.agentDir, "rules", "style.md"), localRule],
       [path.join(layout.agentDir, "skills", "demo", "SKILL.md"), skillBody],
-      [path.join(layout.dotDevin, "skills", "dot-demo", "SKILL.md"), dotSkillBody],
       [path.join(layout.dotDevin, "rules", "core-directives.md"), globalRule],
       [path.join(layout.codeium, "windsurf", "skills", "legacy", "SKILL.md"), codeiumSkillBody],
       [path.join(layout.dotAgents, "skills", "unity-cli", "SKILL.md"), dotAgentsSkillBody],
@@ -397,7 +394,6 @@ describe("Devin save and restore", () => {
       "devin-agent/hooks/stop-check.ps1",
       "devin-agent/agents/reviewer.md",
       "devin-agent/skills/demo/SKILL.md",
-      "dot-devin/skills/dot-demo/SKILL.md",
       "dot-devin/rules/core-directives.md",
       "codeium-legacy/windsurf/skills/legacy/SKILL.md",
       "dot-agents/skills/unity-cli/SKILL.md",
@@ -437,7 +433,6 @@ describe("Devin save and restore", () => {
         "devin-agent/hooks/stop-check.ps1",
         "devin-agent/agents/reviewer.md",
         "devin-agent/skills/demo/SKILL.md",
-        "dot-devin/skills/dot-demo/SKILL.md",
         "dot-devin/rules/core-directives.md",
         "codeium-legacy/windsurf/skills/legacy/SKILL.md",
         "dot-agents/skills/unity-cli/SKILL.md",
@@ -447,7 +442,6 @@ describe("Devin save and restore", () => {
     expect(plan.skillReplace).toEqual(
       expect.arrayContaining([
         "devin-agent/skills/demo",
-        "dot-devin/skills/dot-demo",
         "codeium-legacy/windsurf/skills/legacy",
         "dot-agents/skills/unity-cli",
       ])
@@ -470,9 +464,6 @@ describe("Devin save and restore", () => {
     expect(await fs.readFile(path.join(skillDir, "SKILL.md"), "utf8")).toBe(skillBody);
     await expect(fs.access(path.join(skillDir, "extra.txt"))).rejects.toThrow();
     expect((await fs.stat(skillDir)).isDirectory()).toBe(true);
-    expect(
-      await fs.readFile(path.join(layout.dotDevin, "skills", "dot-demo", "SKILL.md"), "utf8")
-    ).toBe(dotSkillBody);
     expect(
       await fs.readFile(
         path.join(layout.codeium, "windsurf", "skills", "legacy", "SKILL.md"),

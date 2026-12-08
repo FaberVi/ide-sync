@@ -458,9 +458,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "minimatch": "^11.0.10"
-  },
-  "overrides": {
-    "minimatch": "^11.0.10"
+    "minimatch": "^11.0.12"
   }
 }

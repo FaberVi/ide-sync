@@ -53,8 +53,10 @@ describe("isActiveAllowlistedSyncKey", () => {
     expect(isActiveAllowlistedSyncKey("devin-agent/config.json")).toBe(true);
     expect(isActiveAllowlistedSyncKey("devin-agent/hooks/stop-check.ps1")).toBe(true);
     expect(isActiveAllowlistedSyncKey("dot-devin/rules/core-directives.md")).toBe(true);
-    expect(isActiveAllowlistedSyncKey("dot-devin/plans/plan-a.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-devin/plans/plan-a.md")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-devin/skills/demo/SKILL.md")).toBe(false);
     expect(isActiveAllowlistedSyncKey("codeium-legacy/windsurf/memories/global_rules.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("codeium-legacy/windsurf/memories/7e47a422-039d.pb")).toBe(false);
     expect(isActiveAllowlistedSyncKey("dot-agents/skills/unity-cli/SKILL.md")).toBe(true);
     expect(isActiveAllowlistedSyncKey("dot-agents/.skill-lock.json")).toBe(true);
     expect(isActiveAllowlistedSyncKey("codeium-legacy/windsurf/mcp_config.json")).toBe(true);

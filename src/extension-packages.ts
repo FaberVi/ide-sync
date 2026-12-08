@@ -63,7 +63,64 @@ export async function syncPrivateExtensionPackages(
       written += 1;
     }
   }
+  await pruneSupersededPrivateVsixFiles(cursorUser, installs);
   return written;
+}
+
+/**
+ * Deletes `.vsix` files of superseded versions of an installed extension id.
+ * Only ids in `installs` are considered: packages of uninstalled extensions
+ * are left alone. The remainder after the `<id>-` prefix must start with a
+ * semver core (`x.y.z`): id parts never contain dots, so a different extension
+ * whose id merely extends this one (e.g. `a.b` vs `a.b-extra` or `a.b-2nd`)
+ * can never produce that shape and stays untouched.
+ */
+export async function pruneSupersededPrivateVsixFiles(
+  cursorUser: string,
+  installs: readonly PrivateInstall[]
+): Promise<number> {
+  if (installs.length === 0) {
+    return 0;
+  }
+  const vsixDir = path.join(cursorUser, "vsix");
+  let names: string[];
+  try {
+    names = await fs.readdir(vsixDir);
+  } catch {
+    return 0;
+  }
+  const expected = new Set(
+    installs.map((install) => path.basename(privateExtensionPackageKey(install.id, install.version)))
+  );
+  let pruned = 0;
+  for (const name of names) {
+    if (!name.endsWith(".vsix") || expected.has(name)) {
+      continue;
+    }
+    for (const install of installs) {
+      const prefix = `${install.id}-`;
+      if (!name.startsWith(prefix)) {
+        continue;
+      }
+      const remainder = name.slice(prefix.length);
+      if (!/^\d+\.\d+\.\d+/.test(remainder)) {
+        continue;
+      }
+      try {
+        await fs.rm(path.join(vsixDir, name), { force: true });
+        pruned += 1;
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Pruned superseded private extension package ${name}`
+        );
+      } catch (err) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Could not prune superseded package ${name}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      break;
+    }
+  }
+  return pruned;
 }
 
 async function readPrivateInstalls(dotCursor: string): Promise<PrivateInstall[]> {

@@ -3,9 +3,10 @@
 ## v3.1.0
 
 ### Added
-- Devin sync now covers the user data that was left behind: global rules (`~/.devin/rules`), plan documents (`~/.devin/plans`), the agent config (`config.json` with permissions, theme, hooks, and model choices), hook scripts (`hooks/`), Windsurf legacy memories, rules, and global workflows (including `global_rules.md`), and the cross-vendor `~/.agents` folder (skills and `.skill-lock.json`) under the new `dot-agents/` prefix. Pull, local deletes, sidebar file preview, and skill-folder protection all understand the new scope.
+- Devin sync now covers the user data that was left behind: global rules (`~/.devin/rules`), the agent config (`config.json` with permissions, theme, hooks, and model choices), hook scripts (`hooks/`), Windsurf legacy skills, rules, and global workflows plus the user-written `memories/global_rules.md`, and the cross-vendor `~/.agents` folder (skills and `.skill-lock.json`) under the new `dot-agents/` prefix. Pull, local deletes, sidebar file preview, and skill-folder protection all understand the new scope.
 
 ### Fixed
+- Private VSIX packages no longer pile up: when a new version of a vsix-installed extension is packed, superseded versions of the same extension id are pruned from the synced `vsix/` folder and the push mirror removes them from the repository. Packages of other or uninstalled extensions are never touched. Machines still running an older version re-pack it on their next push until the fleet upgrades.
 - The Codeium MCP config was never synced: the pattern resolved to `~/.codeium/mcp_config.json`, but Windsurf writes `~/.codeium/windsurf/mcp_config.json`. Both paths are now covered and MCP-gated, so turning MCP sync off still preserves the remote copies.
 - Skill wipe, skill restore, and pull-side file deletes never follow symlinks or junctions: a linked skill folder is skipped with a log line instead of deleting the link target's content.
 - Secret-material file names (`.env*`, `*.pem`, `*.key`, keypairs, certificate stores) are excluded from every synced Devin tree.
@@ -14,7 +15,9 @@
 ### Notes
 - The synced agent `config.json` and hook commands can contain machine-specific absolute paths (home directory, user name). They sync verbatim: useful between machines with the same user layout, review them after a pull onto a different one.
 - JSON key stripping (the machine-local `shell` section, `python.defaultInterpreterPath`) applies to strict JSON only. A JSONC file with comments is left verbatim — a pre-existing limitation of the exclude-keys mechanism. The Devin CLI writes plain JSON, so the agent config is covered in practice.
-- Rules, plans, memories, and hooks are user content like MCP configs: keep the destination repository private.
+- Rules, memories, and hooks are user content like MCP configs: keep the destination repository private.
+- Session plans (`~/.devin/plans`) and Cascade memory blobs (`memories/*.pb`) are deliberately out of the sync set: plans are ephemeral plan-mode artifacts that would accumulate and propagate across machines, and the `.pb` memories are auto-generated encrypted blobs bound to local projects and paths. `~/.devin/skills` is not covered either because Devin never reads it — global skills live in the agent config folder and `~/.agents/skills`, both covered. Machines that synced those keys with a development build see them removed from the repository by the first push after the upgrade; the local files stay on disk.
+- minimatch is raised to 11.0.12 and unified across the tree: the direct dependency and the `@vscode/vsce` override pin the same version.
 - Upgrade every synced machine together. An older version's push mirror-deletes clone files it does not know, including the keys introduced here.
 
 ## v3.0.4

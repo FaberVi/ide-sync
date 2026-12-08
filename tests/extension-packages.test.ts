@@ -57,11 +57,11 @@ describe("private extension packages", () => {
     );
 
     await fs.mkdir(path.join(cursorUser, "vsix"), { recursive: true });
-    const kept = path.join(cursorUser, "vsix", "domo.local-0.9.0.vsix");
-    await fs.writeFile(kept, "user-file", "utf-8");
+    const superseded = path.join(cursorUser, "vsix", "domo.local-0.9.0.vsix");
+    await fs.writeFile(superseded, "user-file", "utf-8");
 
     expect(await syncPrivateExtensionPackages(cursorUser, dotCursor)).toBe(1);
-    expect(await fs.readFile(kept, "utf-8")).toBe("user-file");
+    await expect(fs.access(superseded)).rejects.toThrow();
     const vsixPath = path.join(cursorUser, "vsix", "domo.local-1.0.0.vsix");
     const archive = await fs.readFile(vsixPath);
     const names = zipEntryNames(archive);
@@ -74,6 +74,139 @@ describe("private extension packages", () => {
 
     const again = await syncPrivateExtensionPackages(cursorUser, dotCursor);
     expect(again).toBe(0);
+
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("prunes only superseded versions of an installed id", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-prune-"));
+    const dotCursor = path.join(root, "dot");
+    const cursorUser = path.join(root, "user");
+    const folder = path.join(dotCursor, "extensions", "domo.local-2.0.0");
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(
+      path.join(folder, "package.json"),
+      JSON.stringify({ name: "local", version: "2.0.0", publisher: "domo" }),
+      "utf-8"
+    );
+    await fs.writeFile(
+      path.join(dotCursor, "extensions", "extensions.json"),
+      JSON.stringify([
+        {
+          identifier: { id: "domo.local" },
+          version: "2.0.0",
+          relativeLocation: "domo.local-2.0.0",
+          metadata: { source: "vsix" },
+        },
+      ]),
+      "utf-8"
+    );
+
+    const vsixDir = path.join(cursorUser, "vsix");
+    await fs.mkdir(vsixDir, { recursive: true });
+    const files: Record<string, string> = {
+      "domo.local-1.0.0.vsix": "superseded",
+      "domo.local-1.5.0.vsix": "superseded-too",
+      "domo.local-extra-1.0.0.vsix": "id-prefix-collision",
+      "other.ext-0.1.0.vsix": "orphan-other-id",
+      "notes.txt": "not-a-vsix",
+    };
+    for (const [name, content] of Object.entries(files)) {
+      await fs.writeFile(path.join(vsixDir, name), content, "utf-8");
+    }
+
+    await syncPrivateExtensionPackages(cursorUser, dotCursor);
+
+    await expect(fs.access(path.join(vsixDir, "domo.local-1.0.0.vsix"))).rejects.toThrow();
+    await expect(fs.access(path.join(vsixDir, "domo.local-1.5.0.vsix"))).rejects.toThrow();
+    expect(await fs.readFile(path.join(vsixDir, "domo.local-2.0.0.vsix"))).toBeTruthy();
+    expect(await fs.readFile(path.join(vsixDir, "domo.local-extra-1.0.0.vsix"), "utf-8")).toBe(
+      "id-prefix-collision"
+    );
+    expect(await fs.readFile(path.join(vsixDir, "other.ext-0.1.0.vsix"), "utf-8")).toBe(
+      "orphan-other-id"
+    );
+    expect(await fs.readFile(path.join(vsixDir, "notes.txt"), "utf-8")).toBe("not-a-vsix");
+
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("never prunes a digit-leading id suffix of another extension", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-prune-crossid-"));
+    const dotCursor = path.join(root, "dot");
+    const cursorUser = path.join(root, "user");
+    for (const [folderName, version] of [
+      ["domo.local-2.0.0", "2.0.0"],
+      ["domo.local-extra-1.0.0", "1.0.0"],
+    ] as const) {
+      const folder = path.join(dotCursor, "extensions", folderName);
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(
+        path.join(folder, "package.json"),
+        JSON.stringify({ name: folderName, version, publisher: "domo" }),
+        "utf-8"
+      );
+    }
+    await fs.writeFile(
+      path.join(dotCursor, "extensions", "extensions.json"),
+      JSON.stringify([
+        {
+          identifier: { id: "domo.local" },
+          version: "2.0.0",
+          relativeLocation: "domo.local-2.0.0",
+          metadata: { source: "vsix" },
+        },
+        {
+          identifier: { id: "domo.local-extra" },
+          version: "1.0.0",
+          relativeLocation: "domo.local-extra-1.0.0",
+          metadata: { source: "vsix" },
+        },
+      ]),
+      "utf-8"
+    );
+
+    const vsixDir = path.join(cursorUser, "vsix");
+    await fs.mkdir(vsixDir, { recursive: true });
+    await fs.writeFile(path.join(vsixDir, "domo.local-2nd-1.0.0.vsix"), "cross-id-orphan", "utf-8");
+    await fs.writeFile(path.join(vsixDir, "domo.local-extra-0.9.0.vsix"), "superseded-extra", "utf-8");
+
+    await syncPrivateExtensionPackages(cursorUser, dotCursor);
+
+    expect(await fs.readFile(path.join(vsixDir, "domo.local-2nd-1.0.0.vsix"), "utf-8")).toBe(
+      "cross-id-orphan"
+    );
+    await expect(fs.access(path.join(vsixDir, "domo.local-extra-0.9.0.vsix"))).rejects.toThrow();
+
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("does not require the vsix directory to exist for pruning", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-prune-absent-"));
+    const dotCursor = path.join(root, "dot");
+    const cursorUser = path.join(root, "user");
+    const folder = path.join(dotCursor, "extensions", "domo.local-2.0.0");
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(
+      path.join(folder, "package.json"),
+      JSON.stringify({ name: "local", version: "2.0.0", publisher: "domo" }),
+      "utf-8"
+    );
+    await fs.writeFile(
+      path.join(dotCursor, "extensions", "extensions.json"),
+      JSON.stringify([
+        {
+          identifier: { id: "domo.local" },
+          version: "2.0.0",
+          relativeLocation: "domo.local-2.0.0",
+          metadata: { source: "vsix" },
+        },
+      ]),
+      "utf-8"
+    );
+
+    expect(await syncPrivateExtensionPackages(cursorUser, dotCursor)).toBe(1);
+    expect(await fs.stat(path.join(cursorUser, "vsix", "domo.local-2.0.0.vsix"))).toBeTruthy();
 
     await fs.rm(root, { recursive: true, force: true });
   });
