@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ const executePullMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 const isPushLockedMock = vi.hoisted(() => vi.fn().mockReturnValue(false));
 const isPullLockedMock = vi.hoisted(() => vi.fn().mockReturnValue(false));
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
+import * as vscode from "vscode";
 
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn().mockResolvedValue(Buffer.from("content")),
@@ -94,7 +96,11 @@ describe("scheduled sync debug wiring", () => {
     } as unknown as import("vscode").OutputChannel);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Flush floating promises from the tick under test so a late
+    // settlement cannot leak into the next test's mocks.
+    await Promise.resolve();
+    await Promise.resolve();
     vi.restoreAllMocks();
   });
 
@@ -124,7 +130,7 @@ describe("scheduled sync debug wiring", () => {
     expect(executePullMock).not.toHaveBeenCalled();
   });
 
-  it("calls showSyncFailureWithDebug on determineSyncAction error", async () => {
+  it("logs without a debug toast on determineSyncAction error", async () => {
     const scheduler = await import("../src/scheduler.js");
     vi.spyOn(scheduler.scheduledSyncActionResolver, "determineSyncAction").mockResolvedValue({
       action: "error",
@@ -133,17 +139,11 @@ describe("scheduled sync debug wiring", () => {
 
     await scheduler.scheduledTick(mockContext());
 
-    expect(showSyncFailureWithDebugMock).toHaveBeenCalledTimes(1);
-    const [, failure, options] = showSyncFailureWithDebugMock.mock.calls[0]!;
-    expect(failure).toMatchObject({
-      operation: "scheduler",
-      trigger: "scheduled",
-      message: "no_token",
-      category: "no_token",
-      extensionVersion: extensionVersion(),
-      platform: process.platform,
-    });
-    expect(options).toMatchObject({ title: "Scheduled sync failed: no_token" });
+    // Persistent background conditions must never toast interactive
+    // actions every interval: log + telemetry only.
+    expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
+    expect(executePushMock).not.toHaveBeenCalled();
+    expect(executePullMock).not.toHaveBeenCalled();
   });
 
   it("skips scheduledTick when the conflict panel is pending", async () => {
@@ -170,9 +170,13 @@ describe("scheduled sync debug wiring", () => {
     vi.spyOn(scheduler.scheduledSyncActionResolver, "determineSyncAction").mockResolvedValue({
       action: "pull",
     });
+    const warnSpy = vi.spyOn(vscode.window, "showWarningMessage");
+    const errSpy = vi.spyOn(vscode.window, "showErrorMessage");
 
     await scheduler.scheduledTick(mockContext());
 
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errSpy).not.toHaveBeenCalled();
     expect(executePullMock).not.toHaveBeenCalled();
     expect(executePushMock).not.toHaveBeenCalled();
     expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
@@ -196,10 +200,16 @@ describe("scheduled sync debug wiring", () => {
 
     await scheduler.scheduledTick(mockContext());
 
+    expect(executePushMock).toHaveBeenCalledTimes(1);
+    expect(executePushMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ trigger: "scheduled", skipLock: true })
+    );
+    expect(executePullMock).not.toHaveBeenCalled();
     expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
   });
 
-  it("calls showSyncFailureWithDebug when scheduledTick catches", async () => {
+  it("logs without any interactive debug toast when scheduledTick catches", async () => {
     const scheduler = await import("../src/scheduler.js");
     vi.spyOn(scheduler.scheduledSyncActionResolver, "determineSyncAction").mockRejectedValue(
       new Error("tick exception")
@@ -207,16 +217,24 @@ describe("scheduled sync debug wiring", () => {
 
     await scheduler.scheduledTick(mockContext());
 
-    expect(showSyncFailureWithDebugMock).toHaveBeenCalledTimes(1);
-    const [, failure, options] = showSyncFailureWithDebugMock.mock.calls[0]!;
-    expect(failure).toMatchObject({
-      operation: "scheduler",
-      trigger: "scheduled",
-      message: "tick exception",
+    // Background ticks must never surface actionable toasts: log only.
+    expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
+  });
+
+  it("logs without a debug toast when the scheduled push itself rejects", async () => {
+    const scheduler = await import("../src/scheduler.js");
+    vi.spyOn(scheduler.scheduledSyncActionResolver, "determineSyncAction").mockResolvedValue({
+      action: "push",
     });
-    expect(options).toMatchObject({
-      title: "Scheduled sync failed: tick exception",
-    });
+    executePushMock.mockRejectedValue(new Error("push blew up"));
+
+    await scheduler.scheduledTick(mockContext());
+
+    expect(executePushMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ trigger: "scheduled", skipLock: true })
+    );
+    expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
   });
 
   it("does not call showSyncFailureWithDebug when the repository is not configured", async () => {
@@ -241,6 +259,8 @@ describe("scheduled sync debug wiring", () => {
 
     await scheduler.scheduledTick(mockContext());
 
+    expect(executePushMock).not.toHaveBeenCalled();
+    expect(executePullMock).not.toHaveBeenCalled();
     expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
   });
 
@@ -256,6 +276,24 @@ describe("scheduled sync debug wiring", () => {
     await scheduler.scheduledTick(mockContext());
 
     expect(determineSpy).not.toHaveBeenCalled();
+    expect(executePushMock).not.toHaveBeenCalled();
+    expect(executePullMock).not.toHaveBeenCalled();
     expect(showSyncFailureWithDebugMock).not.toHaveBeenCalled();
+  });
+
+  it("also skips when only the pull side reports in-progress", async () => {
+    isPullLockedMock.mockReturnValue(true);
+
+    const scheduler = await import("../src/scheduler.js");
+    const determineSpy = vi.spyOn(
+      scheduler.scheduledSyncActionResolver,
+      "determineSyncAction"
+    );
+
+    await scheduler.scheduledTick(mockContext());
+
+    expect(determineSpy).not.toHaveBeenCalled();
+    expect(executePushMock).not.toHaveBeenCalled();
+    expect(executePullMock).not.toHaveBeenCalled();
   });
 });

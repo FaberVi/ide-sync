@@ -22,6 +22,7 @@ import {
   readExtensionVersion,
   sanitizeSyncDebugMessage,
   showSyncFailureWithDebug,
+  statusCodeFromMessage,
   type SyncDebugFailure,
 } from "../src/sync-debug.js";
 import * as vscode from "vscode";
@@ -68,7 +69,7 @@ describe("sync-debug", () => {
       );
 
       expect(sanitized).toContain("[REDACTED_TOKEN]");
-      expect(sanitized).toContain("[REDACTED_GIST_ID]");
+      expect(sanitized).toContain("[REDACTED_TOKEN]");
       expect(sanitized).toContain("[REDACTED_PATH]");
       expect(sanitized).not.toContain("ghp_abc");
       expect(sanitized).not.toContain("gho_def");
@@ -79,6 +80,65 @@ describe("sync-debug", () => {
       expect(sanitized).not.toContain("C:/Users/u/x");
       expect(sanitized).not.toContain("/root/x");
       expect(sanitized).not.toContain("/etc/passwd");
+    });
+
+    it("redacts URL userinfo, Authorization values, JWTs and labelled secrets", () => {
+      const sanitized = sanitizeSyncDebugMessage(
+        "url https://user:hunter2@github.com/x Authorization: Bearer abcdef123456 Basic dXNlcjpwYXNz jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart token=supersecretvalue password: \"hunter2\""
+      );
+      expect(sanitized).not.toContain("hunter2");
+      expect(sanitized).not.toContain("abcdef123456");
+      expect(sanitized).not.toContain("dXNlcjpwYXNz");
+      expect(sanitized).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+      expect(sanitized).not.toContain("supersecretvalue");
+      expect(sanitized).toContain("[REDACTED_TOKEN]");
+    });
+
+    it("redacts file URLs, workspaces roots, multi-word tails and quoted passphrases", () => {
+      const sanitized = sanitizeSyncDebugMessage(
+        'failed at file:///C:/Users/u/.cursor/settings.json and /workspaces/app/src/file.ts passphrase: "correct horse battery staple" and /home/u/My Documents/project/settings.json jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0'
+      );
+      expect(sanitized).not.toContain("file:///C:/Users/u");
+      expect(sanitized).not.toContain("/Users/u/.cursor/settings.json");
+      expect(sanitized).not.toContain("/workspaces/app");
+      expect(sanitized).not.toContain("correct horse");
+      expect(sanitized).not.toContain("My Documents");
+      expect(sanitized).not.toContain("eyJzdWIiOiIxIn0");
+      expect(sanitized).toContain("[REDACTED_PATH]");
+    });
+
+    it("redacts quoted space-containing paths, UNC, env-var, tilde-user and broader roots", () => {
+      const sanitized = sanitizeSyncDebugMessage(
+        'failed at "C:/Users/John Doe/AppData/Roaming/Cursor/User/settings.json" and \\\\server\\share\\file.txt $HOME/.cursor/x ~john.doe/.gemini/config /srv/app/data /workspace/repo/file'
+      );
+      expect(sanitized).not.toContain("John Doe");
+      expect(sanitized).not.toContain("server");
+      expect(sanitized).not.toContain("$HOME/.cursor/x");
+      expect(sanitized).not.toContain("~john.doe/.gemini/config");
+      expect(sanitized).not.toContain("/srv/app/data");
+      expect(sanitized).not.toContain("/workspace/repo/file");
+      expect(sanitized).toContain("[REDACTED_PATH]");
+    });
+  });
+
+  describe("statusCodeFromMessage", () => {
+    it("reads parenthesized codes near auth wording", () => {
+      expect(statusCodeFromMessage("authentication failed (401)")).toBe(401);
+      expect(statusCodeFromMessage("HTTP error (403) forbidden")).toBe(403);
+    });
+
+    it("picks the earliest construct when several codes appear", () => {
+      expect(
+        statusCodeFromMessage("returned error: 403 and later authentication failed (401)")
+      ).toBe(403);
+      expect(
+        statusCodeFromMessage("authentication failed (401); returned error: 403")
+      ).toBe(401);
+    });
+
+    it("returns undefined without auth wording", () => {
+      expect(statusCodeFromMessage("returned error: 500")).toBeUndefined();
+      expect(statusCodeFromMessage("some random (401) thing")).toBeUndefined();
     });
   });
 
@@ -125,7 +185,7 @@ describe("sync-debug", () => {
       );
 
       expect(prompt).toContain("[REDACTED_TOKEN]");
-      expect(prompt).toContain("[REDACTED_GIST_ID]");
+      expect(prompt).toContain("[REDACTED_TOKEN]");
       expect(prompt).toContain("[REDACTED_PATH]");
       expect(prompt).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz1234567890");
       expect(prompt).not.toContain("abcdef1234567890abcdef1234567890");
@@ -241,6 +301,37 @@ describe("sync-debug", () => {
       ).toBe(true);
     });
 
+    it("uses an Antigravity IDE action and copies without composer commands on Antigravity", async () => {
+      __setAppName("Antigravity IDE");
+      __setRegisteredCommands([
+        CREATE_COMPOSER_COMMAND_ID,
+        "composer.openComposer",
+      ]);
+      __setShowErrorMessageResult("Debug with Antigravity IDE");
+      const showError = vi.spyOn(vscode.window, "showErrorMessage");
+      const clipboardTexts: string[] = [];
+      __setClipboardWriteTextImpl(async (text) => {
+        clipboardTexts.push(text);
+      });
+      const executed: string[] = [];
+      __setExecuteCommandImpl(async (command) => {
+        executed.push(command);
+        return undefined;
+      });
+
+      await showSyncFailureWithDebug(mockContext, baseFailure());
+
+      expect(debugWithActiveHostAction()).toBe("Debug with Antigravity IDE");
+      expect(showError).toHaveBeenCalledWith(
+        "GitHub API returned 401 Unauthorized",
+        "Reconfigure token",
+        "Debug with Antigravity IDE"
+      );
+      expect(executed).toEqual([]);
+      expect(clipboardTexts).toHaveLength(1);
+      expect(clipboardTexts[0]).toContain("IDE Sync failed");
+    });
+
     it("does nothing when the notification is dismissed", async () => {
       __setRegisteredCommands([CREATE_COMPOSER_COMMAND_ID]);
       __setShowErrorMessageResult(undefined);
@@ -292,6 +383,33 @@ describe("sync-debug", () => {
       }))).toBe(true);
       expect(showError).toHaveBeenCalledWith(
         "Authentication failed (401)",
+        "Reconfigure token",
+        DEBUG_WITH_GROK_BUILD_ACTION
+      );
+    });
+
+    it("offers reconfigure for native git authentication failures", async () => {
+      const showError = vi.spyOn(vscode.window, "showErrorMessage");
+      __setShowErrorMessageResult(undefined);
+      await showSyncFailureWithDebug(
+        mockContext,
+        baseFailure({
+          message: "fatal: Authentication failed for 'https://github.com/acme/backup.git/'",
+          category: undefined,
+          statusCode: undefined,
+        })
+      );
+      expect(
+        offersTokenReconfigure(
+          baseFailure({
+            message: "fatal: Authentication failed for 'https://github.com/acme/backup.git/'",
+            category: undefined,
+            statusCode: undefined,
+          })
+        )
+      ).toBe(true);
+      expect(showError).toHaveBeenCalledWith(
+        expect.stringContaining("Authentication failed"),
         "Reconfigure token",
         DEBUG_WITH_GROK_BUILD_ACTION
       );

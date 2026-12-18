@@ -1,7 +1,11 @@
 import * as vscode from "vscode";
 import { escapeHtml } from "./sync-tab.js";
-import { resolveScheduleInterval } from "../schedule-interval.js";
-import { hostSyncBranch, readDestinationSettings } from "../remote/destination.js";
+import {
+  MAX_INTERVAL_SECONDS,
+  MIN_INTERVAL_SECONDS,
+  resolveScheduleInterval,
+} from "../schedule-interval.js";
+import { hostSyncBranch, parseOwnerRepo, readDestinationSettings } from "../remote/destination.js";
 import { readUiLanguage, t, type UiLanguage } from "./i18n.js";
 import { getSyncConfiguration } from "../ide-config.js";
 
@@ -66,10 +70,20 @@ export async function updateSettingValue(
       next = value;
       break;
     case "schedule.interval":
-      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-        throw new Error(`${settingKey} must be a non-negative number`);
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 1) {
+        throw new Error(`${settingKey} must be a positive number`);
       }
-      next = value;
+      // Persist the EFFECTIVE (clamped) display value, mirroring
+      // resolveScheduleInterval, so stored config and UI never diverge
+      // (e.g. 15s stored vs 30s displayed).
+      {
+        const unit = cfg.get<string>("schedule.intervalUnit") ?? "minutes";
+        const seconds = Math.max(
+          MIN_INTERVAL_SECONDS,
+          Math.min(MAX_INTERVAL_SECONDS, Math.floor(unit === "seconds" ? value : value * 60))
+        );
+        next = unit === "seconds" ? seconds : Math.max(1, Math.round(seconds / 60));
+      }
       break;
     case "schedule.intervalUnit":
       if (value !== "seconds" && value !== "minutes") {
@@ -82,6 +96,13 @@ export async function updateSettingValue(
         throw new Error(`${settingKey} must be a string`);
       }
       next = value.trim();
+      if (next.length > 0) {
+        const parsed = parseOwnerRepo(next);
+        if (!parsed) {
+          throw new Error(t("invalidDestinationRepo"));
+        }
+        next = `${parsed.owner}/${parsed.repo}`;
+      }
       break;
     default: {
       const _exhaustive: never = settingKey;
@@ -112,13 +133,23 @@ export function renderSettingsPane(
   const lang = String(values["ui.language"]) as UiLanguage;
   const currentRepo = String(values["destination.repo"] ?? "");
   const repositories = [...(options.repositories ?? [])];
-  if (currentRepo && !repositories.includes(currentRepo)) {
+  const currentRepoValid = currentRepo.length > 0 && parseOwnerRepo(currentRepo) !== undefined;
+  const sameRepo = (a: string, b: string): boolean =>
+    a.toLowerCase() === b.toLowerCase();
+  // Only a parseable persisted repo is presented as a selectable option:
+  // offering a malformed legacy value loops Connect into the same error
+  // forever. Dedupe/selection are case-insensitive (GitHub canonical case
+  // may differ from the persisted case).
+  if (
+    currentRepoValid &&
+    !repositories.some((name) => sameRepo(name, currentRepo))
+  ) {
     repositories.unshift(currentRepo);
   }
   const repoOptions = repositories
     .map(
       (name) =>
-        `<option value="${escapeHtml(name)}"${name === currentRepo ? " selected" : ""}>${escapeHtml(name)}</option>`
+        `<option value="${escapeHtml(name)}"${sameRepo(name, currentRepo) ? " selected" : ""}>${escapeHtml(name)}</option>`
     )
     .join("");
   const connected = options.githubConnected === true;
@@ -174,13 +205,23 @@ export function renderSettingsPane(
           <label class="settings-label" for="destination.repo">${escapeHtml(t("repositoryOwnerName"))}</label>
           <select id="destination.repo" data-setting-key="destination.repo" class="settings-input settings-input-text settings-input-wide">
             <option value=""${currentRepo ? "" : " selected"}></option>
+            ${
+              currentRepo && !currentRepoValid
+                ? `<option value="${escapeHtml(currentRepo)}" selected disabled>${escapeHtml(currentRepo)}</option>`
+                : ""
+            }
             ${repoOptions}
           </select>
+          ${
+            currentRepo && !currentRepoValid
+              ? `<div class="settings-hint">${escapeHtml(t("invalidDestinationRepo"))}</div>`
+              : ""
+          }
         </div>
         <button type="button" class="configure-btn" data-command="createRepo">${escapeHtml(t("createRepository"))}</button>`
           : ""
       }
-      <button type="button" class="configure-btn settings-connect-btn" data-command="configure" title="${escapeHtml(
+      <button type="button" class="configure-btn settings-connect-btn" data-command="configure" data-github-connected="${connected ? "true" : "false"}" title="${escapeHtml(
         t("connectRepoHint")
       )}">
         <span class="codicon codicon-github-alt"></span>

@@ -7,7 +7,7 @@ import { pathIsInsideDirectory } from "./rollback.js";
 import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
 import { cloneAbsForSyncKey, cloneBaseAbs } from "./sync-copy.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
-import { activeHostKind, resolveDevinLayout } from "./host-profile.js";
+import { activeHostKind, activeHostScopeRoots } from "./host-profile.js";
 import type { FileChangeKind } from "./cursor-differs.js";
 
 export type SyncKeyPreviewChange =
@@ -84,21 +84,38 @@ export function syncKeyOpenCandidates(
   if (syncKey.split("/").includes("..")) {
     return [];
   }
-  const allowed = [roots.cursorUser, roots.dotCursor];
-  if (activeHostKind() === "devin") {
-    const layout = resolveDevinLayout();
-    allowed.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium, layout.dotAgents);
+  // Host-scoped roots only (cursor host returns its roots from
+  // activeHostScopeRoots): unconditional cursor roots would widen the
+  // perimeter on Devin/Antigravity.
+  let allowed: string[] = [];
+  try {
+    allowed = [...activeHostScopeRoots()];
+  } catch {
+    allowed = [roots.cursorUser, roots.dotCursor];
   }
   if (clone) {
-    allowed.push(cloneBaseAbs(clone.clonePath, clone.basePath));
+    try {
+      allowed.push(cloneBaseAbs(clone.clonePath, clone.basePath));
+    } catch {
+      // Unsafe basePath (traversal segments): clone candidates are refused
+      // below as well; local candidates still apply.
+    }
   }
   const raw: string[] = [];
-  const local = syncKeyToAbsolutePath(syncKey, roots);
-  if (local) {
-    raw.push(local);
+  try {
+    const local = syncKeyToAbsolutePath(syncKey, roots, { readOnly: true });
+    if (local) {
+      raw.push(local);
+    }
+  } catch {
+    // Layout resolution failure: no local candidate.
   }
-  if (clone) {
-    raw.push(cloneAbsForSyncKey(clone.clonePath, clone.basePath, syncKey));
+  if (clone && !syncKey.split("/").some((seg) => seg.includes(":"))) {
+    try {
+      raw.push(cloneAbsForSyncKey(clone.clonePath, clone.basePath, syncKey));
+    } catch {
+      // Unsafe sync key (traversal segments): no clone candidate.
+    }
   }
   const confined: string[] = [];
   for (const candidate of raw) {
@@ -135,19 +152,80 @@ export async function openSyncKeyFile(
       ? { clonePath: getSyncClonePath(context), basePath: identity.basePath }
       : undefined;
   const candidates = syncKeyOpenCandidates(syncKey, resolveSyncRoots(), clone);
+  let sawOutsideRoots = false;
   for (const candidate of candidates) {
+    let realCandidate: string;
     try {
-      await fs.access(candidate);
+      // Resolve first, then stat/check/open the REAL path only: stat-ing
+      // the lexical candidate first leaves a TOCTOU window where a swap
+      // between the two awaits changes what gets opened.
+      realCandidate = await fs.realpath(candidate);
+      const st = await fs.stat(realCandidate);
+      if (!st.isFile()) {
+        continue;
+      }
     } catch {
       continue;
     }
+    // Realpath confinement for existing files: a junction inside a synced
+    // folder must not let the picker open targets outside the roots. The
+    // checked real path is the one opened (no lexical re-resolution gap).
+    let confined = false;
     try {
-      await showFileInEditor(candidate);
+      let allowedRoots: string[] = [];
+      try {
+        allowedRoots = [...activeHostScopeRoots()];
+      } catch {
+        // Layout resolution failed: on scoped hosts there is no safe
+        // fallback perimeter (cursor roots would wrongly admit
+        // cursor-user keys); only the cursor host falls back to them.
+        const host = activeHostKind();
+        allowedRoots =
+          host === "devin" || host === "antigravity"
+            ? []
+            : [resolveSyncRoots().cursorUser, resolveSyncRoots().dotCursor];
+      }
+      if (clone) {
+        try {
+          allowedRoots.push(cloneBaseAbs(clone.clonePath, clone.basePath));
+        } catch {
+          // Unsafe clone basePath: clone candidates were already refused
+          // during candidate building; local candidates still apply.
+        }
+      }
+      for (const root of allowedRoots) {
+        // Fail closed per root: a root whose realpath cannot be read
+        // grants no confinement (a lexical fallback could widen the
+        // perimeter through a linked root).
+        let realRoot: string;
+        try {
+          realRoot = await fs.realpath(root);
+        } catch {
+          continue;
+        }
+        if (pathIsInsideDirectory(realCandidate, realRoot)) {
+          confined = true;
+          break;
+        }
+      }
+    } catch {
+      continue;
+    }
+    if (!confined) {
+      sawOutsideRoots = true;
+      continue;
+    }
+    try {
+      await showFileInEditor(realCandidate);
       return;
     } catch {
       continue;
     }
   }
-  void vscode.window.showWarningMessage(t("historyFileNotFound", { path: syncKey }));
+  void vscode.window.showWarningMessage(
+    sawOutsideRoots
+      ? t("fileOutsideSyncRoots", { path: syncKey })
+      : t("historyFileNotFound", { path: syncKey })
+  );
 }
 

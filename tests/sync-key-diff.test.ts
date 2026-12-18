@@ -69,7 +69,7 @@ describe("openSyncKeyComparison", () => {
     showTextDocument.mockReset();
     commands.length = 0;
     __resetRemoteSyncKeyCacheForTests();
-    (vscode.window as { showTextDocument: typeof showTextDocument }).showTextDocument =
+    (vscode.window as unknown as { showTextDocument: typeof showTextDocument }).showTextDocument =
       showTextDocument;
     __setExecuteCommandImpl(async (command: string, ...args: unknown[]) => {
       commands.push([command, ...args]);
@@ -196,16 +196,31 @@ describe("openSyncKeyComparison", () => {
     expect(commands.filter((call) => call[0] === "vscode.diff")).toHaveLength(1);
   });
 
-  it("does not call git when the sync key or base path contains ..", async () => {
+  it("does not call git or open any editor for a traversal sync key", async () => {
     await fs.mkdir(path.dirname(cursorFile()), { recursive: true });
     await fs.writeFile(cursorFile(), "local\n", "utf8");
 
     await openSyncKeyComparison("cursor-user/../../outside.txt", context(), "incoming");
+
+    expect(runGit).not.toHaveBeenCalled();
+    expect(commands.filter((call) => call[0] === "vscode.diff")).toEqual([]);
+    expect(commands.filter((call) => call[0] === "vscode.open")).toEqual([]);
+    expect(showTextDocument).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the confined local file when only the base path traverses", async () => {
+    await fs.mkdir(path.dirname(cursorFile()), { recursive: true });
+    await fs.writeFile(cursorFile(), "local\n", "utf8");
     readRepoIdentity.mockReturnValue(identity(".."));
+
     await openSyncKeyComparison(syncKey, context(), "diverged");
 
     expect(runGit).not.toHaveBeenCalled();
     expect(commands.filter((call) => call[0] === "vscode.diff")).toEqual([]);
+    expect(showTextDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ fsPath: cursorFile() }),
+      expect.anything()
+    );
   });
 
   it("does not read a remote document whose path climbs out of the repo", async () => {

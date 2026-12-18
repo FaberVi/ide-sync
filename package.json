@@ -1,8 +1,8 @@
 {
   "name": "cursor-sync",
   "displayName": "IDE Sync",
-  "description": "Sync Grok Build or Devin Desktop settings, extensions, hooks, MCP, subagents, and skills to a private GitHub repository. VSIX package ide-sync; marketplace extension id stays fabervi.cursor-sync.",
-  "version": "3.1.0",
+  "description": "Sync Grok Build, Devin Desktop, or Antigravity IDE settings, extensions, hooks, MCP, subagents, rules, and skills to a private GitHub repository. VSIX package ide-sync; marketplace extension id stays fabervi.cursor-sync.",
+  "version": "3.2.0",
   "icon": "assets/icon.png",
   "publisher": "FaberVi",
   "author": {
@@ -18,7 +18,7 @@
   },
   "license": "MIT",
   "engines": {
-    "vscode": "^1.128.0"
+    "vscode": "^1.107.0"
   },
   "categories": [
     "Other"
@@ -42,7 +42,8 @@
         {
           "id": "cursorSync.sidebar",
           "name": "IDE Sync",
-          "type": "webview"
+          "type": "webview",
+          "icon": "$(sync)"
         }
       ]
     },
@@ -97,6 +98,10 @@
         },
         {
           "command": "cursorSync.openCursorFolder",
+          "when": "false"
+        },
+        {
+          "command": "cursorSync.revealSidebar",
           "when": "false"
         }
       ]
@@ -160,6 +165,10 @@
         "icon": "$(folder-opened)"
       },
       {
+        "command": "cursorSync.revealSidebar",
+        "title": "IDE Sync: Show Sidebar"
+      },
+      {
         "command": "ideSync.syncNow",
         "title": "IDE Sync: Sync Now",
         "icon": "$(sync)",
@@ -214,6 +223,10 @@
       {
         "command": "ideSync.openCursorFolder",
         "title": "IDE Sync: Open Grok Build Data Folder"
+      },
+      {
+        "command": "ideSync.revealSidebar",
+        "title": "IDE Sync: Show Sidebar"
       }
     ],
     "configuration": {
@@ -345,7 +358,7 @@
         "ideSync.destination.path": {
           "type": "string",
           "default": "cursor-sync",
-          "description": "Directory inside the repository where sync files are stored. When unset on Devin Desktop the effective default is devin-sync; Grok Build uses cursor-sync."
+          "description": "Directory inside the repository where sync files are stored. When unset on Devin Desktop the effective default is devin-sync; on Antigravity IDE it is antigravity-sync; Grok Build uses cursor-sync."
         },
         "cursorSync.ui.language": {
           "type": "string",
@@ -430,13 +443,13 @@
         "cursorSync.mcp.syncEnabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files.",
+          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`) and on Antigravity (`~/.gemini/config/mcp_config.json`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files.",
           "deprecationMessage": "Use ideSync.mcp.syncEnabled instead."
         },
         "ideSync.mcp.syncEnabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files."
+          "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`) and on Antigravity (`~/.gemini/config/mcp_config.json`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files."
         }
       }
     }
@@ -450,14 +463,14 @@
     "lint": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "@types/vscode": "1.125.0",
+    "@types/node": "^26.6.12",
+    "@types/vscode": "1.107.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "minimatch": "^11.0.12"
+    "minimatch": "^11.0.17"
   }
 }

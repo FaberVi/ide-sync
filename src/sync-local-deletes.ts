@@ -3,10 +3,17 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
 import { isExcludedSyncKey } from "./paths.js";
-import { activeHostKind, pathStaysInside, resolveDevinLayout } from "./host-profile.js";
+import {
+  activeHostKind,
+  activeHostScopeRoots,
+  pathStaysInside,
+  resolveAntigravityLayout,
+  resolveDevinLayout,
+} from "./host-profile.js";
 import { createBackup, type BackupEntry } from "./rollback.js";
 import { removePathResolvingLocks } from "./path-lock-recovery.js";
 import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
+import { hasMalformedSyncKeySegment } from "./sync-prefixes.js";
 
 export type LocalDeleteMode = "mirror" | "remoteRemoved";
 
@@ -58,10 +65,25 @@ export async function pruneEmptyAncestors(
   startFilePath: string,
   stopRoots: string[]
 ): Promise<void> {
-  const normalizedStops = new Set(stopRoots.map((r) => path.resolve(r)));
+  const resolvedStops = stopRoots.map((r) => path.resolve(r));
+  const foldStop = (p: string): string =>
+    process.platform === "win32" ? p.toLowerCase() : p;
+  const normalizedStops = new Set(resolvedStops.map(foldStop));
+  const strictlyInsideStop = (dir: string): boolean => {
+    const fold = (p: string): string =>
+      process.platform === "win32" ? p.toLowerCase() : p;
+    const foldedDir = fold(dir);
+    return resolvedStops.some((root) => {
+      const foldedRoot = fold(root);
+      const prefix = foldedRoot.endsWith(path.sep)
+        ? foldedRoot
+        : foldedRoot + path.sep;
+      return foldedDir.length > foldedRoot.length && foldedDir.startsWith(prefix);
+    });
+  };
   let dir = path.dirname(path.resolve(startFilePath));
 
-  while (dir && !normalizedStops.has(dir)) {
+  while (dir && !normalizedStops.has(foldStop(dir)) && strictlyInsideStop(dir)) {
     const parent = path.dirname(dir);
     if (parent === dir) {
       break;
@@ -80,7 +102,7 @@ export async function pruneEmptyAncestors(
 }
 
 function joinInside(base: string, relative: string): string | undefined {
-  if (relative.split("/").some((part) => part === "" || part === "." || part === "..")) {
+  if (relative.split("/").some(hasMalformedSyncKeySegment)) {
     return undefined;
   }
   const absolute = path.join(base, ...relative.split("/"));
@@ -89,25 +111,57 @@ function joinInside(base: string, relative: string): string | undefined {
 
 export function syncKeyToAbsolutePath(
   syncKey: string,
-  roots: { cursorUser: string; dotCursor: string }
+  roots: { cursorUser: string; dotCursor: string },
+  options?: { readOnly?: boolean }
 ): string | undefined {
-  if (syncKey.startsWith("cursor-user/")) {
-    return joinInside(roots.cursorUser, syncKey.slice("cursor-user/".length));
+  const host = activeHostKind();
+  // Read-only display paths (picker/diff) may resolve cursor prefixes on
+  // any host; the delete path stays host-gated below.
+  if (options?.readOnly) {
+    if (syncKey.startsWith("cursor-user/")) {
+      return joinInside(roots.cursorUser, syncKey.slice("cursor-user/".length));
+    }
+    if (syncKey.startsWith("dot-cursor/")) {
+      return joinInside(roots.dotCursor, syncKey.slice("dot-cursor/".length));
+    }
+    if (host === "unsupported") {
+      return undefined;
+    }
   }
-  if (syncKey.startsWith("dot-cursor/")) {
-    return joinInside(roots.dotCursor, syncKey.slice("dot-cursor/".length));
-  }
-  if (activeHostKind() !== "devin") {
+  // Host-gate every prefix, legacy ones included: a cursor-/dot-cursor key
+  // arriving in a Devin/Antigravity delete plan must never resolve into
+  // Cursor/Grok Build folders (callers pass Cursor roots unconditionally).
+  if (host === "cursor") {
+    if (syncKey.startsWith("cursor-user/")) {
+      return joinInside(roots.cursorUser, syncKey.slice("cursor-user/".length));
+    }
+    if (syncKey.startsWith("dot-cursor/")) {
+      return joinInside(roots.dotCursor, syncKey.slice("dot-cursor/".length));
+    }
     return undefined;
   }
-  const layout = resolveDevinLayout();
-  const bases: Array<[string, string]> = [
-    ["devin-ide/", layout.ideUser],
-    ["devin-agent/", layout.agentDir],
-    ["dot-devin/", layout.dotDevin],
-    ["codeium-legacy/", layout.codeium],
-    ["dot-agents/", layout.dotAgents],
-  ];
+  if (host !== "devin" && host !== "antigravity") {
+    return undefined;
+  }
+  let bases: Array<[string, string]>;
+  if (host === "devin") {
+    const layout = resolveDevinLayout();
+    bases = [
+      ["devin-ide/", layout.ideUser],
+      ["devin-agent/", layout.agentDir],
+      ["dot-devin/", layout.dotDevin],
+      ["codeium-legacy/", layout.codeium],
+      ["dot-agents/", layout.dotAgents],
+    ];
+  } else {
+    const layout = resolveAntigravityLayout();
+    bases = [
+      ["antigravity-user/", layout.ideUser],
+      ["dot-gemini/", layout.geminiConfig],
+      ["dot-gemini-root/", layout.geminiRoot],
+      ["dot-agents/", layout.dotAgents],
+    ];
+  }
   for (const [prefix, base] of bases) {
     if (syncKey.startsWith(prefix)) {
       return joinInside(base, syncKey.slice(prefix.length));
@@ -119,6 +173,8 @@ export function syncKeyToAbsolutePath(
 export interface ApplyLocalDeletesResult {
   deletedKeys: string[];
   backupEntries: BackupEntry[];
+  /** Planned keys that were not deleted (unmappable or link-skipped). */
+  skippedKeys: string[];
 }
 
 export class PartialLocalDeleteError extends Error {
@@ -157,9 +213,23 @@ export async function applyLocalDeletes(
   const absolutePaths: string[] = [];
   const keyToAbs = new Map<string, string>();
 
+  const skippedKeys: string[] = [];
   for (const key of syncKeys) {
-    const abs = syncKeyToAbsolutePath(key, roots);
+    let abs: string | undefined;
+    try {
+      abs = syncKeyToAbsolutePath(key, roots);
+    } catch (err) {
+      skippedKeys.push(key);
+      logger.appendLine(
+        `[${new Date().toISOString()}] Local delete skipped: cannot resolve ${key}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      continue;
+    }
     if (!abs) {
+      skippedKeys.push(key);
+      logger.appendLine(
+        `[${new Date().toISOString()}] Local delete skipped: unmappable sync key: ${key}`
+      );
       continue;
     }
     keyToAbs.set(key, abs);
@@ -173,11 +243,7 @@ export async function applyLocalDeletes(
   }
 
   const deletedKeys: string[] = [];
-  const stopRoots = [roots.cursorUser, roots.dotCursor];
-  if (activeHostKind() === "devin") {
-    const layout = resolveDevinLayout();
-    stopRoots.push(layout.ideUser, layout.agentDir, layout.dotDevin, layout.codeium, layout.dotAgents);
-  }
+  const stopRoots = [roots.cursorUser, roots.dotCursor, ...activeHostScopeRoots()];
 
   for (const key of syncKeys) {
     const abs = keyToAbs.get(key);
@@ -185,10 +251,24 @@ export async function applyLocalDeletes(
       continue;
     }
     const containingRoot = findContainingRoot(abs, stopRoots);
-    if (containingRoot && (await pathCrossesLink(abs, containingRoot))) {
+    let crossesLink = false;
+    try {
+      crossesLink =
+        !containingRoot || (await pathCrossesLink(abs, containingRoot));
+    } catch (err) {
+      // Fail closed per key: never let a link-check throw escape as a raw
+      // error (losing delete progress) or fall through to the delete.
+      logger.appendLine(
+        `[${new Date().toISOString()}] Local delete skipped: link check failed for ${abs}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      skippedKeys.push(key);
+      continue;
+    }
+    if (crossesLink) {
       logger.appendLine(
         `[${new Date().toISOString()}] Local delete skipped: path crosses a symlink or junction: ${abs}`
       );
+      skippedKeys.push(key);
       continue;
     }
     try {
@@ -209,5 +289,5 @@ export async function applyLocalDeletes(
     }
   }
 
-  return { deletedKeys, backupEntries };
+  return { deletedKeys, backupEntries, skippedKeys };
 }

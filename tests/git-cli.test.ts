@@ -25,8 +25,20 @@ describe("git-cli auth", () => {
       expect.stringMatching(/^http\.extraHeader=AUTHORIZATION: basic /i),
     ]);
     expect(args.join(" ")).not.toContain(pat);
+    // The basic credentials must decode to x-access-token:<pat>, the exact
+    // username GitHub requires for PAT auth over HTTPS.
+    const header = args.find((a) => a.startsWith("http.extraHeader="))!;
+    const encoded = header.slice("http.extraHeader=AUTHORIZATION: basic ".length);
+    expect(Buffer.from(encoded, "base64").toString("utf8")).toBe(
+      `x-access-token:${pat}`
+    );
     expect(githubHttpsUrl("acme", "backup")).toBe("https://github.com/acme/backup.git");
     expect(githubHttpsUrl("acme", "backup")).not.toContain("@");
+  });
+
+  it("githubHttpsUrl interpolates owner/repo raw (callers gate via parseOwnerRepo)", () => {
+    expect(githubHttpsUrl("a b", "c/d")).toBe("https://github.com/a b/c/d.git");
+    expect(githubHttpsUrl("..", "x@y")).toBe("https://github.com/../x@y.git");
   });
 
   it("redacts extraHeader values in logged args", () => {
@@ -60,11 +72,14 @@ describe("git-cli auth", () => {
       const stderr = new PassThrough();
       child.stdout = stdout;
       child.stderr = stderr;
-      child.pid = 4242;
-      child.killed = false;
+      // No pid: killChildProcess on win32 would otherwise run a REAL
+      // `taskkill /PID <pid> /T /F` against a possibly-live process.
+      // exitCode/signalCode must be null (like a real running child):
+      // killChildProcess treats a non-null exitCode as already exited.
+      Object.assign(child, { killed: false, exitCode: null, signalCode: null });
       child.kill = (() => {
         killed = true;
-        child.killed = true;
+        Object.assign(child, { killed: true });
         queueMicrotask(() => child.emit("close", 1));
         return true;
       }) as ChildProcess["kill"];

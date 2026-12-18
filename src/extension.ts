@@ -9,6 +9,7 @@ import { executeReset } from "./reset.js";
 import { startScheduler, stopScheduler } from "./scheduler.js";
 import { migrateAndLogSkillArtifacts } from "./skill-artifacts-migrate.js";
 import { restoreVacantSkillFoldersFromClone } from "./restore-vacant-skill-folders.js";
+import { unlinkCreatedFiles } from "./rollback.js";
 import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
 import { initializeSidebar, revealSidebar } from "./sidebar/index.js";
 import { initializeStatusBar, updateStatusBar } from "./statusbar.js";
@@ -25,12 +26,179 @@ import {
   stopRemoteAheadWatch,
   syncStatusBarWithRemoteAheadCache,
 } from "./remote-ahead.js";
-import { resetSyncLock } from "./sync-lock.js";
+import { enterSyncLock, leaveSyncLock, resetSyncLock } from "./sync-lock.js";
 import { registerRemoteSyncKeyProvider } from "./sync-key-diff.js";
 
 export { executeSyncNow } from "./sync-now.js";
 
 let configListener: vscode.Disposable | undefined;
+
+/** Command handlers must never surface as unhandled promise rejections. */
+async function runSafely<T>(
+  label: string,
+  fn: () => Promise<T>
+): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (err) {
+    let message = "unknown error";
+    try {
+      message = err instanceof Error ? err.message : String(err);
+    } catch {
+      message = "unknown error";
+    }
+    try {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] ${label} failed: ${message}`
+      );
+    } catch {
+      // Logging must never make runSafely itself reject.
+    }
+    try {
+      void vscode.window
+        .showErrorMessage(`${label} failed: ${message}`)
+        .then(
+          () => undefined,
+          () => undefined
+        );
+    } catch {
+      // A synchronous toast failure must not escape either.
+    }
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    return err instanceof Error ? err.message : String(err);
+  } catch {
+    return "unknown error";
+  }
+}
+
+/** Best-effort activation steps must never abort activate() halfway. */
+async function guardActivationStep(
+  label: string,
+  fn: () => Promise<void>
+): Promise<void> {
+  try {
+    await fn();
+  } catch (err) {
+    try {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Activation step ${label} failed: ${safeErrorMessage(err)}`
+      );
+    } catch {
+      // Logging must not escape either.
+    }
+  }
+}
+
+const ACTIVATION_REFILL_KEY = "ideSync.activationRefillCreatedPaths";
+
+/**
+ * Vacant-skill refill at activation, awaited under the sync lock before the
+ * scheduler starts: a push issued mid-refill would otherwise read a partial
+ * folder as non-vacant and mirror-delete the unrestored clone files. On
+ * failure the partial refill is unlinked back to the vacant state (with one
+ * retry); paths that still cannot be removed are persisted so the next
+ * activation cleans them before anything can push.
+ */
+async function runActivationRefill(
+  context: vscode.ExtensionContext
+): Promise<void> {
+  const logger = getLogger();
+  try {
+    const prior = context.globalState.get<string[]>(ACTIVATION_REFILL_KEY);
+    if (Array.isArray(prior) && prior.length > 0) {
+      const cleaned = await unlinkCreatedFiles(prior);
+      try {
+        logger.appendLine(
+          `[${new Date().toISOString()}] Cleaned ${cleaned.removed} leftover activation-refill file(s) from an interrupted previous run (${cleaned.failed} failed)`
+        );
+      } catch {
+        // Logging must not escape.
+      }
+      await Promise.resolve(
+        context.globalState.update(ACTIVATION_REFILL_KEY, undefined)
+      ).catch(() => undefined);
+    }
+  } catch (err) {
+    try {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Leftover activation-refill cleanup failed: ${safeErrorMessage(err)}`
+      );
+    } catch {
+      // Logging must not escape.
+    }
+  }
+
+  const hold = enterSyncLock();
+  if (hold === "busy") {
+    return;
+  }
+  const createdPaths: string[] = [];
+  try {
+    if (activeHostKind() === "cursor") {
+      await migrateAndLogSkillArtifacts();
+    }
+    const identity = readRepoIdentity();
+    if (identity) {
+      const restored = await restoreVacantSkillFoldersFromClone({
+        clonePath: getSyncClonePath(context),
+        basePath: identity.basePath,
+        createdPaths,
+      });
+      if (restored.length > 0) {
+        try {
+          logger.appendLine(
+            `[${new Date().toISOString()}] Restored ${restored.length} skill file(s) from the clone into empty local folders`
+          );
+        } catch {
+          // A logging failure must not convert a successful refill into a
+          // rollback via the catch below.
+        }
+      }
+    }
+  } catch (err) {
+    // Roll back FIRST, before any logging: a throwing message conversion
+    // or logger must never skip the unlink that restores vacancy.
+    if (createdPaths.length > 0) {
+      let result = await unlinkCreatedFiles(createdPaths).catch(() => ({
+        removed: 0,
+        absent: 0,
+        failed: createdPaths.length,
+      }));
+      if (result.failed > 0) {
+        result = await unlinkCreatedFiles(createdPaths).catch(() => ({
+          removed: 0,
+          absent: 0,
+          failed: createdPaths.length,
+        }));
+      }
+      if (result.failed > 0) {
+        await Promise.resolve(
+          context.globalState.update(ACTIVATION_REFILL_KEY, [...createdPaths])
+        ).catch(() => undefined);
+        try {
+          logger.appendLine(
+            `[${new Date().toISOString()}] Activation refill rollback incomplete: ${result.failed} file(s) could not be removed and were recorded for next-activation cleanup`
+          );
+        } catch {
+          // Logging must not escape.
+        }
+      }
+    }
+    try {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Skill artifact migrate failed: ${safeErrorMessage(err)}`
+      );
+    } catch {
+      // Logging must not escape.
+    }
+  } finally {
+    leaveSyncLock(hold);
+  }
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const logger = getLogger();
@@ -39,61 +207,73 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(registerRemoteSyncKeyProvider(context));
 
   initializeStatusBar(context);
-  await forgetChatSyncSecrets(context);
+  await guardActivationStep("forgetChatSyncSecrets", () =>
+    forgetChatSyncSecrets(context)
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.configureGithub", () =>
-      configureGithub(context)
+      runSafely("configureGithub", () => configureGithub(context))
     )
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.push", () => executePush(context))
+    vscode.commands.registerCommand("cursorSync.push", () =>
+      runSafely("push", () => executePush(context))
+    )
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.pull", () => executePull(context))
+    vscode.commands.registerCommand("cursorSync.pull", () =>
+      runSafely("pull", () => executePull(context))
+    )
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.resetToRemote", () =>
-      executeResetToRemote(context)
+      runSafely("resetToRemote", () => executeResetToRemote(context))
     )
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.openSyncClone", () =>
-      executeOpenSyncClone(context)
+      runSafely("openSyncClone", () => executeOpenSyncClone(context))
     )
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.cancelSync", () =>
-      executeCancelSyncCommand()
+      runSafely("cancelSync", async () => executeCancelSyncCommand())
     )
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.showStatus", () => showStatus(context))
+    vscode.commands.registerCommand("cursorSync.showStatus", () =>
+      runSafely("showStatus", () => showStatus(context))
+    )
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.reset", () => executeReset(context))
+    vscode.commands.registerCommand("cursorSync.reset", () =>
+      runSafely("reset", () => executeReset(context))
+    )
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.openCursorFolder", () =>
-      executeOpenCursorFolder({ pick: true })
+      runSafely("openCursorFolder", () => executeOpenCursorFolder({ pick: true }))
     )
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.syncNow", () => executeSyncNow(context))
+    vscode.commands.registerCommand("cursorSync.syncNow", () =>
+      runSafely("syncNow", () => executeSyncNow(context))
+    )
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.refreshSyncStatus", () =>
-      executeRefreshSyncStatus(context)
+      runSafely("refreshSyncStatus", () => executeRefreshSyncStatus(context))
     )
   );
 
@@ -105,13 +285,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("cursorSync.revealSidebar", () => {
-      revealSidebar();
-    })
+    vscode.commands.registerCommand("cursorSync.revealSidebar", () =>
+      runSafely("revealSidebar", async () => {
+        revealSidebar();
+      })
+    )
   );
 
-  await updateConfiguredContext(context);
-  await restorePendingCloneResetIfAny(context);
+  await guardActivationStep("updateConfiguredContext", () =>
+    updateConfiguredContext(context)
+  );
+  await guardActivationStep("restorePendingCloneResetIfAny", () =>
+    restorePendingCloneResetIfAny(context)
+  );
+  // Awaited before the scheduler/remote-ahead watch start (and under the
+  // sync lock): no sync may race the activation vacant-skill refill.
+  await runActivationRefill(context);
   const host = activeHostKind();
   if (host !== "unsupported") {
     startRemoteAheadWatch(context);
@@ -133,43 +322,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(configListener);
 
   if (isLegacyGistConfigured()) {
-    void vscode.window
-      .showWarningMessage(
-        "IDE Sync only supports a GitHub repository. Private Gist sync was removed. Connect a repository to continue.",
-        "Connect repository"
-      )
-      .then((choice) => {
+    void (async () => {
+      try {
+        const choice = await vscode.window.showWarningMessage(
+          "IDE Sync only supports a GitHub repository. Private Gist sync was removed. Connect a repository to continue.",
+          "Connect repository"
+        );
         if (choice === "Connect repository") {
-          return configureGithub(context);
+          await runSafely("configureGithub", () => configureGithub(context));
         }
-        return undefined;
-      });
-  }
-
-  void (async () => {
-    try {
-      if (activeHostKind() === "cursor") {
-        await migrateAndLogSkillArtifacts();
-      }
-      const identity = readRepoIdentity();
-      if (identity) {
-        const restored = await restoreVacantSkillFoldersFromClone({
-          clonePath: getSyncClonePath(context),
-          basePath: identity.basePath,
-        });
-        if (restored.length > 0) {
-          logger.appendLine(
-            `[${new Date().toISOString()}] Restored ${restored.length} skill file(s) from the clone into empty local folders`
+      } catch (err) {
+        try {
+          getLogger().appendLine(
+            `[${new Date().toISOString()}] Legacy Gist warning failed: ${err instanceof Error ? err.message : String(err)}`
           );
+        } catch {
+          // Logging must not escape this fire-and-forget block either.
         }
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.appendLine(
-        `[${new Date().toISOString()}] Skill artifact migrate failed: ${msg}`
-      );
-    }
-  })();
+    })();
+  }
 
   const commandNames = [
     "configureGithub",

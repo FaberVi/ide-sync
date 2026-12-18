@@ -18,6 +18,9 @@ import {
 function acquiredHold(): SyncLockHold {
   const hold = enterSyncLock();
   expect(hold).toMatchObject({ kind: "acquired" });
+  if (hold === "busy") {
+    throw new Error("expected an acquired sync lock");
+  }
   return hold;
 }
 
@@ -38,6 +41,9 @@ describe("sync-lock", () => {
   it("skipLock nests when already held and acquires when not", () => {
     const hold = enterSyncLock({ skipLock: true });
     expect(hold).toMatchObject({ kind: "acquired" });
+    if (hold === "busy") {
+      throw new Error("expected an acquired sync lock");
+    }
     expect(enterSyncLock({ skipLock: true })).toBe("nested");
     leaveSyncLock("nested");
     expect(isSyncLocked()).toBe(true);
@@ -48,7 +54,19 @@ describe("sync-lock", () => {
   it("does not treat a fresh lock as stale", () => {
     const hold = acquiredHold();
     expect(isSyncLockStale()).toBe(false);
+    // enterSyncLock itself stamps lockedAt: with no test setter involved,
+    // the lock must read stale once the threshold has passed.
+    expect(isSyncLockStale(Date.now() + STALE_SYNC_LOCK_MS + 1)).toBe(true);
     expect(recoverStaleSyncLockOnly()).toBe(false);
+    leaveSyncLock(hold);
+  });
+
+  it("pins the exact staleness boundary", () => {
+    const hold = acquiredHold();
+    const t0 = Date.now();
+    __setSyncLockStartedAtForTests(t0);
+    expect(isSyncLockStale(t0 + STALE_SYNC_LOCK_MS)).toBe(false);
+    expect(isSyncLockStale(t0 + STALE_SYNC_LOCK_MS + 1)).toBe(true);
     leaveSyncLock(hold);
   });
 
@@ -57,6 +75,8 @@ describe("sync-lock", () => {
     const staleAt = Date.now() - STALE_SYNC_LOCK_MS - 1;
     __setSyncLockStartedAtForTests(staleAt);
     expect(isSyncLockStale()).toBe(true);
+    // enterSyncLock does NOT auto-recover: recovery is the caller's job.
+    expect(enterSyncLock()).toBe("busy");
     expect(recoverStaleSyncLockOnly()).toBe(true);
     expect(isSyncLocked()).toBe(false);
     const next = acquiredHold();

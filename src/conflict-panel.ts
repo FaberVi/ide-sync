@@ -1,20 +1,7 @@
-import * as fs from "node:fs/promises";
 import * as vscode from "vscode";
 import { t } from "./sidebar/i18n.js";
-import { escapeHtml } from "./sidebar/sync-tab.js";
-import { resolveSyncRoots } from "./paths.js";
-import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
-import { cloneAbsForSyncKey } from "./sync-copy.js";
-import {
-  applyResolutionToFolder,
-  buildConflictTree,
-  folderPickState,
-  type ConflictTreeNode,
-} from "./conflict-tree.js";
-import {
-  allConflictsResolved,
-  conflictDisplayPath,
-} from "./sync-conflicts.js";
+import { applyResolutionToFolder } from "./conflict-tree.js";
+import { allConflictsResolved } from "./sync-conflicts.js";
 import {
   getSyncAbortSignal,
   requestSyncCancel,
@@ -23,21 +10,24 @@ import {
   beginSyncChoiceUi,
   endSyncChoiceUi,
 } from "./sync-progress-events.js";
+import {
+  loadConflictPreview,
+  type ConflictPreview,
+} from "./conflict-preview.js";
+import { renderConflictPanelHtml } from "./conflict-panel-html.js";
 import type {
   ConflictEntry,
-  ConflictKind,
   ConflictResolution,
   ResolvedConflict,
 } from "./types.js";
 
-export const CONFLICT_PREVIEW_MAX_BYTES = 200 * 1024;
-
-export type ConflictPreview = {
-  localText: string;
-  remoteText: string;
-  unified: string;
-  binary: boolean;
-};
+export {
+  CONFLICT_PREVIEW_MAX_BYTES,
+  loadConflictPreview,
+  type ConflictPreview,
+} from "./conflict-preview.js";
+export { renderConflictPanelHtml } from "./conflict-panel-html.js";
+export { unifiedDiff } from "./unified-diff.js";
 
 type PanelSession = {
   panel: vscode.WebviewPanel;
@@ -50,6 +40,10 @@ type PanelSession = {
   render: () => Promise<void>;
   finish: (result: ResolvedConflict[] | undefined) => void;
   settled: boolean;
+  /** Every caller waiting on this session (re-entry adds another). */
+  waiters: Array<(result: ResolvedConflict[] | undefined) => void>;
+  /** Monotonic render generation: stale previews never overwrite newer HTML. */
+  renderSeq: number;
 };
 
 let session: PanelSession | undefined;
@@ -62,12 +56,21 @@ function attachConflictPanelHandlers(active: PanelSession, panel: vscode.Webview
   const context = active.extensionContext;
 
   active.render = async () => {
-    const selected = active.conflicts.find(
-      (row) => row.relativeSyncKey === active.selectedKey
+    const seq = ++active.renderSeq;
+    // Capture the render inputs up front: a re-entry replacing the
+    // session state mid-load must not mix new keys with an old preview.
+    const conflicts = active.conflicts;
+    const resolutions = active.resolutions;
+    const selectedKey = active.selectedKey;
+    const selected = conflicts.find(
+      (row) => row.relativeSyncKey === selectedKey
     );
-    const preview = selected
+    const preview: ConflictPreview | undefined = selected
       ? await loadConflictPreview(selected, active.clonePath, active.basePath)
       : undefined;
+    if (seq !== active.renderSeq || active.settled) {
+      return;
+    }
     const cssUri = panel.webview
       .asWebviewUri(
         vscode.Uri.joinPath(context.extensionUri, "resources", "conflicts", "webview.css")
@@ -84,9 +87,9 @@ function attachConflictPanelHandlers(active: PanelSession, panel: vscode.Webview
       `script-src ${panel.webview.cspSource}`,
     ].join("; ");
     panel.webview.html = renderConflictPanelHtml({
-      conflicts: active.conflicts,
-      resolutions: active.resolutions,
-      selectedKey: active.selectedKey,
+      conflicts,
+      resolutions,
+      selectedKey,
       preview,
       cssUri,
       jsUri,
@@ -95,6 +98,9 @@ function attachConflictPanelHandlers(active: PanelSession, panel: vscode.Webview
   };
 
   panel.webview.onDidReceiveMessage((raw: unknown) => {
+    if (active.settled || panel !== active.panel) {
+      return;
+    }
     if (!raw || typeof raw !== "object") {
       return;
     }
@@ -104,31 +110,57 @@ function attachConflictPanelHandlers(active: PanelSession, panel: vscode.Webview
       prefix?: string;
       side?: string;
     };
+    const sideResolution =
+      msg.side === "remote"
+        ? ("keepRemote" as const)
+        : msg.side === "local"
+          ? ("keepLocal" as const)
+          : undefined;
     if (msg.type === "select" && typeof msg.key === "string") {
+      if (!active.conflicts.some((row) => row.relativeSyncKey === msg.key)) {
+        return;
+      }
       active.selectedKey = msg.key;
       void active.render();
       return;
     }
     if (msg.type === "choose" && typeof msg.key === "string") {
-      active.resolutions[msg.key] =
-        msg.side === "remote" ? "keepRemote" : "keepLocal";
+      if (
+        !sideResolution ||
+        !active.conflicts.some((row) => row.relativeSyncKey === msg.key)
+      ) {
+        return;
+      }
+      active.resolutions[msg.key] = sideResolution;
       active.selectedKey = msg.key;
       void active.render();
       return;
     }
     if (msg.type === "chooseFolder" && typeof msg.prefix === "string") {
+      if (
+        !sideResolution ||
+        !active.conflicts.some(
+          (row) =>
+            row.relativeSyncKey === msg.prefix ||
+            row.relativeSyncKey.startsWith(`${msg.prefix}/`)
+        )
+      ) {
+        return;
+      }
       applyResolutionToFolder(
         active.conflicts,
         active.resolutions,
         msg.prefix,
-        msg.side === "remote" ? "keepRemote" : "keepLocal"
+        sideResolution
       );
       void active.render();
       return;
     }
     if (msg.type === "keepAll") {
-      const resolution: ConflictResolution =
-        msg.side === "remote" ? "keepRemote" : "keepLocal";
+      if (!sideResolution) {
+        return;
+      }
+      const resolution: ConflictResolution = sideResolution;
       for (const row of active.conflicts) {
         active.resolutions[row.relativeSyncKey] = resolution;
       }
@@ -154,7 +186,9 @@ function attachConflictPanelHandlers(active: PanelSession, panel: vscode.Webview
   });
 
   panel.onDidDispose(() => {
-    if (active.settled) {
+    if (active.settled || panel !== active.panel) {
+      // Stale panel from a reattach (or already finished): disposing it
+      // must not cancel the live sync.
       return;
     }
     requestSyncCancel();
@@ -167,14 +201,7 @@ function reattachConflictPanelWebview(): void {
     return;
   }
   const active = session;
-  active.settled = true;
-  try {
-    active.panel.dispose();
-  } catch {
-    // Panel may already be gone.
-  }
-  active.settled = false;
-
+  const stalePanel = active.panel;
   const panel = vscode.window.createWebviewPanel(
     "cursorSync.conflicts",
     t("conflictPanelTitle"),
@@ -191,8 +218,17 @@ function reattachConflictPanelWebview(): void {
       ],
     }
   );
+  // Swap identity BEFORE disposing the stale panel: its dispose handler
+  // compares panel identity and ignores itself. Toggling `settled`
+  // around the dispose instead could swallow a real finish() landing in
+  // the window and hang the waiting sync forever.
   active.panel = panel;
   attachConflictPanelHandlers(active, panel);
+  try {
+    stalePanel.dispose();
+  } catch {
+    // Panel may already be gone.
+  }
   void active.render();
 }
 
@@ -204,7 +240,12 @@ function revealConflictPanelSafe(): void {
     session.panel.reveal(vscode.ViewColumn.Active, false);
   } catch {
     reattachConflictPanelWebview();
-    session?.panel.reveal(vscode.ViewColumn.Active, false);
+    try {
+      session?.panel.reveal(vscode.ViewColumn.Active, false);
+    } catch {
+      // Panel is unrecoverable this round; the session stays pending and
+      // the next reveal retries.
+    }
   }
 }
 
@@ -231,273 +272,19 @@ export async function revealConflictPanelFromSidebar(
 }
 
 export function __resetConflictPanelForTests(): void {
+  if (session) {
+    const waiters = session.waiters;
+    session.waiters = [];
+    for (const waiter of waiters) {
+      waiter(undefined);
+    }
+    try {
+      session.panel.dispose();
+    } catch {
+      // Test teardown: panel may already be gone.
+    }
+  }
   session = undefined;
-}
-
-export function renderConflictPanelHtml(options: {
-  conflicts: ConflictEntry[];
-  resolutions: Record<string, ConflictResolution | undefined>;
-  selectedKey: string | undefined;
-  preview: ConflictPreview | undefined;
-  cssUri: string;
-  jsUri: string;
-  csp: string;
-}): string {
-  const { conflicts, resolutions, selectedKey, preview, cssUri, jsUri, csp } =
-    options;
-  const chosen = conflicts.filter((row) => {
-    const r = resolutions[row.relativeSyncKey];
-    return r === "keepLocal" || r === "keepRemote";
-  }).length;
-  const canApply = allConflictsResolved(conflicts, resolutions);
-  const selected = conflicts.find((row) => row.relativeSyncKey === selectedKey);
-
-  const tree = buildConflictTree(conflicts);
-  const rows = tree.children
-    .map((node) =>
-      renderConflictTreeNode(node, conflicts, resolutions, selectedKey)
-    )
-    .join("");
-
-  const localPane = previewPane(
-    preview,
-    "local",
-    selected ? resolutions[selected.relativeSyncKey] === "keepLocal" : false
-  );
-  const remotePane = previewPane(
-    preview,
-    "remote",
-    selected ? resolutions[selected.relativeSyncKey] === "keepRemote" : false
-  );
-
-  return `<!DOCTYPE html>
-<html lang="${escapeHtml(vscode.env.language || "en")}">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="${csp}">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="${cssUri}">
-</head>
-<body>
-  <header class="conflict-header">
-    <div>
-      <h1>${escapeHtml(t("conflictPanelTitle"))}</h1>
-      <p class="resolved">${escapeHtml(t("resolvedCount", { k: chosen, n: conflicts.length }))}</p>
-    </div>
-    <div class="header-actions">
-      <button type="button" id="keep-all-local">${escapeHtml(t("keepAllLocal"))}</button>
-      <button type="button" id="keep-all-remote">${escapeHtml(t("keepAllRemote"))}</button>
-    </div>
-  </header>
-  <main class="conflict-layout">
-    <aside class="conflict-list" id="conflict-list">${rows}</aside>
-    <section class="conflict-preview">
-      ${
-        selected
-          ? `<div class="preview-grid">
-        <article class="preview-col${resolutions[selected.relativeSyncKey] === "keepLocal" ? " is-chosen" : ""}">
-          <h2>${escapeHtml(t("thisMachine"))}</h2>
-          ${localPane}
-        </article>
-        <article class="preview-col${resolutions[selected.relativeSyncKey] === "keepRemote" ? " is-chosen" : ""}">
-          <h2>${escapeHtml(t("repository"))}</h2>
-          ${remotePane}
-        </article>
-      </div>
-      <pre class="unified-diff">${preview && !preview.binary ? escapeHtml(preview.unified) : ""}</pre>`
-          : `<p class="empty-preview">${escapeHtml(t("selectConflictFile"))}</p>`
-      }
-    </section>
-  </main>
-  <footer class="conflict-footer">
-    <button type="button" id="cancel-sync">${escapeHtml(t("cancelSync"))}</button>
-    <button type="button" id="apply" ${canApply ? "" : "disabled"}>${escapeHtml(t("applyConflicts"))}</button>
-  </footer>
-  <script src="${jsUri}"></script>
-</body>
-</html>`;
-}
-
-function renderConflictTreeNode(
-  node: ConflictTreeNode,
-  conflicts: ConflictEntry[],
-  resolutions: Record<string, ConflictResolution | undefined>,
-  selectedKey: string | undefined
-): string {
-  if (node.type === "file") {
-    const row = node.entry;
-    const res = resolutions[row.relativeSyncKey];
-    const active = row.relativeSyncKey === selectedKey ? " is-selected" : "";
-    const localPressed = res === "keepLocal" ? "true" : "false";
-    const remotePressed = res === "keepRemote" ? "true" : "false";
-    const fileName =
-      row.relativeSyncKey.split("/").pop() ?? row.relativeSyncKey;
-    return `<div class="conflict-row conflict-file${active}" data-key="${escapeHtml(row.relativeSyncKey)}" role="button" tabindex="0">
-        <span class="conflict-path">${escapeHtml(fileName)}</span>
-        <span class="conflict-kind">${escapeHtml(kindLabel(row.kind))}</span>
-        <span class="conflict-picks">
-          <button type="button" class="pick${res === "keepLocal" ? " is-on" : ""}" data-side="local" aria-pressed="${localPressed}">${escapeHtml(t("keepLocal"))}</button>
-          <button type="button" class="pick${res === "keepRemote" ? " is-on" : ""}" data-side="remote" aria-pressed="${remotePressed}">${escapeHtml(t("keepRemote"))}</button>
-        </span>
-      </div>`;
-  }
-
-  const pick = folderPickState(conflicts, resolutions, node.syncKeyPrefix);
-  const localClass =
-    pick === "local" ? " is-on" : pick === "mixed" ? " is-mixed" : "";
-  const remoteClass =
-    pick === "remote" ? " is-on" : pick === "mixed" ? " is-mixed" : "";
-  const localPressed = pick === "local" ? "true" : "false";
-  const remotePressed = pick === "remote" ? "true" : "false";
-  const childHtml = node.children
-    .map((child) =>
-      renderConflictTreeNode(child, conflicts, resolutions, selectedKey)
-    )
-    .join("");
-  return `<div class="conflict-folder" data-prefix="${escapeHtml(node.syncKeyPrefix)}">
-      <div class="conflict-folder-head">
-        <button type="button" class="folder-toggle" aria-expanded="true" aria-label="${escapeHtml(t("conflictFolderToggle"))}">▾</button>
-        <span class="folder-name" title="${escapeHtml(conflictDisplayPath(node.syncKeyPrefix))}">${escapeHtml(node.name)}/</span>
-        <span class="conflict-picks">
-          <button type="button" class="pick${localClass}" data-side="local" aria-pressed="${localPressed}">${escapeHtml(t("keepLocal"))}</button>
-          <button type="button" class="pick${remoteClass}" data-side="remote" aria-pressed="${remotePressed}">${escapeHtml(t("keepRemote"))}</button>
-        </span>
-      </div>
-      <div class="conflict-folder-children">${childHtml}</div>
-    </div>`;
-}
-
-function kindLabel(kind: ConflictKind): string {
-  if (kind === "deletedRemote") {
-    return t("conflictDeletedRemote");
-  }
-  if (kind === "deletedLocal") {
-    return t("conflictDeletedLocal");
-  }
-  return t("conflictBothModified");
-}
-
-function previewPane(
-  preview: ConflictPreview | undefined,
-  side: "local" | "remote",
-  chosen: boolean
-): string {
-  void chosen;
-  if (!preview) {
-    return `<pre class="file-body">${escapeHtml(t("fileMissing"))}</pre>`;
-  }
-  if (preview.binary) {
-    return `<p class="file-body">${escapeHtml(t("binaryOrTooLarge"))}</p>`;
-  }
-  const text = side === "local" ? preview.localText : preview.remoteText;
-  if (!text) {
-    return `<pre class="file-body">${escapeHtml(t("fileMissing"))}</pre>`;
-  }
-  return `<pre class="file-body">${escapeHtml(text)}</pre>`;
-}
-
-export function unifiedDiff(localText: string, remoteText: string): string {
-  const a = localText.split("\n");
-  const b = remoteText.split("\n");
-  if (a.length > 800 || b.length > 800) {
-    return [localText.slice(0, 20_000), "---", remoteText.slice(0, 20_000)].join(
-      "\n"
-    );
-  }
-  const n = a.length;
-  const m = b.length;
-  const dp: number[][] = Array.from({ length: n + 1 }, () =>
-    Array<number>(m + 1).fill(0)
-  );
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i]![j] =
-        a[i] === b[j]
-          ? (dp[i + 1]![j + 1] ?? 0) + 1
-          : Math.max(dp[i + 1]![j] ?? 0, dp[i]![j + 1] ?? 0);
-    }
-  }
-  const lines: string[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      lines.push(` ${a[i]}`);
-      i++;
-      j++;
-    } else if ((dp[i + 1]![j] ?? 0) >= (dp[i]![j + 1] ?? 0)) {
-      lines.push(`-${a[i]}`);
-      i++;
-    } else {
-      lines.push(`+${b[j]}`);
-      j++;
-    }
-  }
-  while (i < n) {
-    lines.push(`-${a[i++]}`);
-  }
-  while (j < m) {
-    lines.push(`+${b[j++]}`);
-  }
-  return lines.join("\n");
-}
-
-export async function loadConflictPreview(
-  conflict: ConflictEntry,
-  clonePath: string,
-  basePath: string
-): Promise<ConflictPreview> {
-  const roots = resolveSyncRoots();
-  const localAbs = syncKeyToAbsolutePath(conflict.relativeSyncKey, roots);
-  const remoteAbs = cloneAbsForSyncKey(
-    clonePath,
-    basePath,
-    conflict.relativeSyncKey
-  );
-  const localBuf = localAbs ? await readCapped(localAbs) : undefined;
-  const remoteBuf = await readCapped(remoteAbs);
-  const binary =
-    isBinaryOrTooLarge(localBuf) || isBinaryOrTooLarge(remoteBuf);
-  const localText = binary ? "" : decodeUtf8(localBuf);
-  const remoteText = binary ? "" : decodeUtf8(remoteBuf);
-  return {
-    localText,
-    remoteText,
-    unified: binary ? "" : unifiedDiff(localText, remoteText),
-    binary,
-  };
-}
-
-async function readCapped(abs: string): Promise<Buffer | undefined> {
-  try {
-    const st = await fs.stat(abs);
-    if (st.size > CONFLICT_PREVIEW_MAX_BYTES) {
-      return Buffer.from([0]);
-    }
-    return await fs.readFile(abs);
-  } catch {
-    return undefined;
-  }
-}
-
-function isBinaryOrTooLarge(buf: Buffer | undefined): boolean {
-  if (!buf) {
-    return false;
-  }
-  if (buf.length === 0) {
-    return false;
-  }
-  if (buf.includes(0)) {
-    return true;
-  }
-  return false;
-}
-
-function decodeUtf8(buf: Buffer | undefined): string {
-  if (!buf || buf.length === 0) {
-    return "";
-  }
-  return buf.toString("utf8");
 }
 
 export async function openConflictPanel(options: {
@@ -510,15 +297,30 @@ export async function openConflictPanel(options: {
     return [];
   }
   if (session) {
-    revealConflictPanelSafe();
-    return new Promise((resolve) => {
-      const prev = session!;
-      const original = prev.finish;
-      prev.finish = (result) => {
-        original(result);
-        resolve(result);
-      };
+    // Supersede prior waiters BEFORE mutating state: their callers are
+    // waiting on a DIFFERENT conflict set, so resolving them later with
+    // this set's resolutions would corrupt their plans. Undefined reads
+    // as cancelled/aborted to those callers (fail-closed rollback).
+    // Register the new waiter before mutating too, so a finish() landing
+    // in between can never orphan the new caller.
+    const active = session;
+    const superseded = active.waiters;
+    active.waiters = [];
+    for (const waiter of superseded) {
+      waiter(undefined);
+    }
+    const pending = new Promise<ResolvedConflict[] | undefined>((resolve) => {
+      active.waiters.push(resolve);
     });
+    active.conflicts = options.conflicts;
+    active.clonePath = options.clonePath;
+    active.basePath = options.basePath;
+    active.resolutions = {};
+    active.selectedKey = options.conflicts[0]?.relativeSyncKey;
+    refreshConflictSidebar();
+    revealConflictPanelSafe();
+    void active.render();
+    return pending;
   }
 
   const panel = vscode.window.createWebviewPanel(
@@ -548,6 +350,8 @@ export async function openConflictPanel(options: {
       resolutions: {},
       selectedKey: options.conflicts[0]?.relativeSyncKey,
       settled: false,
+      waiters: [resolve],
+      renderSeq: 0,
       render: async () => undefined,
       finish: (result) => {
         if (current.settled) {
@@ -558,8 +362,19 @@ export async function openConflictPanel(options: {
         session = undefined;
         refreshConflictSidebar();
         endSyncChoiceUi();
-        resolve(result);
-        panel.dispose();
+        const waiters = current.waiters;
+        current.waiters = [];
+        for (const waiter of waiters) {
+          waiter(result);
+        }
+        // Dispose the CURRENT panel: after a reattach the creation panel
+        // is already gone and disposing it would be a no-op that leaves
+        // the live panel open.
+        try {
+          current.panel.dispose();
+        } catch {
+          // Panel may already be gone.
+        }
       },
     };
     session = current;

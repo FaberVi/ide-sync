@@ -18,7 +18,17 @@ import {
   buildSyncDebugFailure,
   showSyncFailureWithDebug,
 } from "./sync-debug.js";
-import { assertNoLinkedSkillPaths } from "./sync-skill-folders.js";
+import {
+  assertNoLinkedSkillPaths,
+  isVacantSkillDirectory,
+  skillFolderAbsolutePath,
+  skillFolderPrefix,
+} from "./sync-skill-folders.js";
+import {
+  isToggleOffPreservedSyncKey,
+  resolveSyncRoots,
+} from "./paths.js";
+import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
 import { createSidebarSyncProgress } from "./sync-progress-events.js";
 import type { SyncProgressReport } from "./sync-progress-events.js";
 import { formatElapsedPrecise } from "./elapsed.js";
@@ -30,12 +40,17 @@ import {
   getSyncFileJournal,
   isAbortError,
   isSyncAborted,
+  markJournalStateWritten,
   rollbackSyncFileJournal,
   setSyncFileJournal,
   throwIfAborted,
 } from "./sync-abort.js";
 import { createBackup } from "./rollback.js";
-import { extensionListAbsolutePath, activeHostKind } from "./host-profile.js";
+import {
+  extensionListAbsolutePath,
+  activeHostKind,
+  enumerateActiveHostWithCompleteness,
+} from "./host-profile.js";
 import { blockReasonForClone } from "./manifest-host.js";
 import { readSyncSetting } from "./ide-config.js";
 import {
@@ -50,7 +65,9 @@ import {
   cloneAbsForSyncKey,
   copyCursorToClone,
   hashCloneSyncFiles,
+  hashCloneSyncFilesDetailed,
   hashCursorSyncFiles,
+  hashCursorSyncFilesWithFailures,
 } from "./sync-copy.js";
 import { pendingDeletionsAfterPush } from "./intentional-deletions.js";
 import {
@@ -74,6 +91,8 @@ export type PushTrigger = SyncOpTrigger;
 export type PushOptions = {
   trigger?: PushTrigger;
   skipLock?: boolean;
+  /** Scheduled ticks: auth failures log-and-skip instead of prompting. */
+  quietAuthFailure?: boolean;
 };
 
 export function isPushLocked(): boolean {
@@ -106,7 +125,7 @@ export async function executePush(
   const startedAt = Date.now();
   try {
     progress.report({ message: "Starting push…" });
-    const success = await doPush(context, trigger, progress);
+    const success = await doPush(context, trigger, progress, options);
     if (!success && isSyncAborted()) {
       await finishCancelledOperation(context, "push", trigger);
       progress.complete(false);
@@ -166,7 +185,8 @@ async function doPush(
   trigger: PushTrigger = "manual",
   progress: vscode.Progress<SyncProgressReport> & { percent?: number } = {
     report: () => {},
-  }
+  },
+  options?: PushOptions
 ): Promise<boolean> {
   const logger = getLogger();
   logger.appendLine(`[${new Date().toISOString()}] Push started`);
@@ -181,7 +201,9 @@ async function doPush(
     }
   }
 
-  const prepared = await prepareRepoSync(context, "push", trigger, progress);
+  const prepared = await prepareRepoSync(context, "push", trigger, progress, {
+    quietAuthFailure: options?.quietAuthFailure ?? trigger === "scheduled",
+  });
   if (!prepared) {
     return false;
   }
@@ -241,11 +263,11 @@ async function doPush(
       setUpstream: clone.empty || prepared.relation === "empty",
     });
   }
-  const journalAfterPush = getSyncFileJournal();
-  if (journalAfterPush) {
-    journalAfterPush.cloneReset = undefined;
-  }
-
+  // Keep cloneReset in the journal until the new sync state is saved: if
+  // saving state fails, rollback must still be able to reset the clone
+  // instead of leaving it ahead of the saved base state. The boundary is
+  // the state save below — a later history-write failure rolls back the
+  // file journal but does not (and must not) reset an already-saved push.
   const previousState = await loadSyncState(context);
   const cloneChecksums = await hashCloneSyncFiles(clone.clonePath, clone.identity.basePath);
   const next = buildRepoSyncState({
@@ -264,6 +286,11 @@ async function doPush(
     }),
   });
   await saveSyncState(context, next);
+  markJournalStateWritten();
+  // Disarm the journal entirely: the state is saved and the push is on the
+  // remote, so a throw in the post-save steps below (history/telemetry/
+  // notify) must not roll back local files or the saved state.
+  commitSyncFileJournal();
 
   const createdOnPush = new Set(copied.createdKeys);
   const historyFiles = syncHistoryFromOperations({
@@ -271,42 +298,58 @@ async function doPush(
     updated: copied.writtenKeys.filter((key) => !createdOnPush.has(key)),
     deleted: copied.deletedKeys,
   });
-  await addSyncHistoryEntry(context, {
-    timestamp: next.lastSyncTimestamp,
-    direction: "push",
-    trigger,
-    fileCount: historyFiles.fileCount,
-    totalFileCount: Math.max(Object.keys(copied.checksums).length, historyFiles.fileCount),
-    success: true,
-    files: historyFiles.files,
-    operations: historyFiles.operations,
-  });
-  sendEvent(context, "sync_completed", {
-    direction: "push",
-    trigger,
-    file_count: historyFiles.fileCount,
-  });
-  if (trigger === "manual" || trigger === "scheduled" || trigger === "syncNow") {
-    notifySyncQuiet(
-      committed
-        ? `Pushed ${copied.writtenKeys.length} file(s).`
-        : "Push complete: already in sync."
+  try {
+    await addSyncHistoryEntry(context, {
+      timestamp: next.lastSyncTimestamp,
+      direction: "push",
+      trigger,
+      fileCount: historyFiles.fileCount,
+      totalFileCount: Math.max(Object.keys(copied.checksums).length, historyFiles.fileCount),
+      success: true,
+      files: historyFiles.files,
+      operations: historyFiles.operations,
+    });
+  } catch (err) {
+    // State is saved and cloneReset cleared: a history failure must not
+    // roll back local files against the completed push.
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Push history write failed (push already saved): ${err instanceof Error ? err.message : String(err)}`
     );
   }
-  const { recordRemoteRelation } = await import("./remote-ahead.js");
-  recordRemoteRelation({ relation: "equal" });
+  try {
+    sendEvent(context, "sync_completed", {
+      direction: "push",
+      trigger,
+      file_count: historyFiles.fileCount,
+    });
+    if (trigger === "manual" || trigger === "scheduled" || trigger === "syncNow") {
+      notifySyncQuiet(
+        committed
+          ? `Pushed ${copied.writtenKeys.length} file(s).`
+          : "Push complete: already in sync."
+      );
+    }
+    const { recordRemoteRelation } = await import("./remote-ahead.js");
+    recordRemoteRelation({ relation: "equal" });
+  } catch (err) {
+    // Push is saved and remote: cosmetic post-save failures log only.
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Push post-save notification failed (push already saved): ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
   return true;
 }
 
 export type StagedDeletions =
   | { status: "skipped" }
-  | { status: "failed" }
   | {
       status: "staged";
       clonePath: string;
       branch: string;
       token: string;
       preSha: string;
+      /** Sync keys whose deletion was staged; carried into the pull's pending deletions. */
+      removedKeys: string[];
     };
 
 /**
@@ -319,24 +362,178 @@ export async function stageDeletionsAndRebase(
   progress: vscode.Progress<SyncProgressReport>
 ): Promise<StagedDeletions> {
   await assertNoLinkedSkillPaths();
-  const prepared = await prepareRepoSync(context, "push", "syncNow", progress);
+  const prepared = await prepareRepoSync(context, "push", "syncNow", progress, {
+    quietAuthFailure: true,
+  });
   if (!prepared || prepared.clone.empty) {
     return { status: "skipped" };
   }
   await ensureExtensionsJsonOnDisk();
+  // Journal the stage refill so a later cancel at the pull confirmation
+  // (which starts its own journal in doPull) can still undo it: doPull
+  // merges the prior journal instead of discarding it.
+  if (!getSyncFileJournal()) {
+    let previousSyncState: Awaited<ReturnType<typeof loadSyncState>>;
+    try {
+      previousSyncState = await loadSyncState(context);
+    } catch {
+      previousSyncState = undefined;
+    }
+    setSyncFileJournal({
+      backupEntries: [],
+      createdPaths: [],
+      previousSyncState,
+    });
+  }
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
   );
-  await restoreVacantSkillFoldersFromClone({
-    clonePath: prepared.clone.clonePath,
-    basePath: prepared.clone.identity.basePath,
-  });
-  const localHashes = await hashCursorSyncFiles();
-  const cloneHashes = await hashCloneSyncFiles(
+  const stageCreatedPaths: string[] = [];
+  try {
+    await restoreVacantSkillFoldersFromClone({
+      clonePath: prepared.clone.clonePath,
+      basePath: prepared.clone.identity.basePath,
+      createdPaths: stageCreatedPaths,
+    });
+  } catch (err) {
+    // Restore rolls back its own writes only when NO journal owns them;
+    // here the stage journal exists, so undo this refill explicitly and
+    // skip staging instead of stranding a partial non-vacant folder.
+    if (stageCreatedPaths.length > 0) {
+      const { unlinkCreatedFiles } = await import("./rollback.js");
+      const result = await unlinkCreatedFiles(stageCreatedPaths).catch(() => ({
+        removed: 0,
+        absent: 0,
+        failed: stageCreatedPaths.length,
+      }));
+      const journalNow = getSyncFileJournal();
+      if (journalNow && result.failed === 0) {
+        for (const p of stageCreatedPaths) {
+          journalNow.createdPaths = journalNow.createdPaths.filter(
+            (existing) => existing !== p
+          );
+        }
+      }
+    }
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync Now: deletion staging skipped; vacant-skill refill failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return { status: "skipped" };
+  }
+  const stageJournal = getSyncFileJournal();
+  if (stageJournal) {
+    for (const p of stageCreatedPaths) {
+      if (!stageJournal.createdPaths.includes(p)) {
+        stageJournal.createdPaths.push(p);
+      }
+    }
+  }
+  // Deletion staging must never run on a partial enumeration: an
+  // unreadable synced file would otherwise be staged as a local deletion
+  // and pushed to origin after the pull.
+  const {
+    entries: stageEntries,
+    incompleteDirs: stageIncomplete,
+    absentPrefixes: stageAbsentPrefixes,
+  } = await enumerateActiveHostWithCompleteness();
+  if (stageIncomplete.length > 0) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync Now: deletion staging skipped; local enumeration incomplete (${stageIncomplete.length} subtree(s))`
+    );
+    return { status: "skipped" };
+  }
+  const { checksums: localHashes, failures: stageHashFailures } =
+    await hashCursorSyncFilesWithFailures(stageEntries);
+  if (stageHashFailures.length > 0) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync Now: deletion staging skipped; ${stageHashFailures.length} local file(s) could not be read`
+    );
+    return { status: "skipped" };
+  }
+  const cloneDetailed = await hashCloneSyncFilesDetailed(
     prepared.clone.clonePath,
     prepared.clone.identity.basePath
   );
+  const cloneHashes: Record<string, string> = { ...cloneDetailed.checksums };
+  for (const key of cloneDetailed.missingEntryKeys) {
+    // Present in the clone but entry-less: still a remote file whose local
+    // absence is a deletion to stage, not a silent pass.
+    cloneHashes[key] = "";
+  }
+  // An absent local root must never stage as mass deletion while the clone
+  // still holds that prefix.
+  if (
+    stageAbsentPrefixes?.some((prefix) =>
+      Object.keys(cloneHashes).some((key) => key.startsWith(`${prefix}/`))
+    )
+  ) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync Now: deletion staging skipped; a local sync root is absent while the clone holds its files`
+    );
+    return { status: "skipped" };
+  }
+  // No skill folder may remain vacant after the refill above: a silently
+  // skipped refill would stage the whole skill as a deletion.
+  {
+    const stageRoots = resolveSyncRoots();
+    const prefixes = new Set<string>();
+    for (const key of Object.keys(cloneHashes)) {
+      const prefix = skillFolderPrefix(key);
+      if (prefix) {
+        prefixes.add(prefix);
+      }
+    }
+    for (const prefix of prefixes) {
+      const abs = skillFolderAbsolutePath(prefix, stageRoots);
+      if (abs && (await isVacantSkillDirectory(abs))) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Sync Now: deletion staging skipped; skill folder still vacant after refill: ${abs}`
+        );
+        return { status: "skipped" };
+      }
+    }
+  }
   let removed = removedSyncKeys(localHashes, cloneHashes);
+  // Only keys genuinely absent on disk are deletions: enumeration merely
+  // excluding a present file (oversize, denylist, toggle-off MCP) must
+  // never stage its clone copy for deletion.
+  {
+    const stageRoots = resolveSyncRoots();
+    const trulyRemoved: string[] = [];
+    let stagingUncertain = false;
+    for (const key of removed) {
+      if (isToggleOffPreservedSyncKey(key)) {
+        continue;
+      }
+      const localAbs = syncKeyToAbsolutePath(key, stageRoots);
+      if (!localAbs) {
+        // Unresolvable key: cannot prove absence, fail closed.
+        stagingUncertain = true;
+        break;
+      }
+      try {
+        await fs.lstat(localAbs);
+        continue;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          // Absent on disk: a genuine local deletion.
+          trulyRemoved.push(key);
+        } else {
+          // Present-but-unstatable (EACCES/EPERM/ELOOP): absence unproven.
+          stagingUncertain = true;
+          break;
+        }
+      }
+    }
+    if (stagingUncertain) {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Sync Now: deletion staging skipped; a candidate deletion could not be proven absent on disk`
+      );
+      return { status: "skipped" };
+    }
+    removed = trulyRemoved;
+  }
   if (prepared.relation === "behind" && removed.length > 0) {
     const originKeys = await readOriginTreeSyncKeys({
       clonePath: prepared.clone.clonePath,
@@ -345,15 +542,60 @@ export async function stageDeletionsAndRebase(
     });
     if (originKeys) {
       removed = removed.filter((key) => originKeys.has(key));
+    } else {
+      // Fail closed: without the origin tree we cannot prove these
+      // deletions still exist remotely; staging them could publish
+      // deletions of files the remote still has.
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Sync Now: deletion staging skipped; origin tree unreadable while behind`
+      );
+      return { status: "skipped" };
     }
   }
   if (!shouldStageDeletionsBeforePull(prepared.relation, removed.length)) {
     return { status: "skipped" };
   }
 
-  const preSha = (await currentHeadSha(prepared.clone.clonePath)) ?? "HEAD";
+  const resolvedPreSha = await currentHeadSha(prepared.clone.clonePath);
+  if (!resolvedPreSha) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync Now: deletion staging skipped; cannot resolve the clone HEAD to anchor a rollback`
+    );
+    return { status: "skipped" };
+  }
+  const preSha = resolvedPreSha;
   await resetCloneWorktree(prepared.clone.clonePath);
   progress.report({ message: "Recording local deletions…" });
+  // TOCTOU recheck immediately before deleting: a file recreated locally
+  // during staging must not be committed as a deletion and mirrored away.
+  {
+    const stageRoots = resolveSyncRoots();
+    for (const syncKey of removed) {
+      const localAbs = syncKeyToAbsolutePath(syncKey, stageRoots);
+      if (!localAbs) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Sync Now: deletion staging aborted; cannot resolve ${syncKey} locally`
+        );
+        return { status: "skipped" };
+      }
+      try {
+        await fs.lstat(localAbs);
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Sync Now: deletion staging aborted; ${syncKey} reappeared locally`
+        );
+        return { status: "skipped" };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          getLogger().appendLine(
+            `[${new Date().toISOString()}] Sync Now: deletion staging aborted; cannot prove ${syncKey} absent locally`
+          );
+          return { status: "skipped" };
+        }
+        // Still absent: proceed.
+      }
+    }
+  }
   for (const syncKey of removed) {
     const abs = cloneAbsForSyncKey(
       prepared.clone.clonePath,
@@ -369,11 +611,17 @@ export async function stageDeletionsAndRebase(
     userEmail: prepared.userEmail,
   });
   if (!committed) {
+    // Symmetrically with the other stage failure exits: discard the
+    // uncommitted clone deletions so the worktree is not left dirty.
+    await gitResetHard(prepared.clone.clonePath, preSha).catch(() => undefined);
     return { status: "skipped" };
   }
   try {
     progress.report({ message: "Replaying local deletions onto origin…" });
-    await rebaseOntoOrigin(prepared.clone.clonePath, prepared.clone.identity.branch);
+    await rebaseOntoOrigin(prepared.clone.clonePath, prepared.clone.identity.branch, {
+      userName: prepared.userName,
+      userEmail: prepared.userEmail,
+    });
   } catch {
     await gitResetHard(prepared.clone.clonePath, preSha);
     return { status: "skipped" };
@@ -392,6 +640,7 @@ export async function stageDeletionsAndRebase(
     branch: prepared.clone.identity.branch,
     token: prepared.token,
     preSha,
+    removedKeys: removed,
   };
 }
 
@@ -414,11 +663,12 @@ async function writeLocalExtensionsJson(context: vscode.ExtensionContext): Promi
     createdPaths = [extensionsPath];
   }
   const journal = (await import("./sync-abort.js")).getSyncFileJournal();
+  // Preserve the whole existing journal (directoryRestores and the
+  // state-written flag included) instead of rebuilding it field by field.
   setSyncFileJournal({
+    ...journal,
     backupEntries: [...(journal?.backupEntries ?? []), ...extBackups],
     createdPaths: [...(journal?.createdPaths ?? []), ...createdPaths],
-    previousSyncState: journal?.previousSyncState,
-    cloneReset: journal?.cloneReset,
   });
   await writeExtensionsFile(path.dirname(extensionsPath), extensionsJson);
 }

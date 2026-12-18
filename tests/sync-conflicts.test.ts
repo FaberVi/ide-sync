@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
@@ -93,6 +94,30 @@ describe("overlayPlanWithResolutions", () => {
     remoteChecksums: {},
   };
 
+  it("treats skip and unknown resolutions as keepLocal (fail closed)", () => {
+    const planWithChecksums: PullReplacePlan = {
+      ...plan,
+      remoteChecksums: {
+        "cursor-user/settings.json": "remote-sum",
+        "dot-cursor/rules/gone.mdc": "gone-sum",
+        "cursor-user/keybindings.json": "kb-sum",
+      },
+    };
+    const next = overlayPlanWithResolutions(planWithChecksums, [
+      { relativeSyncKey: "cursor-user/settings.json", resolution: "skip" },
+      {
+        relativeSyncKey: "dot-cursor/rules/gone.mdc",
+        resolution: "bogus" as never,
+      },
+      { relativeSyncKey: "cursor-user/keybindings.json", resolution: "keepRemote" },
+    ]);
+    expect(next.filesToWrite).toEqual([]);
+    expect(next.keysToDelete).toEqual([]);
+    // Skipped/unknown keys leave remoteChecksums too, so the saved base
+    // can never claim the remote copy was applied.
+    expect(next.remoteChecksums).toEqual({ "cursor-user/keybindings.json": "kb-sum" });
+  });
+
   it("drops keepLocal keys from writes and deletes", () => {
     const next = overlayPlanWithResolutions(plan, [
       { relativeSyncKey: "cursor-user/settings.json", resolution: "keepLocal" },
@@ -100,6 +125,36 @@ describe("overlayPlanWithResolutions", () => {
     ]);
     expect(next.filesToWrite).toEqual([]);
     expect(next.keysToDelete).toEqual([]);
+  });
+
+  it("drops skill folder wipes that would destroy a keepLocal skill file", () => {
+    const skillPlan: PullReplacePlan = {
+      ...plan,
+      filesToWrite: [
+        {
+          syncKey: "dot-cursor/skills/foo/SKILL.md",
+          absolutePath: "/tmp/foo/SKILL.md",
+          content: Buffer.from("remote"),
+        },
+        {
+          syncKey: "dot-cursor/skills/bar/SKILL.md",
+          absolutePath: "/tmp/bar/SKILL.md",
+          content: Buffer.from("remote bar"),
+        },
+      ],
+      skillReplace: ["dot-cursor/skills/foo", "dot-cursor/skills/bar"],
+      skillDeleteLocalOnly: ["dot-cursor/skills/local-only"],
+    };
+    const next = overlayPlanWithResolutions(skillPlan, [
+      { relativeSyncKey: "dot-cursor/skills/foo/notes.md", resolution: "keepLocal" },
+      { relativeSyncKey: "dot-cursor/skills/local-only/SKILL.md", resolution: "keepLocal" },
+    ]);
+    expect(next.skillReplace).toEqual(["dot-cursor/skills/bar"]);
+    expect(next.skillDeleteLocalOnly).toEqual([]);
+    expect(next.filesToWrite.map((f) => f.syncKey)).toEqual([
+      "dot-cursor/skills/foo/SKILL.md",
+      "dot-cursor/skills/bar/SKILL.md",
+    ]);
   });
 });
 

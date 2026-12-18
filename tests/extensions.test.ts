@@ -246,7 +246,9 @@ describe("extensions", () => {
             package: "../secrets.vsix",
           },
         ])
-      ).toEqual([{ id: "domo.local", version: "2.0.0", source: "vsix" }]);
+      ).toEqual([]);
+      // A vsix entry whose package path is unsafe/missing is dropped whole:
+      // it must never reach install targeting (traversal or gallery downgrade).
 
       await fs.rm(dotCursor, { recursive: true, force: true });
     });

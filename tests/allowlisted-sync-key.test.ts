@@ -63,6 +63,36 @@ describe("isActiveAllowlistedSyncKey", () => {
     __setAppName("Cursor");
   });
 
+  it("accepts Antigravity scoped paths and rejects non-markdown agents", () => {
+    __setAppName("Antigravity IDE");
+    expect(isActiveAllowlistedSyncKey("antigravity-user/settings.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("antigravity-user/keybindings.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("antigravity-user/snippets/demo.code-snippets")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/skills/foo/SKILL.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/rules/style.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/agents/reviewer.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/agents/data.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/hooks.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/config.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/AGENTS.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini-root/AGENTS.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini-root/GEMINI.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/mcp_config.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/projects/local.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/plugins/plug/x.md")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-agents/skills/bar/SKILL.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(false);
+    __setAppName("Cursor");
+  });
+
+  it("drops the Antigravity MCP key when the toggle is off", () => {
+    __setAppName("Antigravity IDE");
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+    expect(isActiveAllowlistedSyncKey("dot-gemini/mcp_config.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-gemini/config.json")).toBe(true);
+    __setAppName("Cursor");
+  });
+
   it("drops the windsurf MCP key when the toggle is off", () => {
     __setAppName("Devin Desktop");
     __setMockGlobalConfig({ "mcp.syncEnabled": false });

@@ -123,8 +123,9 @@ describe("renderStatusPreviewHtml", () => {
     expect(list).toContain('class="preview-change preview-change-modified"');
     expect(list).toContain('data-command="refresh"');
     expect(list).toContain("1 changed");
-    expect(list).toContain("0 local only");
-    expect(list).toContain("0 missing locally");
+    // Zero-count chips are omitted (only nonzero kinds render).
+    expect(list).not.toContain("0 local only");
+    expect(list).not.toContain("0 missing locally");
   });
 
   it("counts mixed local change kinds including deletions", () => {
@@ -336,7 +337,7 @@ describe("openStatusPreviewPanel", () => {
 
     const handler = getMessageHandler();
     expect(handler).toBeTypeOf("function");
-    await handler!({ type: "refresh" });
+    await handler!({ type: "refresh", generation: 1 });
     expect(listStatusPreviewEntries).toHaveBeenCalledTimes(2);
     expect(htmlWrites.some((html) => html.includes("Loading…") && html.includes("disabled"))).toBe(
       true
@@ -356,7 +357,7 @@ describe("openStatusPreviewPanel", () => {
     );
 
     const pending = openStatusPreviewPanel(context(), "local");
-    getMessageHandler()?.({ type: "refresh" });
+    getMessageHandler()?.({ type: "refresh", generation: 1 });
     expect(listStatusPreviewEntries).toHaveBeenCalledTimes(1);
     resolveList([]);
     await pending;
@@ -370,7 +371,7 @@ describe("openStatusPreviewPanel", () => {
     ]);
     await openStatusPreviewPanel(context(), "local");
     expect(htmlWrites.at(-1)).toContain("only when both sides exist");
-    getMessageHandler()?.({ type: "open", syncKey: "cursor-user/settings.json" });
+    getMessageHandler()?.({ type: "open", syncKey: "cursor-user/settings.json", generation: 1 });
     expect(openSyncKeyComparison).toHaveBeenCalledWith(
       "cursor-user/settings.json",
       expect.anything(),
@@ -391,7 +392,7 @@ describe("openStatusPreviewPanel", () => {
       },
     ]);
     await openHistoryFilesPanel(context(), "2026-11-02T00:00:00.000Z");
-    getMessageHandler()?.({ type: "open", syncKey: "cursor-user/settings.json" });
+    getMessageHandler()?.({ type: "open", syncKey: "cursor-user/settings.json", generation: 1 });
     expect(openSyncKeyFile).toHaveBeenCalledWith(
       "cursor-user/settings.json",
       expect.anything()
@@ -400,12 +401,15 @@ describe("openStatusPreviewPanel", () => {
   });
 
   it("opens local-only rows as a single file", async () => {
-    const { getMessageHandler } = stubPanel();
+    const { getMessageHandler, htmlWrites } = stubPanel();
     listStatusPreviewEntries.mockResolvedValue([
       { syncKey: "dot-cursor/skills/foo/SKILL.md", change: "added" },
     ]);
     await openStatusPreviewPanel(context(), "localOnly");
-    getMessageHandler()?.({ type: "open", syncKey: "dot-cursor/skills/foo/SKILL.md" });
+    const lastHtml = htmlWrites.at(-1) ?? "";
+    const generation = Number(/preview-generation" content="(\d+)"/.exec(lastHtml)?.[1] ?? 1);
+    expect(generation, `lastHtml=${lastHtml.slice(0, 200)}`).toBeGreaterThan(0);
+    getMessageHandler()?.({ type: "open", syncKey: "dot-cursor/skills/foo/SKILL.md", generation });
     expect(openSyncKeyFile).toHaveBeenCalledWith(
       "dot-cursor/skills/foo/SKILL.md",
       expect.anything()

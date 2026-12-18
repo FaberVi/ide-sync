@@ -33,7 +33,7 @@ export async function ensureRepoExistsInteractive(
     return {
       ok: false,
       error: {
-        category: "UNKNOWN",
+        category: "REPO_CREATE_DECLINED",
         message: `Repository ${identity} does not exist.`,
         statusCode: 404,
       },
@@ -43,6 +43,17 @@ export async function ensureRepoExistsInteractive(
   const created = await client.createRepository({
     isPrivate: choice === "Create private",
   });
+  if (!created.ok && created.error.statusCode === 422) {
+    // Create race: another actor created the repo between our 404 check
+    // and the create call. If it is visible now, proceed as success.
+    const recheck = await withRetry(() => client.validateAccess());
+    if (recheck.ok) {
+      vscode.window.showInformationMessage(
+        `Repository ${identity} now exists.`
+      );
+      return { ok: true, data: true };
+    }
+  }
   if (!created.ok) {
     logger.appendLine(
       `[${new Date().toISOString()}] Repo create failed: ${created.error.message}`

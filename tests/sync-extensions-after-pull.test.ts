@@ -77,6 +77,8 @@ describe("sync extensions after pull", () => {
 
   afterEach(() => {
     warningSpy.mockRestore();
+    syncRoots.cursorUser = "";
+    syncRoots.dotCursor = "";
     __resetExtensionsAll();
     __resetVscodeCommandsMock();
     __clearMockGlobalConfigKeys(
@@ -213,8 +215,12 @@ describe("sync extensions after pull", () => {
 
     it("installs a local package from the synced vsix instead of the store id", async () => {
       const cursorUser = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-install-"));
+      const dotCursor = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-install-dot-"));
+      try {
+      // Distinct roots: the package must resolve under cursorUser's vsix
+      // root specifically, not merely somewhere in a shared temp dir.
       syncRoots.cursorUser = cursorUser;
-      syncRoots.dotCursor = cursorUser;
+      syncRoots.dotCursor = dotCursor;
       await fs.mkdir(path.join(cursorUser, "vsix"), { recursive: true });
       const vsixPath = path.join(cursorUser, "vsix", "domo.local-1.0.0.vsix");
       await fs.writeFile(vsixPath, "vsix-bytes", "utf-8");
@@ -245,8 +251,68 @@ describe("sync extensions after pull", () => {
       expect(seen).toEqual([
         expect.objectContaining({ scheme: "file", fsPath: vsixPath }),
       ]);
+      } finally {
+        await fs.rm(cursorUser, { recursive: true, force: true });
+        await fs.rm(dotCursor, { recursive: true, force: true });
+      }
+    });
 
-      await fs.rm(cursorUser, { recursive: true, force: true });
+    it("skips a vsix entry whose synced file is missing instead of installing by id", async () => {
+      const cursorUser = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-install-"));
+      try {
+        syncRoots.cursorUser = cursorUser;
+        syncRoots.dotCursor = cursorUser;
+        await fs.mkdir(path.join(cursorUser, "vsix"), { recursive: true });
+        __setShowWarningMessageResult("Install");
+        __setMockGlobalConfig({ "syncExtensions.autoInstall": true });
+        __setExtensionsAll([]);
+
+        await promptAndInstallMissingExtensions(
+          [
+            {
+              id: "domo.local",
+              version: "1.0.0",
+              source: "vsix",
+              package: "vsix/missing.vsix",
+            },
+          ],
+          logger
+        );
+
+        expect(installed).toEqual([]);
+      } finally {
+        await fs.rm(cursorUser, { recursive: true, force: true });
+      }
+    });
+
+    it("skips a vsix entry whose package path escapes the VSIX root", async () => {
+      const cursorUser = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-install-"));
+      try {
+        syncRoots.cursorUser = cursorUser;
+        syncRoots.dotCursor = cursorUser;
+        await fs.mkdir(path.join(cursorUser, "vsix"), { recursive: true });
+        const outside = path.join(cursorUser, "outside.vsix");
+        await fs.writeFile(outside, "escaped-bytes", "utf-8");
+        __setShowWarningMessageResult("Install");
+        __setMockGlobalConfig({ "syncExtensions.autoInstall": true });
+        __setExtensionsAll([]);
+
+        await promptAndInstallMissingExtensions(
+          [
+            {
+              id: "domo.local",
+              version: "1.0.0",
+              source: "vsix",
+              package: "../outside.vsix",
+            },
+          ],
+          logger
+        );
+
+        expect(installed).toEqual([]);
+      } finally {
+        await fs.rm(cursorUser, { recursive: true, force: true });
+      }
     });
   });
 
@@ -264,10 +330,44 @@ describe("sync extensions after pull", () => {
         [{ id: "publisher.other", version: "1.0.0" }],
         logger
       );
-      expect(warningSpy.mock.calls.some((c) => String(c[0]).startsWith("Remove"))).toBe(
+      expect(warningSpy.mock.calls.some((c: unknown[]) => String(c[0]).startsWith("Remove"))).toBe(
         false
       );
       expect(uninstalled).toEqual([]);
+    });
+
+    it("never uninstalls anything for an empty remote list even with autoUninstall on", async () => {
+      __setMockGlobalConfig({
+        "syncExtensions.autoInstall": false,
+        "syncExtensions.autoUninstall": true,
+      });
+      __setExtensionsAll([
+        { id: "publisher.local", packageJSON: { version: "1.0.0" } },
+        { id: "fabervi.cursor-sync", packageJSON: { version: "3.2.0" } },
+      ]);
+
+      await syncExtensionsFromRemoteEntries([], logger);
+
+      expect(uninstalled).toEqual([]);
+    });
+
+    it("never uninstalls this extension itself", async () => {
+      __setMockGlobalConfig({
+        "syncExtensions.autoInstall": false,
+        "syncExtensions.autoUninstall": true,
+      });
+      __setExtensionsAll([
+        { id: "publisher.local", packageJSON: { version: "1.0.0" } },
+        { id: "fabervi.cursor-sync", packageJSON: { version: "3.2.0" } },
+      ]);
+
+      await syncExtensionsFromRemoteEntries(
+        [{ id: "publisher.other", version: "1.0.0" }],
+        logger,
+        { complete: true }
+      );
+
+      expect(uninstalled).toEqual(["publisher.local"]);
     });
 
     it("uninstalls extras without a prompt when autoUninstall is on", async () => {
@@ -281,9 +381,10 @@ describe("sync extensions after pull", () => {
 
       await syncExtensionsFromRemoteEntries(
         [{ id: "publisher.other", version: "1.0.0" }],
-        logger
+        logger,
+        { complete: true }
       );
-      expect(warningSpy.mock.calls.some((c) => String(c[0]).startsWith("Remove"))).toBe(
+      expect(warningSpy.mock.calls.some((c: unknown[]) => String(c[0]).startsWith("Remove"))).toBe(
         false
       );
       expect(uninstalled).toEqual(["publisher.local"]);
@@ -317,6 +418,47 @@ describe("sync extensions after pull", () => {
         "Install",
         "Skip"
       );
+    });
+
+    it("accepts host-specific extensions.json keys (cursor-user and devin-ide)", async () => {
+      __setMockGlobalConfig({ "syncExtensions.autoInstall": false });
+      __setExtensionsAll([]);
+      const store: Record<string, unknown> = {};
+      const context = makeContext(store);
+      await syncExtensionsFromRemoteFiles(
+        context,
+        {
+          "cursor-user/extensions.json": JSON.stringify([
+            { id: "ms-python.python", version: "1.0.0" },
+          ]),
+        },
+        logger
+      );
+      expect(readLastRemoteExtensions(context)).toEqual([
+        { id: "ms-python.python", version: "1.0.0" },
+      ]);
+
+      const { __setAppName, env } = await import("./__mocks__/vscode.js");
+      const previousAppName = env.appName;
+      try {
+        __setAppName("Devin Desktop");
+        const devinStore: Record<string, unknown> = {};
+        const devinContext = makeContext(devinStore);
+        await syncExtensionsFromRemoteFiles(
+          devinContext,
+          {
+            "devin-ide/extensions.json": JSON.stringify([
+              { id: "ms-python.python", version: "2.0.0" },
+            ]),
+          },
+          logger
+        );
+        expect(readLastRemoteExtensions(devinContext)).toEqual([
+          { id: "ms-python.python", version: "2.0.0" },
+        ]);
+      } finally {
+        __setAppName(previousAppName);
+      }
     });
 
     it("does not overwrite the cache when remote JSON is invalid", async () => {

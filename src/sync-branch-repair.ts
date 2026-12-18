@@ -1,9 +1,8 @@
 import { gitCleanFd, gitRevParse, runGit } from "./git-cli.js";
 import { getLogger } from "./diagnostics.js";
 import {
-  HOST_BRANCH_DEVIN,
-  HOST_BRANCH_GROK_BUILD,
-  otherHostSyncBranch,
+  ALL_HOST_BRANCHES,
+  otherHostSyncBranches,
 } from "./remote/destination.js";
 import { throwIfAborted } from "./sync-abort.js";
 
@@ -59,7 +58,7 @@ async function isAncestor(
 }
 
 function repairableHostBranch(branch: string): boolean {
-  return branch === HOST_BRANCH_DEVIN || branch === HOST_BRANCH_GROK_BUILD;
+  return (ALL_HOST_BRANCHES as readonly string[]).includes(branch);
 }
 
 export async function repairUnrelatedBranchIfPreserved(
@@ -82,11 +81,10 @@ export async function repairUnrelatedBranchIfPreserved(
     return false;
   }
 
-  const otherBranch = otherHostSyncBranch(branch);
-  const preservingRefs = [
+  const preservingRefs = otherHostSyncBranches(branch).flatMap((otherBranch) => [
     `refs/heads/${otherBranch}`,
     `refs/remotes/origin/${otherBranch}`,
-  ];
+  ]);
   let preservedBy: string | undefined;
   for (const ref of preservingRefs) {
     if (!(await resolveRefSha(clonePath, ref))) {
@@ -101,14 +99,61 @@ export async function repairUnrelatedBranchIfPreserved(
     return false;
   }
 
+  // Durable local preserve ref first: remote-tracking refs are volatile
+  // (prune/force-push), so they alone must not be the only evidence of the
+  // about-to-be-reset local branch tip. Non-branch namespace (never pushed
+  // by a manual push --all), one ref per branch.
+  const preserveRef = `refs/ide-sync/preserve/${branch}`;
+  await runGit({
+    args: ["update-ref", preserveRef, localSha],
+    cwd: clonePath,
+    pat,
+  });
+  // Status first: if it fails, abort BEFORE cleaning anything.
+  let untrackedCount = 0;
+  try {
+    const untracked = await runGit({
+      args: ["status", "--porcelain", "-uall"],
+      cwd: clonePath,
+      pat,
+    });
+    untrackedCount = untracked.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("??")).length;
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Branch repair for ${branch} aborted before clean: status failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return false;
+  }
+  if (untrackedCount > 0) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Branch repair for ${branch} will clean ${untrackedCount} untracked entr${untrackedCount === 1 ? "y" : "ies"} in the clone worktree`
+    );
+  }
+  // CAS: move the branch ref only if it still points at the checked
+  // localSha. A concurrent move aborts the repair instead of discarding
+  // the new tip with -f.
+  try {
+    await runGit({
+      args: ["update-ref", localRef, originSha, localSha],
+      cwd: clonePath,
+      pat,
+    });
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Branch repair for ${branch} aborted: branch moved concurrently (${err instanceof Error ? err.message : String(err)})`
+    );
+    return false;
+  }
   await gitCleanFd(clonePath);
   await runGit({
-    args: ["checkout", "-f", "-B", branch, `origin/${branch}`],
+    args: ["checkout", "-f", "-B", branch, remoteRef],
     cwd: clonePath,
     pat,
   });
   getLogger().appendLine(
-    `[${new Date().toISOString()}] Repaired unrelated local branch ${branch}: reset to origin/${branch}; previous HEAD ${localSha.slice(0, 12)} is preserved in ${preservedBy}`
+    `[${new Date().toISOString()}] Repaired unrelated local branch ${branch}: reset to ${remoteRef}; previous HEAD ${localSha.slice(0, 12)} is preserved in ${preserveRef} (also reachable via ${preservedBy})`
   );
   return true;
 }

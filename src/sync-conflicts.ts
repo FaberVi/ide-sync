@@ -116,18 +116,54 @@ export function overlayPlanWithResolutions(
   plan: PullReplacePlan,
   resolutions: readonly ResolvedConflict[]
 ): PullReplacePlan {
+  // Fail closed: only an explicit keepRemote may write/delete. A "skip" or
+  // unknown resolution (e.g. a caller that bypassed allConflictsResolved)
+  // is treated exactly like keepLocal, so an undecided conflict can never
+  // silently overwrite the local file.
+  const planKeys = new Set<string>([
+    ...plan.filesToWrite.map((f) => f.syncKey),
+    ...plan.keysToDelete,
+    ...Object.keys(plan.remoteChecksums),
+    ...plan.skillReplace,
+    ...plan.skillDeleteLocalOnly,
+  ]);
+  const wipePrefixes = [...plan.skillReplace, ...plan.skillDeleteLocalOnly];
   const keepLocal = new Set(
     resolutions
-      .filter((row) => row.resolution === "keepLocal")
+      .filter((row) => row.resolution !== "keepRemote")
       .map((row) => row.relativeSyncKey)
+      .filter(
+        (key) =>
+          planKeys.has(key) ||
+          wipePrefixes.some(
+            (prefix) => key === prefix || key.startsWith(`${prefix}/`)
+          )
+      )
   );
   if (keepLocal.size === 0) {
     return plan;
   }
+  const underKeepLocalPrefix = (prefix: string): boolean =>
+    [...keepLocal].some((key) => key === prefix || key.startsWith(`${prefix}/`));
+  const remoteChecksums = { ...plan.remoteChecksums };
+  for (const key of keepLocal) {
+    delete remoteChecksums[key];
+  }
   return {
     ...plan,
+    remoteChecksums,
     filesToWrite: plan.filesToWrite.filter((file) => !keepLocal.has(file.syncKey)),
     keysToDelete: plan.keysToDelete.filter((key) => !keepLocal.has(key)),
+    // Defense in depth: a skill replace clears the whole folder first, so
+    // keeping one local file under a wipe prefix must keep the wipe (and
+    // the local-only delete wipe) from destroying it. Today resolutions
+    // only exist in preserveLocalOnly mode where planCloneToCursor already
+    // empties both wipe lists, but the overlay must stay safe for any
+    // mirror-shaped plan a future wiring change could pass it.
+    skillReplace: plan.skillReplace.filter((prefix) => !underKeepLocalPrefix(prefix)),
+    skillDeleteLocalOnly: plan.skillDeleteLocalOnly.filter(
+      (prefix) => !underKeepLocalPrefix(prefix)
+    ),
   };
 }
 
@@ -170,7 +206,10 @@ export function resolutionsFromMap(
 export function keepLocalKeysFromResolutions(
   resolutions: readonly ResolvedConflict[]
 ): string[] {
+  // Aligned with the fail-closed overlay: anything not explicitly
+  // keepRemote is treated as kept local (skip/unknown included), so the
+  // previous base checksum is restored for exactly the blocked set.
   return resolutions
-    .filter((row) => row.resolution === "keepLocal")
+    .filter((row) => row.resolution !== "keepRemote")
     .map((row) => row.relativeSyncKey);
 }

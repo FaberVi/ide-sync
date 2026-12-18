@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,9 +13,68 @@ const isPushLockedMock = vi.hoisted(() => vi.fn().mockReturnValue(false));
 const isPullLockedMock = vi.hoisted(() => vi.fn().mockReturnValue(false));
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
+const manifestGate = vi.hoisted(() => ({
+  mode: "valid" as "valid" | "enoent" | "malformed" | "wronghost" | "nonobject",
+}));
 vi.mock("node:fs/promises", () => ({
-  readFile: vi.fn().mockResolvedValue(Buffer.from("content")),
+  readFile: vi.fn().mockImplementation(async (p: unknown) => {
+    if (String(p).endsWith("manifest.json")) {
+      if (manifestGate.mode === "enoent") {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      if (manifestGate.mode === "malformed") {
+        return Buffer.from("this is not json");
+      }
+      if (manifestGate.mode === "nonobject") {
+        return Buffer.from("42");
+      }
+      if (manifestGate.mode === "wronghost") {
+        return Buffer.from(
+          JSON.stringify({ schemaVersion: 1, host: "devin", files: {} })
+        );
+      }
+      return Buffer.from(
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+    }
+    return Buffer.from("content");
+  }),
   writeFile: vi.fn().mockResolvedValue(undefined),
+  open: vi.fn().mockImplementation(async (p: unknown) => {
+    const read = vi.fn().mockImplementation(async (target: unknown) => {
+      if (String(target).endsWith("manifest.json")) {
+        if (manifestGate.mode === "enoent") {
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        }
+        if (manifestGate.mode === "malformed") {
+          return Buffer.from("this is not json");
+        }
+        if (manifestGate.mode === "nonobject") {
+          return Buffer.from("42");
+        }
+        if (manifestGate.mode === "wronghost") {
+          return Buffer.from(
+            JSON.stringify({ schemaVersion: 1, host: "devin", files: {} })
+          );
+        }
+        return Buffer.from(
+          JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+        );
+      }
+      return Buffer.from("content");
+    });
+    return {
+      stat: async () => ({ isFile: () => true, isSymbolicLink: () => false }),
+      readFile: async () => read(p),
+      close: async () => undefined,
+    };
+  }),
+  lstat: vi.fn().mockImplementation(async (p: unknown) => {
+    if (String(p).endsWith("manifest.json") && manifestGate.mode === "enoent") {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+    return { isSymbolicLink: () => false, isFile: () => true, isDirectory: () => true };
+  }),
   mkdir: vi.fn().mockResolvedValue(undefined),
   stat: vi.fn().mockResolvedValue({ isDirectory: () => true, isFile: () => true, size: 100 }),
   readdir: vi.fn().mockResolvedValue([]),
@@ -68,12 +128,15 @@ function extensionVersion(): string {
 
 describe("scheduler", () => {
   beforeEach(() => {
+    manifestGate.mode = "valid";
     vi.useFakeTimers();
     vi.resetModules();
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+    manifestGate.mode = "valid";
   });
 
   it("does not start when schedule.enabled is false", async () => {
@@ -90,17 +153,24 @@ describe("scheduler", () => {
       update: async () => {},
     } as ReturnType<typeof vscode.workspace.getConfiguration>);
 
-    const { startScheduler, stopScheduler } = await import("../src/scheduler.js");
-    const context = {
-      globalStorageUri: { fsPath: "/tmp/test" },
-      secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose: () => {} }) },
-      subscriptions: [],
-    } as unknown as import("vscode").ExtensionContext;
+    const pushModule = await import("../src/push.js");
+    const pushSpy = vi.spyOn(pushModule, "executePush").mockResolvedValue(true);
+    const { startScheduler, stopScheduler, scheduledSyncActionResolver } =
+      await import("../src/scheduler.js");
+    const resolveSpy = vi
+      .spyOn(scheduledSyncActionResolver, "determineSyncAction")
+      .mockResolvedValue({ action: "push" });
 
-    startScheduler(context);
-
-    vi.advanceTimersByTime(120_000);
-    stopScheduler();
+    startScheduler(mockContext());
+    try {
+      // Well past jitter + the 30-minute interval: a started scheduler
+      // would have ticked at least once.
+      await vi.advanceTimersByTimeAsync(31 * 60 * 1000);
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(pushSpy).not.toHaveBeenCalled();
+    } finally {
+      stopScheduler();
+    }
   });
 
   it("enforces minimum interval of 30 seconds", async () => {
@@ -155,33 +225,93 @@ describe("scheduler", () => {
       get: (key: string) => {
         if (key === "schedule.enabled") return true;
         if (key === "schedule.interval") return 5;
-        if (key === "schedule.intervalUnit") return "minutes";
+        if (key === "schedule.intervalUnit") return "seconds";
         return undefined;
       },
       has: () => true,
-      inspect: () => undefined,
+      inspect: (key: string) =>
+        key === "schedule.interval" ? { globalValue: 5 } : undefined,
       update: async () => {},
     } as ReturnType<typeof vscode.workspace.getConfiguration>);
 
     vi.spyOn(Math, "random").mockReturnValue(0);
+    const pushModule = await import("../src/push.js");
+    const pushSpy = vi.spyOn(pushModule, "executePush").mockResolvedValue(true);
+    const { startScheduler, stopScheduler, scheduledSyncActionResolver } =
+      await import("../src/scheduler.js");
+    vi.spyOn(scheduledSyncActionResolver, "determineSyncAction").mockResolvedValue({
+      action: "push",
+    });
 
-    const { startScheduler, stopScheduler } = await import("../src/scheduler.js");
-    const context = {
-      globalStorageUri: { fsPath: "/tmp/test" },
-      secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose: () => {} }) },
-      subscriptions: [],
-    } as unknown as import("vscode").ExtensionContext;
+    startScheduler(mockContext());
+    try {
+      // Prove the timer is live first: immediate tick + clamped 30s tick.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pushSpy).toHaveBeenCalledTimes(2);
 
-    startScheduler(context);
-    stopScheduler();
+      stopScheduler();
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      expect(pushSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      stopScheduler();
+    }
+  });
 
-    vi.advanceTimersByTime(10 * 60 * 1000);
+  it("stops itself when the schedule is disabled after being enabled", async () => {
+    const vscode = await import("vscode");
+    let enabled = true;
+    vi.spyOn(vscode.workspace, "getConfiguration").mockReturnValue({
+      get: (key: string) => {
+        if (key === "schedule.enabled") return enabled;
+        if (key === "schedule.interval") return 5;
+        if (key === "schedule.intervalUnit") return "seconds";
+        return undefined;
+      },
+      has: () => true,
+      inspect: (key: string) =>
+        key === "schedule.interval" ? { globalValue: 5 } : undefined,
+      update: async () => {},
+    } as ReturnType<typeof vscode.workspace.getConfiguration>);
+
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const pushModule = await import("../src/push.js");
+    const pushSpy = vi.spyOn(pushModule, "executePush").mockResolvedValue(true);
+    const { startScheduler, stopScheduler, scheduledSyncActionResolver } =
+      await import("../src/scheduler.js");
+    vi.spyOn(scheduledSyncActionResolver, "determineSyncAction").mockResolvedValue({
+      action: "push",
+    });
+
+    startScheduler(mockContext());
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+
+      // Flip the setting off: the next tick must stop the timer for good.
+      enabled = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      expect(pushSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      stopScheduler();
+    }
   });
 });
 
 describe("determineSyncAction", () => {
   beforeEach(() => {
+    manifestGate.mode = "valid";
     vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    manifestGate.mode = "valid";
   });
 
   function context(): import("vscode").ExtensionContext {
@@ -202,8 +332,11 @@ describe("determineSyncAction", () => {
     vi.spyOn(vscode.workspace, "getConfiguration").mockReturnValue({
       get: (key: string) => {
         if (key === "destination.repo") return repo;
-        if (key === "destination.branch") return "main";
-        if (key === "destination.path") return "cursor-sync";
+        // Deliberately divergent from the clone identity in mockClone
+        // (main/cursor-sync): determineSyncAction must use the CLONE
+        // identity, and identical fixtures cannot catch it using settings.
+        if (key === "destination.branch") return "settings-branch";
+        if (key === "destination.path") return "settings-path";
         return undefined;
       },
       has: () => true,
@@ -296,6 +429,13 @@ describe("determineSyncAction", () => {
     });
     const { determineSyncAction } = await import("../src/scheduler.js");
     expect(await determineSyncAction(context())).toEqual({ action: "none" });
+    // Branch must come from the clone identity ("main"), not the divergent
+    // settings destination ("settings-branch" from mockRepoConfig).
+    const cloneModule = await import("../src/sync-clone.js");
+    const relationMock = cloneModule.relationToOrigin as unknown as {
+      mock: { calls: unknown[][] };
+    };
+    expect(relationMock.mock.calls).toContainEqual(["/tmp/clone", "main"]);
   });
 
   it("returns pull when origin is ahead", async () => {
@@ -339,6 +479,46 @@ describe("determineSyncAction", () => {
       completedFileSync: false,
       nested: false,
     });
+    const { determineSyncAction } = await import("../src/scheduler.js");
+    expect(await determineSyncAction(context())).toEqual({ action: "push" });
+  });
+
+  it("returns error when the clone manifest is unparsable", async () => {
+    await mockClone({ relation: "equal", completedFileSync: true });
+    manifestGate.mode = "malformed";
+    const { determineSyncAction } = await import("../src/scheduler.js");
+    const result = await determineSyncAction(context());
+    expect(result.action).toBe("error");
+    expect(result.action === "error" ? result.reason : "").toContain("unparsable");
+  });
+
+  it("returns error when the clone manifest belongs to another host", async () => {
+    await mockClone({ relation: "equal", completedFileSync: true });
+    manifestGate.mode = "wronghost";
+    const { determineSyncAction } = await import("../src/scheduler.js");
+    const result = await determineSyncAction(context());
+    expect(result.action).toBe("error");
+    expect(result.action === "error" ? result.reason : "").toContain("devin");
+  });
+
+  it("returns error when the clone manifest is non-object JSON", async () => {
+    await mockClone({ relation: "equal", completedFileSync: true });
+    manifestGate.mode = "nonobject";
+    const { determineSyncAction } = await import("../src/scheduler.js");
+    const result = await determineSyncAction(context());
+    expect(result.action).toBe("error");
+    expect(result.action === "error" ? result.reason : "").toContain("malformed");
+  });
+
+  it("proceeds when the clone manifest is missing (ENOENT treated as fresh clone)", async () => {
+    await mockClone({
+      relation: "equal",
+      local: { "cursor-user/settings.json": "local" },
+      clone: {},
+      completedFileSync: false,
+      nested: false,
+    });
+    manifestGate.mode = "enoent";
     const { determineSyncAction } = await import("../src/scheduler.js");
     expect(await determineSyncAction(context())).toEqual({ action: "push" });
   });

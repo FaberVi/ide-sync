@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
+import { Buffer } from "node:buffer";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import * as crypto from "node:crypto";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
@@ -77,20 +78,32 @@ describe("packaging", () => {
   });
 
   it("sets correct manifest metadata", async () => {
-    const { packageFiles } = await import("../src/packaging.js");
+    const { packageFiles, computeMachineId } = await import("../src/packaging.js");
     await fs.mkdir(tmpDir, { recursive: true });
 
     const filePath = path.join(tmpDir, "test.json");
     await fs.writeFile(filePath, "{}");
 
     const files = [{ absolutePath: filePath, relativeSyncKey: "cursor-user/test.json" }];
+    const before = Date.now();
     const { manifest } = await packageFiles(files, "my-profile");
+    const after = Date.now();
 
     expect(manifest.schemaVersion).toBe(1);
     expect(manifest.syncProfileName).toBe("my-profile");
     expect(manifest.sourceOS).toBe(process.platform);
-    expect(manifest.sourceMachineId).toMatch(/^[a-f0-9]{64}$/);
-    expect(manifest.createdAt).toBeTruthy();
+    // Independent recomputation of the documented derivation (not the
+    // same exported function under test).
+    const expectedMachineId = crypto
+      .createHash("sha256")
+      .update(`${os.hostname()}:${os.userInfo().username}`)
+      .digest("hex");
+    expect(manifest.sourceMachineId).toBe(expectedMachineId);
+    expect(manifest.sourceMachineId).toBe(computeMachineId());
+    const createdAtMs = Date.parse(manifest.createdAt);
+    expect(Number.isNaN(createdAtMs)).toBe(false);
+    expect(createdAtMs).toBeGreaterThanOrEqual(before);
+    expect(createdAtMs).toBeLessThanOrEqual(after);
   });
 
   it("records correct sizeBytes", async () => {

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
@@ -47,6 +48,7 @@ describe("detectIntentionalDeletions", () => {
         localChecksums: { [RULE]: "base" },
         localHashes: {},
         cloneChecksums: { [RULE]: "remote" },
+        enumerationComplete: true,
       })
     ).toEqual([RULE]);
   });
@@ -129,6 +131,17 @@ describe("omitIntentionalDeletions", () => {
       RULE,
     ]);
     expect(next.skillReplace).toEqual([]);
+    expect(next.keysToDelete).toEqual(["dot-cursor/skills/other/SKILL.md"]);
+    expect(next.skillDeleteLocalOnly).toEqual(["dot-cursor/skills/local-only"]);
+  });
+
+  it("drops overlapping keysToDelete and skill prefixes for deleted keys", () => {
+    const withDeletes: PullReplacePlan = {
+      ...plan([SKILL], []),
+      keysToDelete: ["dot-cursor/skills/other/SKILL.md", SKILL],
+      skillDeleteLocalOnly: ["dot-cursor/skills/local-only", "dot-cursor/skills/foo"],
+    };
+    const next = omitIntentionalDeletions(withDeletes, [SKILL]);
     expect(next.keysToDelete).toEqual(["dot-cursor/skills/other/SKILL.md"]);
     expect(next.skillDeleteLocalOnly).toEqual(["dot-cursor/skills/local-only"]);
   });
@@ -232,6 +245,7 @@ describe("empty-folder expansion", () => {
       localHashes: {},
       localKeys: [],
       cloneChecksums: { [SKILL]: "remote", [notes]: "new" },
+      enumerationComplete: true,
     });
     expect(first).toEqual([SKILL, notes]);
     expect(

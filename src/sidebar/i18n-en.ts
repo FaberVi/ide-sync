@@ -13,18 +13,18 @@ export const EN: Record<MessageKey, string> = {
   pull: "Pull",
   resetToRemote: "Reset to remote",
   resetToRemoteHint:
-    "Discard local clone commits and replace synced Grok Build files with origin",
+    "Discard local clone commits and replace synced {product} files with origin",
   openSyncClone: "Open clone",
   openSyncCloneHint: "Reveal the local git clone in the file manager to inspect or fix it by hand",
   syncNowHint:
     "If origin is ahead, fast-forward like git and keep local-only files; otherwise push. Conflicts open in an editor tab.",
-  pushHint: "Copy Grok Build settings and ~/.cursor assets into the local clone and git push",
+  pushHint: "Copy {product} settings and agent assets into the local clone and git push",
   pullHint:
-    "Fast-forward the clone and mirror synced Grok Build folders from it (deletes local-only synced files)",
-  openCursorFolder: "Grok Build folder",
+    "Fast-forward the clone and mirror synced {product} folders from it (deletes local-only synced files)",
+  openCursorFolder: "{product} folder",
   openCursorFolderHint:
-    "Open ~/.cursor in the file manager (skills, hooks, MCP, subagents). Use the command palette for settings.json (Grok Build User).",
-  openCursorFolderPick: "Which Grok Build data folder should be opened?",
+    "Open the {product} agent data folder in the file manager (skills, hooks, MCP, subagents). Use the command palette for settings.json ({product} User).",
+  openCursorFolderPick: "Which {product} data folder should be opened?",
   openCursorFolderDotCursor: "~/.cursor — skills, hooks, MCP, subagents",
   openCursorFolderUser: "Grok Build User — settings.json, keybindings, snippets",
   stopSyncHint: "Cancel this run and restore local files changed during the in-flight sync",
@@ -79,7 +79,7 @@ export const EN: Record<MessageKey, string> = {
   hostBranchHint:
     "The next Push or Sync Now moves this IDE onto {branch}. Until then, pull and scheduled sync stay on the saved branch. The folder already in the repository stays where it is.",
   migrateMainConfirm:
-    "IDE Sync will copy main onto {host}, create an empty {other} branch, delete main, and clone again on this computer. This cannot be undone.",
+    "IDE Sync will copy main onto {host}, create empty branch(es) for {other}, delete main, and clone again on this computer. This cannot be undone.",
   migrateMainProceed: "Move and delete main",
   migrateNotAligned:
     "The local clone is not an exact copy of origin/main, so the branch move waits. main was not changed. Sync continues on the saved branch.",
@@ -104,6 +104,7 @@ export const EN: Record<MessageKey, string> = {
   clear: "Clear",
   loading: "Loading…",
   bootLoading: "Loading",
+  sidebarLoadFailed: "IDE Sync sidebar failed to load.",
   timeJustNow: "just now",
   timeMinutesAgo: "{n}m ago",
   timeHoursAgo: "{n}h ago",
@@ -170,6 +171,7 @@ export const EN: Record<MessageKey, string> = {
   historyCountCreated: "{n} added",
   historyCountUpdated: "{n} updated",
   historyCountDeleted: "{n} deleted",
+  historyCountFiles: "{n} file(s)",
   fileChangeIncoming: "Incoming",
   syncTabBadge: "!",
   conflictsPendingReopen: "{n} conflict(s) waiting — reopen tab",
@@ -184,6 +186,11 @@ export const EN: Record<MessageKey, string> = {
   thisMachine: "This machine",
   repository: "Repository",
   fileMissing: "File missing",
+  fileOutsideSyncRoots: "Linked file outside the sync folders: {path}",
+  conflictFileEmpty: "Empty file",
+  conflictFileUnreadable: "Could not read this file",
+  invalidDestinationRepo:
+    "Invalid repository. Enter owner/name or a github.com URL, then try again.",
   binaryOrTooLarge: "Binary or too large — choose the whole version.",
   conflictBothModified: "Both modified",
   conflictDeletedRemote: "Deleted on remote",
@@ -236,6 +243,8 @@ export const EN: Record<MessageKey, string> = {
     "Force unlock is only available on Windows. Close other apps using the folder, then retry.",
   pathLockStopped: "Stopped: {processes}. Retrying removal…",
   pathLockStopFailed: "Could not stop the listed processes. Close them manually and retry.",
+  pathLockTargetTooShallow:
+    "That path is too close to a drive root for IDE Sync to scan for locking processes. Close other apps using it, then retry.",
   syncConfirmWaitingReview: "Review sync in the editor tab…",
   syncConfirmWaitingConflicts: "Resolve conflicts in the editor tab…",
   resolvedCount: "{k}/{n} resolved",

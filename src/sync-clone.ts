@@ -19,7 +19,7 @@ import {
   parseOwnerRepo,
   readDestinationSettings,
 } from "./remote/destination.js";
-import { getLogger, loadSyncState, saveSyncState } from "./diagnostics.js";
+import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { repairUnrelatedBranchIfPreserved } from "./sync-branch-repair.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
 
@@ -76,18 +76,17 @@ export async function clearCompletedFileSyncOnIdentityChange(
   context: vscode.ExtensionContext,
   identity: RepoIdentity
 ): Promise<void> {
-  const state = await loadSyncState(context);
-  if (!state) {
-    return;
-  }
   const nextKey = cloneIdentityKey(identity);
-  if (state.cloneIdentity && state.cloneIdentity !== nextKey) {
-    await saveSyncState(context, {
-      ...state,
-      completedFileSync: false,
-      cloneIdentity: undefined,
-    });
-  }
+  await mutateSyncState(context, (state) => {
+    if (state && state.cloneIdentity && state.cloneIdentity !== nextKey) {
+      return {
+        ...state,
+        completedFileSync: false,
+        cloneIdentity: undefined,
+      };
+    }
+    return undefined;
+  });
 }
 
 async function dirExists(p: string): Promise<boolean> {
@@ -165,7 +164,7 @@ export async function checkoutBranch(
   }
   if (await refExists(clonePath, `refs/remotes/origin/${branch}`)) {
     await runGit({
-      args: ["checkout", "-B", branch, `origin/${branch}`],
+      args: ["checkout", "-B", branch, `refs/remotes/origin/${branch}`],
       cwd: clonePath,
       pat,
     });
@@ -215,9 +214,16 @@ export async function relationToOrigin(
   const head = await currentHeadSha(clonePath);
   let originSha: string | undefined;
   try {
-    originSha = await gitRevParse(clonePath, `origin/${branch}`);
-  } catch {
-    originSha = undefined;
+    originSha = await gitRevParse(clonePath, `refs/remotes/origin/${branch}`);
+  } catch (err) {
+    // Only a genuinely missing ref reads as "no origin": abort/timeout/
+    // corrupt-object failures propagate instead of masquerading as
+    // ahead/behind/empty verdicts callers may act destructively on.
+    if (err instanceof GitError && err.code === 128) {
+      originSha = undefined;
+    } else {
+      throw err;
+    }
   }
 
   if (!head && !originSha) {
@@ -236,12 +242,17 @@ export async function relationToOrigin(
   let base: string;
   try {
     const result = await runGit({
-      args: ["merge-base", "HEAD", `origin/${branch}`],
+      args: ["merge-base", "HEAD", `refs/remotes/origin/${branch}`],
       cwd: clonePath,
     });
     base = result.stdout.trim();
-  } catch {
-    return "diverged";
+  } catch (err) {
+    // merge-base exits 1 with no merge base (genuinely diverged); every
+    // other failure (abort, timeout, corrupt) propagates.
+    if (err instanceof GitError && err.code === 1) {
+      return "diverged";
+    }
+    throw err;
   }
 
   if (base === originSha) {
@@ -257,22 +268,119 @@ export async function relationToOrigin(
  * Replay local commits (such as a deletion commit) onto origin.
  * On conflict the rebase is aborted and the clone is left on the pre-rebase commit.
  */
-export async function rebaseOntoOrigin(clonePath: string, branch: string): Promise<void> {
+/** Git identity values interpolated into `-c user.name/email=` must be
+ * present and free of control characters / angle brackets. */
+export function assertGitIdentity(identity: {
+  userName: string;
+  userEmail: string;
+}): void {
+  for (const [label, value] of [
+    ["userName", identity.userName],
+    ["userEmail", identity.userEmail],
+  ] as const) {
+    if (
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      /[\u0000-\u001f\u007f<>]/.test(value)
+    ) {
+      throw new Error(`Invalid git ${label} for IDE Sync commits`);
+    }
+  }
+}
+
+export async function rebaseOntoOrigin(
+  clonePath: string,
+  branch: string,
+  identity: { userName: string; userEmail: string }
+): Promise<void> {
+  assertGitIdentity(identity);
   throwIfAborted();
+  const preRebaseHead = await gitRevParse(clonePath, "HEAD").catch(() => undefined);
   try {
     await runGit({
-      args: ["rebase", `origin/${branch}`],
+      args: [
+        "-c",
+        `user.name=${identity.userName}`,
+        "-c",
+        `user.email=${identity.userEmail}`,
+        // Extension commits are deliberately unsigned: a user-level
+        // commit.gpgsign=true would otherwise make every sync commit
+        // fail (or hang) on machines without a signing key configured.
+        "-c",
+        "commit.gpgsign=false",
+        "rebase",
+        `refs/remotes/origin/${branch}`,
+      ],
       cwd: clonePath,
     });
   } catch (err) {
-    try {
-      await runGit({ args: ["rebase", "--abort"], cwd: clonePath });
-    } catch {
-      // not in a rebase
+    // Abort cleanup must run even when the failure cause is cancellation
+    // (allowWhenAborted), and its own failure must surface instead of
+    // being swallowed: reset --hard alone leaves sequencer state behind.
+    // Only attempt cleanup when rebase state actually exists.
+    let abortNote = "";
+    const rebaseStateExists = [
+      path.join(clonePath, ".git", "rebase-merge"),
+      path.join(clonePath, ".git", "rebase-apply"),
+    ];
+    let hasRebaseState = false;
+    for (const candidate of rebaseStateExists) {
+      try {
+        await fs.access(candidate);
+        hasRebaseState = true;
+        break;
+      } catch {
+        // not present
+      }
+    }
+    if (hasRebaseState) {
+      try {
+        await runGit({
+          args: ["rebase", "--abort"],
+          cwd: clonePath,
+          allowWhenAborted: true,
+        });
+      } catch (abortErr) {
+        const abortMessage =
+          abortErr instanceof Error ? abortErr.message : String(abortErr);
+        try {
+          await runGit({
+            args: ["rebase", "--quit"],
+            cwd: clonePath,
+            allowWhenAborted: true,
+          });
+          // --quit drops sequencer state but leaves HEAD wherever the
+          // replay stopped: verify against the pre-rebase HEAD and put
+          // it back, so the next run never mistakes a moved HEAD for a
+          // healthy clone. Unverifiable HEAD (before or after) is
+          // reported loudly instead of passing silently.
+          let quitNote = `rebase --abort failed (${abortMessage}); sequencer cleared with --quit`;
+          if (!preRebaseHead) {
+            quitNote += `; WARNING: pre-rebase HEAD could not be read, so HEAD position after --quit is unverified — verify the clone HEAD before relying on it`;
+          } else {
+            const headAfterQuit = await gitRevParse(clonePath, "HEAD").catch(() => undefined);
+            if (headAfterQuit !== preRebaseHead) {
+              try {
+                await runGit({
+                  args: ["reset", "--hard", preRebaseHead],
+                  cwd: clonePath,
+                  allowWhenAborted: true,
+                });
+                quitNote += `; HEAD had moved during the failed replay and was reset to the pre-rebase commit`;
+              } catch {
+                quitNote += `; WARNING: HEAD moved during the failed replay and the restore reset failed — reset the clone before relying on it`;
+              }
+            }
+          }
+          abortNote = ` (WARNING: ${quitNote})`;
+        } catch (quitErr) {
+          abortNote = ` (WARNING: rebase cleanup failed: abort: ${abortMessage}; quit: ${quitErr instanceof Error ? quitErr.message : String(quitErr)}; the clone may be left mid-rebase)`;
+        }
+      }
     }
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Local deletions could not be replayed onto origin (${message}). Nothing was pushed.`
+      `Local deletions could not be replayed onto origin (${message}). Nothing was pushed.${abortNote}`
     );
   }
 }
@@ -292,7 +400,7 @@ export async function ffMergeFromOrigin(
     );
   }
   await runGit({
-    args: ["merge", "--ff-only", `origin/${branch}`],
+    args: ["merge", "--ff-only", `refs/remotes/origin/${branch}`],
     cwd: clonePath,
   });
 }
@@ -303,7 +411,7 @@ export async function resetHardToOrigin(
   pat: string
 ): Promise<void> {
   await fetchOrigin(clonePath, pat);
-  await gitResetHard(clonePath, `origin/${branch}`);
+  await gitResetHard(clonePath, `refs/remotes/origin/${branch}`);
   await gitCleanFd(clonePath);
 }
 
@@ -426,14 +534,11 @@ export async function ensureSyncClone(
       );
       await fs.rm(clonePath, { recursive: true, force: true });
     }
-    const state = await loadSyncState(context);
-    if (state?.completedFileSync) {
-      await saveSyncState(context, {
-        ...state,
-        completedFileSync: false,
-        cloneIdentity: undefined,
-      });
-    }
+    await mutateSyncState(context, (state) =>
+      state?.completedFileSync
+        ? { ...state, completedFileSync: false, cloneIdentity: undefined }
+        : undefined
+    );
     if (empty) {
       await initEmptyClone(clonePath, identity);
       return { clonePath, identity, empty: true };
@@ -460,6 +565,7 @@ export async function commitCloneChanges(options: {
   userName: string;
   userEmail: string;
 }): Promise<boolean> {
+  assertGitIdentity(options);
   throwIfAborted();
   await runGit({
     args: ["add", "-A", "--", options.basePath],
@@ -480,6 +586,10 @@ export async function commitCloneChanges(options: {
       `user.name=${options.userName}`,
       "-c",
       `user.email=${options.userEmail}`,
+      // Unsigned on purpose (see rebaseOntoOrigin): user-level
+      // commit.gpgsign=true must not break or hang sync commits.
+      "-c",
+      "commit.gpgsign=false",
       "commit",
       "-m",
       message,
@@ -563,11 +673,336 @@ export async function restorePendingCloneResetIfAny(
     getLogger().appendLine(
       `[${new Date().toISOString()}] Restored clone to pending SHA ${marker.sha}`
     );
+    await clearPendingCloneReset(context);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const permanent =
+      /unknown revision|bad object|does not exist|not a git repository/i.test(msg);
     getLogger().appendLine(
-      `[${new Date().toISOString()}] Pending clone reset failed: ${msg}`
+      `[${new Date().toISOString()}] Pending clone reset failed: ${msg}${permanent ? " (permanent; clearing marker)" : " (marker kept for next activation)"}`
     );
+    if (permanent) {
+      await clearPendingCloneReset(context);
+    }
   }
-  await clearPendingCloneReset(context);
+}
+
+/**
+ * Staged-deletion recovery marker: written when a Sync Now run aborts (or a
+ * compensating clone reset fails) after deletions were staged as a commit
+ * ahead of origin. Every trigger replays it through
+ * replayStagedAbortMarkerIfNeeded before touching the clone with a push,
+ * so the phantom commit can never be published by a later manual/scheduled
+ * operation that never saw the abort.
+ */
+export const STAGED_ABORT_MARKER_KEY = "ideSync.stagedAbortMarker";
+
+export type StagedAbortMarker = {
+  clonePath: string;
+  /** Full SHA the clone must reset to (the pre-stage commit). */
+  preSha: string;
+  /** Full SHA of the staged-deletion commit itself, when resolvable. */
+  phantomSha?: string;
+  branch?: string;
+  basePath?: string;
+  owner?: string;
+  repo?: string;
+};
+
+const STAGED_SHA_RE = /^[0-9a-f]{40,64}$/i;
+
+function sameSha(a?: string, b?: string): boolean {
+  return Boolean(a && b) && a!.toLowerCase() === b!.toLowerCase();
+}
+
+export async function persistStagedAbortMarker(
+  context: vscode.ExtensionContext,
+  staged: { clonePath: string; preSha: string; branch: string }
+): Promise<boolean> {
+  const logger = getLogger();
+  if (!STAGED_SHA_RE.test(staged.preSha)) {
+    logger.appendLine(
+      `[${new Date().toISOString()}] ERROR: refusing to persist staged-abort marker with non-SHA preSha '${staged.preSha}' for ${staged.clonePath}`
+    );
+    return false;
+  }
+  let phantomSha: string | undefined;
+  try {
+    phantomSha = await gitRevParse(staged.clonePath, "HEAD");
+  } catch {
+    phantomSha = undefined;
+  }
+  let identity: RepoIdentity | undefined;
+  try {
+    identity = await loadRepoIdentity(context);
+  } catch {
+    identity = undefined;
+  }
+  const marker: StagedAbortMarker = {
+    clonePath: staged.clonePath,
+    preSha: staged.preSha,
+    phantomSha: phantomSha && STAGED_SHA_RE.test(phantomSha) ? phantomSha : undefined,
+    branch: identity?.branch ?? staged.branch,
+    basePath: identity?.basePath,
+    owner: identity?.owner,
+    repo: identity?.repo,
+  };
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await context.globalState.update(STAGED_ABORT_MARKER_KEY, marker);
+      return true;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  logger.appendLine(
+    `[${new Date().toISOString()}] ERROR: could not persist staged-abort marker for ${staged.clonePath}: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+  );
+  return false;
+}
+
+export async function clearStagedAbortMarker(
+  context: vscode.ExtensionContext,
+  expected?: { clonePath: string; preSha: string; branch?: string }
+): Promise<void> {
+  const logger = getLogger();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (expected) {
+        const current =
+          context.globalState.get<StagedAbortMarker>(STAGED_ABORT_MARKER_KEY);
+        if (
+          !current ||
+          current.clonePath !== expected.clonePath ||
+          !sameSha(current.preSha, expected.preSha) ||
+          (expected.branch && current.branch && current.branch !== expected.branch)
+        ) {
+          return;
+        }
+      }
+      await context.globalState.update(STAGED_ABORT_MARKER_KEY, undefined);
+      if (context.globalState.get(STAGED_ABORT_MARKER_KEY) === undefined) {
+        return;
+      }
+    } catch (err) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Staged-abort marker clear failed (attempt ${attempt + 1}): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+  logger.appendLine(
+    `[${new Date().toISOString()}] ERROR: staged-abort marker could not be cleared for ${expected?.clonePath ?? "unknown clone"}`
+  );
+}
+
+function isMissingObjectError(err: unknown): boolean {
+  const text = err instanceof Error ? `${err.message} ${err instanceof GitError ? err.stderr : ""}` : String(err);
+  return /unknown revision|bad object|ambiguous argument|invalid object/i.test(text);
+}
+
+/**
+ * Replay a pending staged-abort clone reset before any push-bearing sync
+ * touches the clone. Returns "stop" when the run must not proceed (marker
+ * malformed, identity unresolvable, HEAD diverged, reset failed, or a
+ * transient git error) — the marker is kept for the next attempt.
+ */
+export async function replayStagedAbortMarkerIfNeeded(
+  context: vscode.ExtensionContext
+): Promise<"proceeded" | "stop"> {
+  const logger = getLogger();
+  const marker =
+    context.globalState.get<StagedAbortMarker>(STAGED_ABORT_MARKER_KEY);
+  if (marker === undefined) {
+    return "proceeded";
+  }
+  const shapeValid =
+    Boolean(marker) &&
+    typeof marker.clonePath === "string" &&
+    marker.clonePath.length > 0 &&
+    typeof marker.preSha === "string" &&
+    STAGED_SHA_RE.test(marker.preSha);
+  if (!shapeValid) {
+    logger.appendLine(
+      `[${new Date().toISOString()}] ERROR: staged-abort marker is malformed; refusing to sync until it is inspected (marker kept)`
+    );
+    return "stop";
+  }
+  const clonePathNow = getSyncClonePath(context);
+  let identity: RepoIdentity | undefined;
+  try {
+    identity = await loadRepoIdentity(context);
+  } catch {
+    identity = undefined;
+  }
+  const legacy = !marker.owner && !marker.repo && !marker.basePath;
+  const identityMatches =
+    Boolean(identity) &&
+    // Legacy markers carry only clonePath+preSha(+branch): the path match
+    // alone lets a branch switch on the same clone replay another line's
+    // preSha. A legacy marker WITHOUT a branch is unverifiable identity
+    // (it takes the mismatch path below, where only HEAD===preSha can
+    // clear it; anything else stops).
+    (legacy
+      ? Boolean(marker.branch) && marker.branch === identity!.branch
+      : marker.owner === identity!.owner &&
+        marker.repo === identity!.repo &&
+        marker.branch === identity!.branch &&
+        marker.basePath === identity!.basePath);
+  if (marker.clonePath !== clonePathNow || !identityMatches) {
+    // Foreign means a different REPOSITORY (or a legacy marker at a
+    // different clone path, whose identity cannot be proven). A stale
+    // clonePath with a FULL matching identity (globalStorage moved) is
+    // not foreign: the phantom commit may sit on the CURRENT clone, so
+    // it is evaluated against clonePathNow below instead of discarded.
+    const fullIdentityMatches =
+      Boolean(identity) &&
+      Boolean(marker.owner && marker.repo) &&
+      marker.owner === identity!.owner &&
+      marker.repo === identity!.repo &&
+      marker.branch === identity!.branch &&
+      marker.basePath === identity!.basePath;
+    const foreign =
+      (marker.clonePath !== clonePathNow && !fullIdentityMatches) ||
+      (Boolean(identity) &&
+        Boolean(marker.owner || marker.repo) &&
+        (marker.owner !== identity!.owner || marker.repo !== identity!.repo));
+    if (foreign) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Discarding staged-abort marker for a different clone/repository (${marker.clonePath}) without resetting`
+      );
+      await clearStagedAbortMarker(context);
+      return "proceeded";
+    }
+    // Identity mismatch (branch/basePath/path-only): evaluate HEAD on
+    // the CURRENT clone path. Already at preSha → nothing to replay,
+    // clear and proceed instead of stopping every future sync. HEAD on
+    // the phantom → reset the current clone and clear. Anything else
+    // still stops fail-closed.
+    try {
+      const headNow = await gitRevParse(clonePathNow, "HEAD");
+      if (sameSha(headNow, marker.preSha)) {
+        logger.appendLine(
+          `[${new Date().toISOString()}] Staged-abort marker identity differs but clone HEAD is already the pre-stage SHA; clearing marker`
+        );
+        await clearStagedAbortMarker(context);
+        return "proceeded";
+      }
+      if (marker.phantomSha && sameSha(headNow, marker.phantomSha)) {
+        await gitResetHard(clonePathNow, marker.preSha);
+        await clearStagedAbortMarker(context);
+        logger.appendLine(
+          `[${new Date().toISOString()}] Replayed staged-abort clone reset on current clone path to ${marker.preSha}`
+        );
+        return "proceeded";
+      }
+    } catch {
+      // HEAD unreadable / reset failed: fall through to the stop.
+    }
+    logger.appendLine(
+      `[${new Date().toISOString()}] Staged-abort marker identity cannot be verified against the current destination; refusing to sync (marker kept)`
+    );
+    return "stop";
+  }
+  const preSha = marker.preSha;
+  let head: string | undefined;
+  try {
+    head = await gitRevParse(marker.clonePath, "HEAD");
+  } catch (err) {
+    logger.appendLine(
+      `[${new Date().toISOString()}] Staged-abort replay cannot read clone HEAD: ${err instanceof Error ? err.message : String(err)} (marker kept)`
+    );
+    return "stop";
+  }
+  if (sameSha(head, preSha)) {
+    logger.appendLine(
+      `[${new Date().toISOString()}] Staged-abort clone already at pre-stage SHA; clearing marker`
+    );
+    await clearStagedAbortMarker(context);
+    return "proceeded";
+  }
+  const resetToPreSha = async (): Promise<"proceeded" | "stop"> => {
+    try {
+      await gitResetHard(marker.clonePath, preSha);
+      await clearStagedAbortMarker(context);
+      logger.appendLine(
+        `[${new Date().toISOString()}] Replayed staged-abort clone reset to ${preSha}`
+      );
+      return "proceeded";
+    } catch (err) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Staged-abort clone reset replay failed for ${marker.clonePath}: ${err instanceof Error ? err.message : String(err)} (marker kept)`
+      );
+      return "stop";
+    }
+  };
+  if (marker.phantomSha) {
+    if (!sameSha(head, marker.phantomSha)) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Staged-abort replay diverged: HEAD ${head} is not the staged commit ${marker.phantomSha}; refusing to reset (marker kept)`
+      );
+      return "stop";
+    }
+    let parent: string | undefined;
+    try {
+      parent = await gitRevParse(marker.clonePath, "HEAD^");
+    } catch {
+      parent = undefined;
+    }
+    if (parent === undefined) {
+      // HEAD^ unresolvable (shallow/orphan): fall back to a STRICT
+      // one-commit check — phantom must be exactly one commit above
+      // preSha, mirroring the parent proof on a full history. Any
+      // wider ancestry (legit commits in between) fails closed.
+      try {
+        const count = await runGit({
+          args: ["rev-list", "--count", `${preSha}..${marker.phantomSha}`],
+          cwd: marker.clonePath,
+        });
+        if (count.stdout.trim() === "1") {
+          return resetToPreSha();
+        }
+      } catch {
+        // Count unavailable: fail closed below.
+      }
+    }
+    if (!sameSha(parent, preSha)) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Staged-abort replay diverged: staged commit parent is not the pre-stage SHA; refusing to reset (marker kept)`
+      );
+      return "stop";
+    }
+    return resetToPreSha();
+  }
+  // Legacy marker without phantomSha: HEAD^ === preSha is the identity check.
+  let parent: string | undefined;
+  try {
+    parent = await gitRevParse(marker.clonePath, "HEAD^");
+  } catch {
+    parent = undefined;
+  }
+  if (sameSha(parent, preSha)) {
+    return resetToPreSha();
+  }
+  try {
+    await gitRevParse(marker.clonePath, preSha);
+  } catch (err) {
+    if (isMissingObjectError(err)) {
+      // Do NOT discard: HEAD may still sit on the phantom staged commit
+      // (its parent object is gone, but the commit itself can be pushed
+      // by the next sync). Stop with the marker kept for manual repair.
+      logger.appendLine(
+        `[${new Date().toISOString()}] ERROR: staged-abort pre-stage commit ${preSha} no longer exists in the clone but HEAD is not the pre-stage SHA; refusing to sync until the clone is inspected (marker kept)`
+      );
+      return "stop";
+    }
+    logger.appendLine(
+      `[${new Date().toISOString()}] Staged-abort replay cannot verify pre-stage commit: ${err instanceof Error ? err.message : String(err)} (marker kept)`
+    );
+    return "stop";
+  }
+  logger.appendLine(
+    `[${new Date().toISOString()}] Staged-abort replay diverged: HEAD ${head} is not the staged commit on ${preSha}; refusing to reset (marker kept)`
+  );
+  return "stop";
 }

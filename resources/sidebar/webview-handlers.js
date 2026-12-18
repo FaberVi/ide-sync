@@ -1,12 +1,25 @@
 (function (CSW) {
-  CSW.updateConnectButton = function () {
+  CSW.updateConnectButton = function (connected) {
     var connectBtn = document.querySelector(
       ".settings-connect-btn[data-command='configure']"
     );
     if (!connectBtn) return;
+    if (typeof connected !== "boolean") {
+      connected =
+        connectBtn.getAttribute("data-github-connected") === "true";
+    } else {
+      // Persist the authoritative state so a later no-argument call cannot
+      // read a stale attribute (e.g. after Reset cleared the token).
+      connectBtn.setAttribute(
+        "data-github-connected",
+        connected ? "true" : "false"
+      );
+    }
     connectBtn.innerHTML =
       '<span class="codicon codicon-github-alt"></span> ' +
-      CSW.tr("connectRepository", "Connect repository");
+      (connected
+        ? CSW.tr("changeGithubToken", "Change token")
+        : CSW.tr("connectRepository", "Connect repository"));
     connectBtn.setAttribute(
       "title",
       CSW.tr(
@@ -22,27 +35,6 @@
     var tabBtn = el && el.closest ? el.closest(".tab-btn[data-tab]") : null;
     if (tabBtn) {
       CSW.switchTab(tabBtn.getAttribute("data-tab"));
-      return;
-    }
-    var actionBtn =
-      el && el.closest
-        ? el.closest(".chat-action-btn[data-command]")
-        : null;
-    if (actionBtn) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      var actionCmd = actionBtn.getAttribute("data-command");
-      if (!actionCmd || actionBtn.disabled) return;
-      var actionExtra = {};
-      var actionConversationId = actionBtn.getAttribute("data-conversation-id");
-      if (actionConversationId) actionExtra.conversationId = actionConversationId;
-      var actionWorkspaceKey = actionBtn.getAttribute("data-workspace-key");
-      if (actionWorkspaceKey) actionExtra.workspaceKey = actionWorkspaceKey;
-      var actionProjectKey = actionBtn.getAttribute("data-project-key");
-      if (actionProjectKey) actionExtra.projectKey = actionProjectKey;
-      var actionBackupTier = actionBtn.getAttribute("data-backup-tier");
-      if (actionBackupTier) actionExtra.backupTier = actionBackupTier;
-      CSW.post(actionCmd, actionExtra);
       return;
     }
     var cmdBtn = el && el.closest ? el.closest("[data-command]") : null;
@@ -159,6 +151,11 @@
         if (activeTab !== "sync-pane") {
           var newSync = document.getElementById("sync-pane");
           if (newSync) newSync.style.display = "none";
+          // Settings pane is showing: refresh ONLY the connected state via
+          // a get-origin current. Full value/banner application is reserved
+          // for set replies and explicit reset refreshes, so routine sync
+          // updates never revert in-progress edits or erase unread errors.
+          CSW.post("settings:get");
         }
         CSW.applySyncTabBadge();
         CSW.setSyncActionsLocked(CSW.syncActionsLocked);
@@ -188,23 +185,73 @@
       if (typeof console !== "undefined" && console.warn) {
         console.warn("[ide-sync settings]", errText);
       }
+      var settingsPane = document.getElementById("settings-pane");
+      if (settingsPane) {
+        var alertBox = settingsPane.querySelector(".settings-error");
+        if (!alertBox) {
+          alertBox = document.createElement("div");
+          alertBox.className = "settings-error";
+          settingsPane.insertBefore(alertBox, settingsPane.firstChild);
+        }
+        alertBox.textContent = errText;
+        alertBox.setAttribute(
+          "data-setting-key",
+          typeof msg.key === "string" ? msg.key : ""
+        );
+      }
       return;
     }
 
     if (msg.type === "settings:current") {
+      // Drop out-of-order/missing snapshots strictly: seq must be a safe
+      // integer greater than the last applied one (host dispatch can race,
+      // and NaN/missing seq must never poison or bypass the guard).
+      var lastSeq = typeof CSW._settingsSeq === "number" ? CSW._settingsSeq : -1;
+      if (!Number.isSafeInteger(msg.seq) || msg.seq <= lastSeq) return;
+      CSW._settingsSeq = msg.seq;
       var vals = msg.values;
       if (!vals) return;
-      Object.keys(vals).forEach(function (key) {
-        var el6 = document.getElementById(key);
-        if (!el6) return;
-        if (el6.type === "checkbox") el6.checked = Boolean(vals[key]);
-        else el6.value = vals[key];
-      });
+      // Values apply only for set/refresh origins. A plain settings:get
+      // (tab switch) carries persisted values and must not revert an
+      // in-progress edit or erase an unread banner behind it.
+      if (msg.origin === "set" || msg.origin === "refresh") {
+        Object.keys(vals).forEach(function (key) {
+          var el6 = document.getElementById(key);
+          if (!el6) return;
+          if (el6.type === "checkbox") el6.checked = Boolean(vals[key]);
+          else el6.value = vals[key];
+        });
+        // Banner clearing is key-correlated: a set-origin current clears
+        // only the banner belonging to the key just set (key-less legacy
+        // banners included); a reset refresh (key "*reset*") clears any.
+        // Routine refreshes never touch banners.
+        var settingsPane2 = document.getElementById("settings-pane");
+        var staleAlert = settingsPane2
+          ? settingsPane2.querySelector(".settings-error")
+          : null;
+        if (staleAlert) {
+          var bannerKey = staleAlert.getAttribute("data-setting-key") || "";
+          if (
+            (msg.origin === "set" && (!bannerKey || bannerKey === msg.key)) ||
+            (msg.origin === "refresh" && msg.key === "*reset*")
+          ) {
+            staleAlert.remove();
+          }
+        }
+      }
       var connectBtn = document.querySelector(
         ".settings-connect-btn[data-command='configure']"
       );
       if (connectBtn) {
-        CSW.updateConnectButton(true);
+        if (typeof msg.connected === "boolean") {
+          connectBtn.setAttribute(
+            "data-github-connected",
+            msg.connected ? "true" : "false"
+          );
+        }
+        // connected unknown (host SecretStorage failure): keep the previous
+        // attribute instead of flipping to a false "disconnected" state.
+        CSW.updateConnectButton();
       }
     }
   };

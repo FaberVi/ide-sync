@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import { EN } from "./i18n-en.js";
 import { IT } from "./i18n-it.js";
 import { getSyncConfiguration } from "../ide-config.js";
+import { activeHostKind } from "../host-profile.js";
+import { productNameForHostKind } from "../product-display.js";
 
 export type UiLanguage = "en" | "it";
 
@@ -88,6 +90,7 @@ export type MessageKey =
   | "clear"
   | "loading"
   | "bootLoading"
+  | "sidebarLoadFailed"
   | "timeJustNow"
   | "timeMinutesAgo"
   | "timeHoursAgo"
@@ -154,6 +157,7 @@ export type MessageKey =
   | "historyCountCreated"
   | "historyCountUpdated"
   | "historyCountDeleted"
+  | "historyCountFiles"
   | "fileChangeIncoming"
   | "syncTabBadge"
   | "conflictsPendingReopen"
@@ -168,6 +172,10 @@ export type MessageKey =
   | "thisMachine"
   | "repository"
   | "fileMissing"
+  | "fileOutsideSyncRoots"
+  | "conflictFileEmpty"
+  | "conflictFileUnreadable"
+  | "invalidDestinationRepo"
   | "binaryOrTooLarge"
   | "conflictBothModified"
   | "conflictDeletedRemote"
@@ -211,6 +219,7 @@ export type MessageKey =
   | "pathLockForceUnsupported"
   | "pathLockStopped"
   | "pathLockStopFailed"
+  | "pathLockTargetTooShallow"
   | "syncConfirmWaitingReview"
   | "syncConfirmWaitingConflicts"
   | "resolvedCount"
@@ -240,13 +249,17 @@ export function t(
   vars?: Record<string, string | number>,
   lang: UiLanguage = readUiLanguage()
 ): string {
-  let text = CATALOG[lang][key] ?? EN[key] ?? key;
-  if (vars) {
-    for (const [name, value] of Object.entries(vars)) {
-      text = text.replace(new RegExp(`\\{${name}\\}`, "g"), String(value));
-    }
+  const text = CATALOG[lang][key] ?? EN[key] ?? key;
+  if (!vars) {
+    return text;
   }
-  return text;
+  // Single pass: one regex over the template, replacer looks the name up in
+  // vars. Inserted values are never rescanned, so a value containing
+  // "{other}" cannot be substituted again, and no RegExp is ever built
+  // from a variable name.
+  return text.replace(/\{(\w+)\}/g, (match, name: string) =>
+    Object.hasOwn(vars, name) ? String(vars[name]) : match
+  );
 }
 
 export function statusWarningPlain(
@@ -310,6 +323,7 @@ export function webviewI18nPayload(lang: UiLanguage = readUiLanguage()): Record<
     "loading",
     "connectRepository",
     "connectRepoHint",
+    "changeGithubToken",
     "prev",
     "next",
     "clear",
@@ -337,8 +351,9 @@ export function webviewI18nPayload(lang: UiLanguage = readUiLanguage()): Record<
     "tabSync",
   ];
   const out: Record<string, string> = {};
+  const product = productNameForHostKind(activeHostKind());
   for (const key of keys) {
-    out[key] = t(key, undefined, lang);
+    out[key] = t(key, undefined, lang).replace(/\{product\}/g, product);
   }
   return out;
 }

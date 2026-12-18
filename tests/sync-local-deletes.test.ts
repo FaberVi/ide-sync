@@ -6,12 +6,14 @@ import * as os from "node:os";
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import {
+  applyLocalDeletes,
   planLocalDeletes,
   pruneEmptyAncestors,
   isProtectedLocalDeleteKey,
   syncKeyToAbsolutePath,
 } from "../src/sync-local-deletes.js";
 import { __setAppName } from "./__mocks__/vscode.js";
+import { activeHostScopeRoots, resolveAntigravityLayout } from "../src/host-profile.js";
 
 const CURSOR_CHAT_SYNC_KEY = "dot-cursor/cursor-chat.json";
 const CHAT_BUNDLES_SYNC_KEY = "dot-cursor/chat-bundles.json";
@@ -143,11 +145,11 @@ describe("applyLocalDeletes partial failure", () => {
       caught = err;
     }
 
-    expect(caught).toBeInstanceOf(PartialLocalDeleteError);
-    const pe = caught as InstanceType<typeof PartialLocalDeleteError>;
-    expect(pe.deletedKeys).toEqual(["dot-cursor/skills/a/SKILL.md"]);
-    expect(pe.failedKey).toBe("dot-cursor/skills/b");
-    expect(pe.backupEntries.length).toBeGreaterThan(0);
+    // Backup is fail-closed: the directory key cannot be copied, so the
+    // whole delete aborts before anything is removed (no partial state).
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toMatch(/Backup aborted/);
+    expect(await fs.readFile(path.join(roots.dotCursor, "skills", "a", "SKILL.md"), "utf8")).toBe("a");
   });
 });
 
@@ -248,6 +250,82 @@ describe("devin dot-agents key mapping", () => {
         dotCursor: path.join(home, "unused-dot"),
       })
     ).toBeUndefined();
+  });
+
+  it("maps antigravity keys into Antigravity IDE User and ~/.gemini when host is Antigravity", () => {
+    __setAppName("Antigravity IDE");
+    const roots = {
+      cursorUser: path.join(home, "unused-user"),
+      dotCursor: path.join(home, "unused-dot"),
+    };
+    expect(syncKeyToAbsolutePath("antigravity-user/settings.json", roots)).toBe(
+      path.join(resolveAntigravityLayout().ideUser, "settings.json")
+    );
+    expect(syncKeyToAbsolutePath("dot-gemini/skills/foo/SKILL.md", roots)).toBe(
+      path.join(home, ".gemini", "config", "skills", "foo", "SKILL.md")
+    );
+    expect(syncKeyToAbsolutePath("dot-gemini-root/AGENTS.md", roots)).toBe(
+      path.join(home, ".gemini", "AGENTS.md")
+    );
+    expect(syncKeyToAbsolutePath("dot-agents/skills/bar/SKILL.md", roots)).toBe(
+      path.join(home, ".agents", "skills", "bar", "SKILL.md")
+    );
+    expect(syncKeyToAbsolutePath("dot-gemini/../escape.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("devin-ide/settings.json", roots)).toBeUndefined();
+    // Legacy cursor prefixes are host-gated too: they must never resolve
+    // into Cursor folders while running under Antigravity.
+    expect(syncKeyToAbsolutePath("cursor-user/settings.json", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo/SKILL.md", roots)).toBeUndefined();
+  });
+
+  it("returns undefined for cursor keys on Devin and for traversal segment variants", () => {
+    const roots = {
+      cursorUser: path.join(home, "unused-user"),
+      dotCursor: path.join(home, "unused-dot"),
+    };
+    __setAppName("Devin Desktop");
+    expect(syncKeyToAbsolutePath("cursor-user/settings.json", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo/SKILL.md", roots)).toBeUndefined();
+
+    __setAppName("Cursor");
+    expect(syncKeyToAbsolutePath("dot-cursor\\skills\\foo\\SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-cursor/./skills/foo/SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-cursor/skills/.. /SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo:bar/SKILL.md", roots)).toBeUndefined();
+  });
+
+  it("applyLocalDeletes prunes antigravity ancestors but stops at config and gemini roots", async () => {
+    __setAppName("Antigravity IDE");
+    const geminiConfig = path.join(home, ".gemini", "config");
+    const cfgFile = path.join(geminiConfig, "skills", "gone", "SKILL.md");
+    const rootFile = path.join(home, ".gemini", "AGENTS.md");
+    await fs.mkdir(path.dirname(cfgFile), { recursive: true });
+    await fs.writeFile(cfgFile, "x");
+    await fs.writeFile(rootFile, "agents");
+    const storage = path.join(home, "storage");
+    await fs.mkdir(storage, { recursive: true });
+    const context = {
+      globalStorageUri: { fsPath: storage },
+      globalState: { get: () => undefined, update: async () => undefined },
+    } as unknown as Parameters<typeof applyLocalDeletes>[0];
+
+    const result = await applyLocalDeletes(
+      context,
+      ["dot-gemini/skills/gone/SKILL.md", "dot-gemini-root/AGENTS.md"],
+      {
+        cursorUser: path.join(home, "unused-user"),
+        dotCursor: path.join(home, "unused-dot"),
+      }
+    );
+
+    expect(result.deletedKeys).toEqual([
+      "dot-gemini/skills/gone/SKILL.md",
+      "dot-gemini-root/AGENTS.md",
+    ]);
+    await expect(fs.access(path.join(geminiConfig, "skills", "gone"))).rejects.toThrow();
+    await expect(fs.access(geminiConfig)).resolves.toBeUndefined();
+    await expect(fs.access(path.join(home, ".gemini"))).resolves.toBeUndefined();
+    await expect(fs.access(rootFile)).rejects.toThrow();
   });
 
   it("prune empty ancestors does not eat the .agents stop root", async () => {

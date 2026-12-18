@@ -87,7 +87,7 @@ select.settings-input-text {
 }
 .settings-input:focus {
   outline: none;
-  border-color: rgba(52, 211, 153, 0.4);
+  border-color: var(--vscode-focusBorder, rgba(52, 211, 153, 0.4));
 }
 .settings-hint {
   font-size: 11px;
@@ -134,4 +134,13 @@ input[type="checkbox"] {
   width: 14px;
   height: 14px;
   cursor: pointer;
+}
+
+.settings-error {
+  color: var(--vscode-errorForeground);
+  background: var(--vscode-inputValidation-errorBackground, transparent);
+  border: 1px solid var(--vscode-inputValidation-errorBorder, currentColor);
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
 }

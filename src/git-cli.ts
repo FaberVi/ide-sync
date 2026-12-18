@@ -162,8 +162,16 @@ export async function runGit(options: {
   pat?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /**
+   * Run even when the sync abort signal has fired. Only for cleanup
+   * commands (e.g. `rebase --abort`) that must run precisely because the
+   * operation was cancelled; never for work commands.
+   */
+  allowWhenAborted?: boolean;
 }): Promise<GitRunResult> {
-  throwIfAborted();
+  if (!options.allowWhenAborted) {
+    throwIfAborted();
+  }
   const git = await resolveGitExecutable();
   const args = options.pat
     ? [...gitAuthConfigArgs(options.pat), ...options.args]
@@ -190,6 +198,7 @@ export async function runGit(options: {
     cwd: options.cwd,
     env,
     timeoutMs: options.timeoutMs,
+    allowWhenAborted: options.allowWhenAborted,
   });
 }
 
@@ -200,10 +209,11 @@ function runGitProcess(
     cwd?: string;
     env: NodeJS.ProcessEnv;
     timeoutMs?: number;
+    allowWhenAborted?: boolean;
   }
 ): Promise<GitRunResult> {
   return new Promise((resolve, reject) => {
-    const signal = getSyncAbortSignal();
+    const signal = options.allowWhenAborted ? undefined : getSyncAbortSignal();
     if (signal?.aborted) {
       reject(new SyncCancelledError());
       return;
@@ -293,12 +303,27 @@ function runGitProcess(
   });
 }
 
-export async function gitResetHard(cwd: string, ref: string): Promise<void> {
-  await runGit({ args: ["reset", "--hard", ref], cwd });
+export async function gitResetHard(
+  cwd: string,
+  ref: string,
+  options?: { allowWhenAborted?: boolean }
+): Promise<void> {
+  await runGit({
+    args: ["reset", "--hard", ref],
+    cwd,
+    allowWhenAborted: options?.allowWhenAborted,
+  });
 }
 
-export async function gitCleanFd(cwd: string): Promise<void> {
-  await runGit({ args: ["clean", "-fd"], cwd });
+export async function gitCleanFd(
+  cwd: string,
+  options?: { allowWhenAborted?: boolean }
+): Promise<void> {
+  await runGit({
+    args: ["clean", "-fd"],
+    cwd,
+    allowWhenAborted: options?.allowWhenAborted,
+  });
 }
 
 export async function gitRevParse(cwd: string, ref: string): Promise<string> {

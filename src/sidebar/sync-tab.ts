@@ -1,5 +1,7 @@
 import type { SyncHistoryEntry } from "../types.js";
 import { formatUnsyncedBulkCount } from "../unsynced-bulk.js";
+import { activeHostKind } from "../host-profile.js";
+import { productNameForHostKind } from "../product-display.js";
 import { formatRelativeTime, t } from "./i18n.js";
 
 /** Visible sync-history rows per page in the sidebar. */
@@ -31,7 +33,12 @@ export function relativeTime(isoString: string): string {
 }
 
 export function escapeHtml(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function renderLinkedStatusWarning(
@@ -318,6 +325,7 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
           t("conflictsPendingReopen", { n: conflictCount })
         )}</button>`
       : "";
+  const product = productNameForHostKind(activeHostKind());
 
   return `<div id="sync-pane" class="tab-pane" data-remote-ahead="${escapeHtml(remoteAhead)}" data-conflict-count="${conflictCount}" data-sync-badge="${escapeHtml(badgeText)}">
   ${conflictRow}
@@ -372,9 +380,9 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
   <div class="section">
     <div class="section-header">${escapeHtml(t("actions"))}</div>
     <div class="action-grid">
-      <button class="action-btn" data-command="push" title="${escapeHtml(t("pushHint"))}"><span class="codicon codicon-cloud-upload"></span> ${escapeHtml(t("push"))}</button>
-      <button class="action-btn" data-command="pull" title="${escapeHtml(t("pullHint"))}"><span class="codicon codicon-cloud-download"></span> ${escapeHtml(t("pull"))}</button>
-      <button class="action-btn action-btn-span" data-command="resetToRemote" title="${escapeHtml(t("resetToRemoteHint"))}"><span class="codicon codicon-discard"></span> ${escapeHtml(t("resetToRemote"))}</button>
+      <button class="action-btn" data-command="push" title="${escapeHtml(t("pushHint", { product }))}"><span class="codicon codicon-cloud-upload"></span> ${escapeHtml(t("push"))}</button>
+      <button class="action-btn" data-command="pull" title="${escapeHtml(t("pullHint", { product }))}"><span class="codicon codicon-cloud-download"></span> ${escapeHtml(t("pull"))}</button>
+      <button class="action-btn action-btn-span" data-command="resetToRemote" title="${escapeHtml(t("resetToRemoteHint", { product }))}"><span class="codicon codicon-discard"></span> ${escapeHtml(t("resetToRemote"))}</button>
     </div>
   </div>
 
@@ -382,7 +390,7 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
     <div class="section-header">${escapeHtml(t("folders"))}</div>
     <div class="shortcut-row">
       <button class="shortcut-btn" data-command="openSyncClone" title="${escapeHtml(t("openSyncCloneHint"))}"><span class="codicon codicon-repo"></span> ${escapeHtml(t("openSyncClone"))}</button>
-      <button class="shortcut-btn" data-command="openCursorFolder" title="${escapeHtml(t("openCursorFolderHint"))}"><span class="codicon codicon-folder-opened"></span> ${escapeHtml(t("openCursorFolder"))}</button>
+      <button class="shortcut-btn" data-command="openCursorFolder" title="${escapeHtml(t("openCursorFolderHint", { product }))}"><span class="codicon codicon-folder-opened"></span> ${escapeHtml(t("openCursorFolder", { product }))}</button>
     </div>
   </div>
 

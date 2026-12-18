@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -56,6 +57,17 @@ describe("private extension packages", () => {
       "utf-8"
     );
 
+    // The traversal entry points at a REAL folder outside the extensions
+    // root: without the safety guard, sync would pack its contents.
+    const outsideDir = path.join(dotCursor, "outside");
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(
+      path.join(outsideDir, "package.json"),
+      JSON.stringify({ name: "escape", version: "1.0.0", publisher: "domo" }),
+      "utf-8"
+    );
+    await fs.writeFile(path.join(outsideDir, "secret.txt"), "do-not-pack", "utf-8");
+
     await fs.mkdir(path.join(cursorUser, "vsix"), { recursive: true });
     const superseded = path.join(cursorUser, "vsix", "domo.local-0.9.0.vsix");
     await fs.writeFile(superseded, "user-file", "utf-8");
@@ -71,6 +83,16 @@ describe("private extension packages", () => {
     expect(zipText(archive, "extension/readme")).toBe("hello");
     expect(zipText(archive, "[Content_Types].xml")).toContain("notes&amp;more");
     expect(archive.readUInt16LE(6) & 0x800).toBe(0x800);
+    // Traversal entry produced no package and the outside tree is untouched:
+    // this distinguishes the safety guard from a plain missing-folder ENOENT.
+    await expect(
+      fs.access(path.join(cursorUser, "vsix", "domo.escape-1.0.0.vsix"))
+    ).rejects.toThrow();
+    expect(names).not.toContain("extension/secret.txt");
+    expect(await fs.readdir(outsideDir)).toEqual(["package.json", "secret.txt"]);
+    expect(await fs.readFile(path.join(outsideDir, "secret.txt"), "utf8")).toBe(
+      "do-not-pack"
+    );
 
     const again = await syncPrivateExtensionPackages(cursorUser, dotCursor);
     expect(again).toBe(0);

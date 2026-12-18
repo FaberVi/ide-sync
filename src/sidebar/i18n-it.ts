@@ -13,18 +13,18 @@ export const IT: Record<MessageKey, string> = {
   pull: "Pull",
   resetToRemote: "Reset dal remoto",
   resetToRemoteHint:
-    "Scarta i commit locali del clone e sostituisce i file Grok Build syncati con origin",
+    "Scarta i commit locali del clone e sostituisce i file {product} syncati con origin",
   openSyncClone: "Apri clone",
   openSyncCloneHint: "Apre il clone git locale nel file manager per ispezionarlo o sistemarlo a mano",
   syncNowHint:
     "Se origin è avanti, fa fast-forward come git e tiene i file solo-locali; altrimenti push. I conflitti si aprono in una scheda editor.",
-  pushHint: "Copia impostazioni Grok Build e asset ~/.cursor nel clone locale e fa git push",
+  pushHint: "Copia impostazioni {product} e asset dell'agente nel clone locale e fa git push",
   pullHint:
-    "Fa fast-forward del clone e allinea (mirror) le cartelle Grok Build syncate da lì (cancella i file solo-locali)",
-  openCursorFolder: "Cartella Grok Build",
+    "Fa fast-forward del clone e allinea (mirror) le cartelle {product} syncate da lì (cancella i file solo-locali)",
+  openCursorFolder: "Cartella {product}",
   openCursorFolderHint:
-    "Apre ~/.cursor nel file manager (skill, hook, MCP, subagent). Per settings.json usa la palette comandi (cartella dati Grok Build).",
-  openCursorFolderPick: "Quale cartella dati di Grok Build aprire?",
+    "Apre la cartella dati agente di {product} nel file manager (skill, hook, MCP, subagent). Per settings.json usa la palette comandi ({product} User).",
+  openCursorFolderPick: "Quale cartella dati di {product} aprire?",
   openCursorFolderDotCursor: "~/.cursor — skill, hook, MCP, subagent",
   openCursorFolderUser: "Grok Build User — settings.json, keybinding, snippet",
   stopSyncHint: "Annulla l'operazione e ripristina i file locali modificati in questa sync",
@@ -79,7 +79,7 @@ export const IT: Record<MessageKey, string> = {
   hostBranchHint:
     "Il prossimo Push o Sync Now sposta questo IDE su {branch}. Fino ad allora pull e sync programmato restano sul branch salvato. La cartella già nel repository resta dov'è.",
   migrateMainConfirm:
-    "IDE Sync copierà main su {host}, creerà un branch {other} vuoto, eliminerà main e clonerà di nuovo su questo computer. Non si può annullare.",
+    "IDE Sync copierà main su {host}, creerà branch vuoti per {other}, eliminerà main e clonerà di nuovo su questo computer. Non si può annullare.",
   migrateMainProceed: "Sposta ed elimina main",
   migrateNotAligned:
     "Il clone locale non è una copia esatta di origin/main, quindi lo spostamento del branch aspetta. main non è stato modificato. La sincronizzazione continua sul branch salvato.",
@@ -104,6 +104,7 @@ export const IT: Record<MessageKey, string> = {
   clear: "Cancella",
   loading: "Caricamento…",
   bootLoading: "Caricamento",
+  sidebarLoadFailed: "La barra laterale di IDE Sync non è riuscita a caricarsi.",
   timeJustNow: "proprio ora",
   timeMinutesAgo: "{n} min fa",
   timeHoursAgo: "{n} h fa",
@@ -170,6 +171,7 @@ export const IT: Record<MessageKey, string> = {
   historyCountCreated: "{n} aggiunti",
   historyCountUpdated: "{n} aggiornati",
   historyCountDeleted: "{n} eliminati",
+  historyCountFiles: "{n} file",
   fileChangeIncoming: "In arrivo",
   syncTabBadge: "!",
   conflictsPendingReopen: "{n} conflitti in attesa — riapri scheda",
@@ -184,6 +186,11 @@ export const IT: Record<MessageKey, string> = {
   thisMachine: "Questa macchina",
   repository: "Repository",
   fileMissing: "File assente",
+  fileOutsideSyncRoots: "File collegato fuori dalle cartelle di sync: {path}",
+  conflictFileEmpty: "File vuoto",
+  conflictFileUnreadable: "Impossibile leggere questo file",
+  invalidDestinationRepo:
+    "Repository non valido. Inserisci owner/nome o un URL github.com, poi riprova.",
   binaryOrTooLarge: "File binario o troppo grande: scegli la versione intera.",
   conflictBothModified: "Entrambi modificati",
   conflictDeletedRemote: "Eliminato sul remoto",
@@ -237,6 +244,8 @@ export const IT: Record<MessageKey, string> = {
   pathLockStopped: "Chiusi: {processes}. Nuovo tentativo di rimozione…",
   pathLockStopFailed:
     "Impossibile chiudere i processi elencati. Chiudili manualmente e riprova.",
+  pathLockTargetTooShallow:
+    "Il percorso è troppo vicino alla radice del disco perché IDE Sync possa cercare i processi che lo bloccano. Chiudi le altre app che lo usano e riprova.",
   syncConfirmWaitingReview: "Rivedi la sync nella scheda editor…",
   syncConfirmWaitingConflicts: "Risolvi i conflitti nella scheda editor…",
   resolvedCount: "{k}/{n} risolti",

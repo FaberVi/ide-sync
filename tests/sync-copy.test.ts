@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -50,6 +51,7 @@ import * as fs from "node:fs/promises";
 
 import {
   applyCloneToCursor,
+  checksumsExcludingSkipped,
   copyCursorToClone,
   hashCloneSyncFiles,
   hashCursorSyncFiles,
@@ -59,10 +61,36 @@ import {
   type PullReplacePlan,
 } from "../src/sync-copy.js";
 import * as paths from "../src/paths.js";
+import { getLogger } from "../src/diagnostics.js";
 import type { Manifest } from "../src/types.js";
 import { stripExcludedJsonKeys } from "../src/json-key-filter.js";
 import { computeChecksum } from "../src/packaging.js";
 import { __clearMockGlobalConfigKeys, __setAppName, __setMockGlobalConfig } from "./__mocks__/vscode.js";
+
+/**
+ * Real clones always carry manifest.json (written by push): pull refuses
+ * manifest-less clones because their bytes are unattested. Fixtures that
+ * hand-write clone files must declare checksums over the exact stored
+ * bytes, mirroring what push writes.
+ */
+async function writeCloneManifest(
+  base: string,
+  files: Record<string, string>
+): Promise<void> {
+  const { computeChecksum } = await import("../src/packaging.js");
+  const manifestFiles: Record<string, { checksum: string; sizeBytes: number }> = {};
+  for (const [key, content] of Object.entries(files)) {
+    manifestFiles[key] = {
+      checksum: computeChecksum(Buffer.from(content, "utf8")),
+      sizeBytes: Buffer.byteLength(content, "utf8"),
+    };
+  }
+  await fs.mkdir(base, { recursive: true });
+  await fs.writeFile(
+    path.join(base, "manifest.json"),
+    JSON.stringify({ version: 2, files: manifestFiles })
+  );
+}
 
 describe("sync-copy", () => {
   let tmp = "";
@@ -107,7 +135,7 @@ describe("sync-copy", () => {
       sourceOS: "win32",
       files: {
         "dot-cursor/payload.bin": {
-          checksum: "x",
+          checksum: computeChecksum(raw),
           sizeBytes: raw.length,
           encoding: "base64",
         },
@@ -132,9 +160,9 @@ describe("sync-copy", () => {
     await fs.writeFile(leftover, '{"theme":"old"}');
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     await copyCursorToClone({
       clonePath: clone,
@@ -145,6 +173,90 @@ describe("sync-copy", () => {
     await expect(fs.access(leftover)).rejects.toThrow();
     const nested = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
     expect(await fs.readFile(nested, "utf8")).toBe('{"theme":"dark"}');
+  });
+
+  it("logs previously synced sensitive dashed files before mirror-deleting them", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
+    const cursorUser = path.join(tmp, "user");
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    await fs.mkdir(cursorUser, { recursive: true });
+    await fs.mkdir(dotCursor, { recursive: true });
+    const settings = path.join(cursorUser, "settings.json");
+    await fs.writeFile(settings, '{"theme":"dark"}');
+
+    const leftover = path.join(
+      clone,
+      "cursor-sync",
+      "dot-cursor--skills--foo--.env"
+    );
+    await fs.mkdir(path.dirname(leftover), { recursive: true });
+    await fs.writeFile(leftover, "SECRET=1");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
+      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+    ] });
+    const channel = getLogger();
+    const spy = vi.spyOn(channel, "appendLine").mockImplementation(() => undefined);
+
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "cursor-sync",
+      profileName: "default",
+    });
+
+    expect(
+      spy.mock.calls.some(
+        ([message]) =>
+          String(message).includes("secret-material") &&
+          String(message).includes("dot-cursor/skills/foo/.env")
+      )
+    ).toBe(true);
+    await expect(fs.access(leftover)).rejects.toThrow();
+    spy.mockRestore();
+  });
+
+  it("logs dashed sensitive files whose marker sits in a middle segment", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
+    const cursorUser = path.join(tmp, "user");
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    await fs.mkdir(cursorUser, { recursive: true });
+    await fs.mkdir(dotCursor, { recursive: true });
+    const settings = path.join(cursorUser, "settings.json");
+    await fs.writeFile(settings, '{"theme":"dark"}');
+
+    const leftover = path.join(
+      clone,
+      "cursor-sync",
+      "dot-cursor--skills--foo--token--old.txt"
+    );
+    await fs.mkdir(path.dirname(leftover), { recursive: true });
+    await fs.writeFile(leftover, "secret");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
+      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+    ] });
+    const channel = getLogger();
+    const spy = vi.spyOn(channel, "appendLine").mockImplementation(() => undefined);
+
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "cursor-sync",
+      profileName: "default",
+    });
+
+    expect(
+      spy.mock.calls.some(
+        ([message]) =>
+          String(message).includes("secret-material") &&
+          String(message).includes("dot-cursor/skills/foo/token/old.txt")
+      )
+    ).toBe(true);
+    await expect(fs.access(leftover)).rejects.toThrow();
+    spy.mockRestore();
   });
 
   it("does not delete clone mcp.json when MCP sync is off", async () => {
@@ -162,9 +274,9 @@ describe("sync-copy", () => {
     await fs.writeFile(mcpAbs, '{"keep":true}');
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
 
     await copyCursorToClone({
@@ -174,6 +286,62 @@ describe("sync-copy", () => {
     });
 
     expect(await fs.readFile(mcpAbs, "utf8")).toBe('{"keep":true}');
+  });
+
+  it("carries the manifest entry forward for a dashed toggle-off MCP file, then pulls cleanly after re-enable", async () => {
+    const { computeChecksum } = await import("../src/packaging.js");
+    const { planCloneToCursor } = await import("../src/sync-copy.js");
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
+    const cursorUser = path.join(tmp, "user");
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    await fs.mkdir(cursorUser, { recursive: true });
+    await fs.mkdir(dotCursor, { recursive: true });
+    const settings = path.join(cursorUser, "settings.json");
+    await fs.writeFile(settings, "{}");
+
+    // Legacy dashed layout: single file at the base root + manifest entry.
+    const dashedAbs = path.join(clone, "cursor-sync", "dot-cursor--mcp.json");
+    await fs.mkdir(path.dirname(dashedAbs), { recursive: true });
+    await fs.writeFile(dashedAbs, '{"keep":true}');
+    const manifestPath = path.join(clone, "cursor-sync", "manifest.json");
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        files: {
+          "dot-cursor/mcp.json": {
+            checksum: computeChecksum(Buffer.from('{"keep":true}')),
+            sizeBytes: 13,
+          },
+        },
+      })
+    );
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({
+      incompleteDirs: [],
+      entries: [{ absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" }],
+    });
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "cursor-sync",
+      profileName: "default",
+    });
+
+    // The dashed toggle-off entry must survive in the rewritten manifest:
+    // re-enabling MCP later must not brick on the missing-entry guard.
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as {
+      files?: Record<string, { checksum?: string }>;
+    };
+    expect(manifest.files?.["dot-cursor/mcp.json"]?.checksum).toBe(
+      computeChecksum(Buffer.from('{"keep":true}'))
+    );
+
+    __setMockGlobalConfig({ "mcp.syncEnabled": true });
+    await expect(planCloneToCursor(clone, "cursor-sync")).resolves.toBeTruthy();
   });
 
   it("deletes leftover chat collection files from the clone", async () => {
@@ -193,9 +361,9 @@ describe("sync-copy", () => {
     await fs.writeFile(bundlesAbs, '{"legacy":true}');
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     await copyCursorToClone({
       clonePath: clone,
@@ -224,7 +392,7 @@ describe("sync-copy", () => {
     await fs.writeFile(nestedChat, "{}");
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([]);
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [] });
 
     const hashes = await hashCloneSyncFiles(clone, "cursor-sync");
     expect(hashes["dot-cursor/rules/style.mdc"]).toBeUndefined();
@@ -255,11 +423,14 @@ describe("sync-copy", () => {
     const remoteSettings = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
     await fs.mkdir(path.dirname(remoteSettings), { recursive: true });
     await fs.writeFile(remoteSettings, "{}");
+    await writeCloneManifest(path.join(clone, "cursor-sync"), {
+      "cursor-user/settings.json": "{}",
+    });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
     const hashes = await hashCloneSyncFiles(clone, "cursor-sync");
@@ -284,12 +455,15 @@ describe("sync-copy", () => {
     const remoteSettings = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
     await fs.mkdir(path.dirname(remoteSettings), { recursive: true });
     await fs.writeFile(remoteSettings, "{}");
+    await writeCloneManifest(path.join(clone, "cursor-sync"), {
+      "cursor-user/settings.json": "{}",
+    });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
       { absolutePath: localSkill, relativeSyncKey: "dot-cursor/skills/bar/SKILL.md" },
-    ]);
+    ] });
 
     const mirrored = await planCloneToCursor(clone, "cursor-sync");
     expect(mirrored.skillDeleteLocalOnly.some((prefix) => prefix.includes("skills/bar"))).toBe(
@@ -327,14 +501,18 @@ describe("sync-copy", () => {
     await fs.mkdir(path.dirname(remoteSkill), { recursive: true });
     await fs.writeFile(remoteSettings, "{}");
     await fs.writeFile(remoteSkill, "skill");
+    await writeCloneManifest(path.join(clone, "cursor-sync"), {
+      "cursor-user/settings.json": "{}",
+      "dot-cursor/skills/foo/SKILL.md": "skill",
+    });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
       { absolutePath: skill, relativeSyncKey: "dot-cursor/skills/foo/SKILL.md" },
       { absolutePath: extra, relativeSyncKey: "dot-cursor/skills/foo/notes.md" },
       { absolutePath: gone, relativeSyncKey: "dot-cursor/rules/old.mdc" },
-    ]);
+    ] });
 
     const previousRemoteChecksums = {
       "cursor-user/settings.json": "x",
@@ -376,12 +554,16 @@ describe("sync-copy", () => {
     await fs.writeFile(settings, JSON.stringify(localSettings, null, 4));
     const remoteAbs = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
     await fs.mkdir(path.dirname(remoteAbs), { recursive: true });
-    await fs.writeFile(remoteAbs, JSON.stringify(remoteSettings, null, 4));
+    const remoteRaw = JSON.stringify(remoteSettings, null, 4);
+    await fs.writeFile(remoteAbs, remoteRaw);
+    await writeCloneManifest(path.join(clone, "cursor-sync"), {
+      "cursor-user/settings.json": remoteRaw,
+    });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     const localHashes = await hashCursorSyncFiles({ cursorUser, dotCursor });
     const cloneHashes = await hashCloneSyncFiles(clone, "cursor-sync");
@@ -411,9 +593,9 @@ describe("sync-copy", () => {
     await fs.writeFile(settings, liveRaw);
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     await copyCursorToClone({
       clonePath: clone,
@@ -449,22 +631,23 @@ describe("sync-copy", () => {
     );
     const remoteAbs = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
     await fs.mkdir(path.dirname(remoteAbs), { recursive: true });
-    await fs.writeFile(
-      remoteAbs,
-      JSON.stringify(
-        {
-          "git.autofetch": false,
-          "python.defaultInterpreterPath": "c:\\\\Users\\\\Vincenzo\\\\python.exe",
-        },
-        null,
-        4
-      )
+    const remoteRawText = JSON.stringify(
+      {
+        "git.autofetch": false,
+        "python.defaultInterpreterPath": "c:\\\\Users\\\\Vincenzo\\\\python.exe",
+      },
+      null,
+      4
     );
+    await fs.writeFile(remoteAbs, remoteRawText);
+    await writeCloneManifest(path.join(clone, "cursor-sync"), {
+      "cursor-user/settings.json": remoteRawText,
+    });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
     const write = plan.filesToWrite.find((f) => f.syncKey === "cursor-user/settings.json");
@@ -501,9 +684,9 @@ describe("sync-copy", () => {
 
     __setMockGlobalConfig({ excludeJsonKeys: [] });
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
       { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-    ]);
+    ] });
 
     try {
       await copyCursorToClone({
@@ -671,6 +854,9 @@ describe("devin windsurf MCP preservation", () => {
     const ideUser = path.join(home, "AppData", "Roaming", "Devin", "User");
     await fs.mkdir(ideUser, { recursive: true });
     await fs.writeFile(path.join(ideUser, "settings.json"), "{}");
+    // The codeium scope base exists on any real Devin install; without it
+    // the absent-root gate correctly refuses to push over the clone copy.
+    await fs.mkdir(path.join(home, ".codeium", "windsurf"), { recursive: true });
 
     const clone = path.join(tmp, "clone");
     const mcpAbs = path.join(
@@ -721,6 +907,10 @@ describe("devin windsurf MCP preservation", () => {
     await fs.mkdir(remoteSkill, { recursive: true });
     await fs.writeFile(path.join(remoteSkill, "SKILL.md"), "# clone copy");
     await fs.writeFile(path.join(remoteSkill, "extra.txt"), "clone extra");
+    await writeCloneManifest(path.join(clone, "devin-sync"), {
+      "dot-agents/skills/unity-cli/SKILL.md": "# clone copy",
+      "dot-agents/skills/unity-cli/extra.txt": "clone extra",
+    });
 
     const plan = await planCloneToCursor(clone, "devin-sync");
     const storage = path.join(tmp, "storage");
@@ -756,6 +946,9 @@ describe("devin windsurf MCP preservation", () => {
     const settingsAbs = path.join(clone, "devin-sync", "devin-ide", "settings.json");
     await fs.mkdir(path.dirname(settingsAbs), { recursive: true });
     await fs.writeFile(settingsAbs, "{}");
+    await writeCloneManifest(path.join(clone, "devin-sync"), {
+      "devin-ide/settings.json": "{}",
+    });
 
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
 
@@ -765,5 +958,68 @@ describe("devin windsurf MCP preservation", () => {
         (file) => file.syncKey === "codeium-legacy/windsurf/mcp_config.json"
       )
     ).toBe(false);
+  });
+});
+
+describe("checksumsExcludingSkipped", () => {
+  it("drops checksums under linked skill prefixes and undeleted keys", () => {
+    const next = checksumsExcludingSkipped(
+      {
+        "cursor-user/settings.json": "a",
+        "dot-cursor/skills/linked/SKILL.md": "b",
+        "dot-cursor/rules/gone.mdc": "c",
+        "dot-cursor/skills/linked-workspace/SKILL.md": "d",
+      },
+      {
+        linkedSkillPrefixes: ["dot-cursor/skills/linked"],
+        undeletedKeys: ["dot-cursor/rules/gone.mdc"],
+      }
+    );
+    expect(next).toEqual({
+      "cursor-user/settings.json": "a",
+      "dot-cursor/skills/linked-workspace/SKILL.md": "d",
+    });
+  });
+
+  it("returns an equal copy when nothing was skipped", () => {
+    const input = { "cursor-user/settings.json": "a" };
+    const next = checksumsExcludingSkipped(input, {
+      linkedSkillPrefixes: [],
+      undeletedKeys: [],
+    });
+    expect(next).toEqual(input);
+    expect(next).not.toBe(input);
+  });
+
+  it("excludes plan-skipped keys from advanced checksums", () => {
+    const next = checksumsExcludingSkipped(
+      { "cursor-user/a.json": "1", "cursor-user/b.json": "2" },
+      {
+        linkedSkillPrefixes: [],
+        undeletedKeys: [],
+        skippedKeys: ["cursor-user/b.json"],
+      }
+    );
+    expect(next).toEqual({ "cursor-user/a.json": "1" });
+  });
+});
+
+describe("hashCursorSyncFilesWithFailures facade", () => {
+  it("reports readable checksums and unreadable failures through the sync-copy barrel", async () => {
+    const { hashCursorSyncFilesWithFailures } = await import("../src/sync-copy.js");
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-hashfail-"));
+    try {
+      const present = path.join(tmp, "settings.json");
+      await fs.writeFile(present, '{"a":1}', "utf8");
+      const missing = path.join(tmp, "gone.json");
+      const { checksums, failures } = await hashCursorSyncFilesWithFailures([
+        { absolutePath: present, relativeSyncKey: "cursor-user/settings.json" },
+        { absolutePath: missing, relativeSyncKey: "cursor-user/gone.json" },
+      ]);
+      expect(checksums["cursor-user/settings.json"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(failures).toEqual(["cursor-user/gone.json"]);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });

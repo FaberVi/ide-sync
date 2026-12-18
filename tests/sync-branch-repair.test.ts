@@ -87,6 +87,107 @@ describe("sync branch repair", () => {
     expect(checkout?.pat).toBe("ghp_test_token");
   });
 
+  function mockPreservedByLocalGrokBuild(): void {
+    gitCli.runGit.mockImplementation(async (options: { args: string[] }) => {
+      if (options.args[0] === "merge-base" && options.args[1] !== "--is-ancestor") {
+        throw gitExitError("no merge base");
+      }
+      if (options.args[0] === "merge-base" && options.args[3] === "refs/heads/grok-build") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (options.args[0] === "merge-base") {
+        throw gitExitError("not an ancestor");
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+  }
+
+  function runGitArgs(): string[][] {
+    return gitCli.runGit.mock.calls.map(
+      ([options]) => (options as { args: string[] }).args
+    );
+  }
+
+  it("writes the preserve ref before the CAS move and checks out the full remote ref", async () => {
+    mockPreservedByLocalGrokBuild();
+
+    await expect(
+      repairUnrelatedBranchIfPreserved("/tmp/sync-repo", "devin")
+    ).resolves.toBe(true);
+
+    const calls = runGitArgs();
+    const preserveIdx = calls.findIndex(
+      (args) => args[0] === "update-ref" && args[1] === "refs/ide-sync/preserve/devin"
+    );
+    const casIdx = calls.findIndex(
+      (args) => args[0] === "update-ref" && args[1] === "refs/heads/devin"
+    );
+    const checkoutIdx = calls.findIndex((args) => args[0] === "checkout");
+    expect(preserveIdx).toBeGreaterThanOrEqual(0);
+    expect(casIdx).toBeGreaterThan(preserveIdx);
+    expect(checkoutIdx).toBeGreaterThan(casIdx);
+    expect(calls[preserveIdx]).toEqual([
+      "update-ref",
+      "refs/ide-sync/preserve/devin",
+      LOCAL_SHA,
+    ]);
+    expect(calls[casIdx]).toEqual([
+      "update-ref",
+      "refs/heads/devin",
+      ORIGIN_SHA,
+      LOCAL_SHA,
+    ]);
+    expect(calls[checkoutIdx]).toContain("refs/remotes/origin/devin");
+  });
+
+  it("aborts before clean and checkout when the CAS update-ref fails", async () => {
+    gitCli.runGit.mockImplementation(async (options: { args: string[] }) => {
+      if (options.args[0] === "merge-base" && options.args[1] !== "--is-ancestor") {
+        throw gitExitError("no merge base");
+      }
+      if (options.args[0] === "merge-base" && options.args[3] === "refs/heads/grok-build") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (options.args[0] === "merge-base") {
+        throw gitExitError("not an ancestor");
+      }
+      if (options.args[0] === "update-ref" && options.args[1] === "refs/heads/devin") {
+        throw gitExitError("branch moved");
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    await expect(
+      repairUnrelatedBranchIfPreserved("/tmp/sync-repo", "devin")
+    ).resolves.toBe(false);
+    expect(gitCli.gitCleanFd).not.toHaveBeenCalled();
+    expect(runGitArgs().some((args) => args[0] === "checkout")).toBe(false);
+  });
+
+  it("aborts before clean and checkout when status fails", async () => {
+    gitCli.runGit.mockImplementation(async (options: { args: string[] }) => {
+      if (options.args[0] === "merge-base" && options.args[1] !== "--is-ancestor") {
+        throw gitExitError("no merge base");
+      }
+      if (options.args[0] === "merge-base" && options.args[3] === "refs/heads/grok-build") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (options.args[0] === "merge-base") {
+        throw gitExitError("not an ancestor");
+      }
+      if (options.args[0] === "status") {
+        throw gitExitError("status exploded");
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    await expect(
+      repairUnrelatedBranchIfPreserved("/tmp/sync-repo", "devin")
+    ).resolves.toBe(false);
+    expect(gitCli.gitCleanFd).not.toHaveBeenCalled();
+    expect(runGitArgs().some((args) => args[0] === "checkout")).toBe(false);
+  });
+
   it("accepts preservation through origin of the other host branch when the local branch is missing", async () => {
     gitCli.gitRevParse.mockImplementation(async (_cwd: string, ref: string) => {
       if (ref === "refs/heads/devin") {
@@ -179,6 +280,103 @@ describe("sync branch repair", () => {
     ).rejects.toThrow("object file corrupt");
     expect(
       gitCli.runGit.mock.calls.some(([options]) => (options as { args: string[] }).args[0] === "checkout")
+    ).toBe(false);
+  });
+
+  it("repairs the antigravity branch when preserved by the grok-build branch", async () => {
+    gitCli.gitRevParse.mockImplementation(async (_cwd: string, ref: string) => {
+      if (ref === "refs/heads/antigravity") {
+        return LOCAL_SHA;
+      }
+      if (ref === "refs/remotes/origin/antigravity") {
+        return ORIGIN_SHA;
+      }
+      if (
+        ref === "refs/heads/grok-build" ||
+        ref === "refs/remotes/origin/grok-build"
+      ) {
+        return "c".repeat(40);
+      }
+      throw new Error(`missing ref ${ref}`);
+    });
+    gitCli.runGit.mockImplementation(async (options: { args: string[] }) => {
+      if (options.args[0] === "merge-base" && options.args[1] !== "--is-ancestor") {
+        throw gitExitError("no merge base");
+      }
+      if (
+        options.args[0] === "merge-base" &&
+        options.args[3] === "refs/heads/grok-build"
+      ) {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (options.args[0] === "merge-base") {
+        throw gitExitError("not an ancestor");
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const repaired = await repairUnrelatedBranchIfPreserved(
+      "/tmp/sync-repo",
+      "antigravity"
+    );
+
+    expect(repaired).toBe(true);
+    expect(
+      gitCli.runGit.mock.calls.some(
+        ([options]) =>
+          (options as { args: string[] }).args[3] === "refs/heads/grok-build"
+      )
+    ).toBe(true);
+    expect(
+      gitCli.runGit.mock.calls.some(
+        ([options]) => (options as { args: string[] }).args[0] === "checkout"
+      )
+    ).toBe(true);
+  });
+
+  it("accepts preservation through origin/antigravity only", async () => {
+    gitCli.gitRevParse.mockImplementation(async (_cwd: string, ref: string) => {
+      if (ref === "refs/heads/devin") {
+        return LOCAL_SHA;
+      }
+      if (ref === "refs/remotes/origin/devin") {
+        return ORIGIN_SHA;
+      }
+      if (ref === "refs/remotes/origin/antigravity") {
+        return "c".repeat(40);
+      }
+      throw new Error(`missing ref ${ref}`);
+    });
+    gitCli.runGit.mockImplementation(async (options: { args: string[] }) => {
+      if (options.args[0] === "merge-base" && options.args[1] !== "--is-ancestor") {
+        throw gitExitError("no merge base");
+      }
+      if (
+        options.args[0] === "merge-base" &&
+        options.args[3] === "refs/remotes/origin/antigravity"
+      ) {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      if (options.args[0] === "merge-base") {
+        throw gitExitError("not an ancestor");
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+
+    const repaired = await repairUnrelatedBranchIfPreserved("/tmp/sync-repo", "devin");
+
+    expect(repaired).toBe(true);
+    expect(
+      gitCli.runGit.mock.calls.some(
+        ([options]) =>
+          (options as { args: string[] }).args[3] === "refs/remotes/origin/antigravity"
+      )
+    ).toBe(true);
+    expect(
+      gitCli.runGit.mock.calls.some(
+        ([options]) =>
+          (options as { args: string[] }).args[3] === "refs/heads/antigravity"
+      )
     ).toBe(false);
   });
 });

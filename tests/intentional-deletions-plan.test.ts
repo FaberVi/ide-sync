@@ -49,6 +49,30 @@ describe("planCloneToCursor intentional deletions", () => {
     await fs.writeFile(path.join(base, "dot-cursor", "skills", "foo", "SKILL.md"), "remote-foo");
     await fs.writeFile(path.join(base, "dot-cursor", "skills", "foo", "notes.md"), "never-local");
     await fs.writeFile(path.join(base, "dot-cursor", "skills", "bar", "SKILL.md"), "remote-bar");
+    const { computeChecksum } = await import("../src/packaging.js");
+    const stored: Record<string, string> = {
+      "cursor-user/settings.json": "{}",
+      "dot-cursor/rules/keep.mdc": "remote-keep",
+      "dot-cursor/rules/old.mdc": "remote-old",
+      "dot-cursor/skills/foo/SKILL.md": "remote-foo",
+      "dot-cursor/skills/foo/notes.md": "never-local",
+      "dot-cursor/skills/bar/SKILL.md": "remote-bar",
+    };
+    await fs.writeFile(
+      path.join(base, "manifest.json"),
+      JSON.stringify({
+        version: 2,
+        files: Object.fromEntries(
+          Object.entries(stored).map(([key, content]) => [
+            key,
+            {
+              checksum: computeChecksum(Buffer.from(content, "utf8")),
+              sizeBytes: Buffer.byteLength(content, "utf8"),
+            },
+          ])
+        ),
+      })
+    );
 
     const localKeys = [
       "cursor-user/settings.json",
@@ -56,15 +80,19 @@ describe("planCloneToCursor intentional deletions", () => {
       "dot-cursor/skills/bar/SKILL.md",
     ];
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-      { absolutePath: keep, relativeSyncKey: "dot-cursor/rules/keep.mdc" },
-      { absolutePath: bar, relativeSyncKey: "dot-cursor/skills/bar/SKILL.md" },
-    ]);
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({
+      incompleteDirs: [],
+      entries: [
+        { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+        { absolutePath: keep, relativeSyncKey: "dot-cursor/rules/keep.mdc" },
+        { absolutePath: bar, relativeSyncKey: "dot-cursor/skills/bar/SKILL.md" },
+      ],
+    });
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
     const deletionKeys = resolveIntentionalDeletions({
       resetToRemote: false,
+      enumerationComplete: true,
       localChecksums: {
         "dot-cursor/rules/old.mdc": "base-old",
         "dot-cursor/skills/foo/SKILL.md": "base-foo",
@@ -87,8 +115,63 @@ describe("planCloneToCursor intentional deletions", () => {
     expect(written).not.toContain("dot-cursor/skills/foo/SKILL.md");
     expect(written).not.toContain("dot-cursor/skills/foo/notes.md");
     expect(written).toContain("dot-cursor/skills/bar/SKILL.md");
-    expect(await fs.readFile(keep, "utf8")).toBe("local-keep");
+    // The filtered plan must not delete the kept-local survivors through
+    // any channel: explicit delete lists, skill wipes, or deletion keys.
+    // (rules/keep.mdc is outside the cursor sync set, so mirror planning
+    // legitimately lists it for deletion; skills/bar is synced and kept.)
+    expect(filtered.keysToDelete).not.toContain("dot-cursor/skills/bar/SKILL.md");
+    expect(filtered.skillReplace).toContain("dot-cursor/skills/bar");
+    expect(filtered.skillDeleteLocalOnly).not.toContain("dot-cursor/skills/bar");
+    // The intentional deletions themselves must be filtered OUT of every
+    // delete channel (they are published as deletions by push, not pulled).
+    expect(filtered.keysToDelete).not.toContain("dot-cursor/skills/foo/SKILL.md");
+    expect(filtered.keysToDelete).not.toContain("dot-cursor/skills/foo/notes.md");
+    expect(filtered.skillDeleteLocalOnly).not.toContain("dot-cursor/skills/foo");
     expect(filtered.skillReplace).not.toContain("dot-cursor/skills/foo");
     expect(deletionKeys).toContain("dot-cursor/skills/foo/notes.md");
+    expect(deletionKeys).not.toContain("dot-cursor/rules/keep.mdc");
+    expect(deletionKeys).not.toContain("dot-cursor/skills/bar/SKILL.md");
+  });
+
+  it("partial skill deletion: a surviving sibling keeps the folder prefix expansion off", () => {
+    // foo/SKILL.md deleted locally, foo/notes.md still local: only the
+    // deleted file is an intentional deletion. The folder prefix must NOT
+    // expand, or the surviving sibling's remote update would be omitted.
+    const deletionKeys = resolveIntentionalDeletions({
+      resetToRemote: false,
+      enumerationComplete: true,
+      localChecksums: {
+        "dot-cursor/skills/foo/SKILL.md": "base-skill",
+        "dot-cursor/skills/foo/notes.md": "base-notes",
+      },
+      localHashes: { "dot-cursor/skills/foo/notes.md": "local-notes" },
+      localKeys: ["dot-cursor/skills/foo/notes.md"],
+      cloneChecksums: {
+        "dot-cursor/skills/foo/SKILL.md": "remote-skill",
+        "dot-cursor/skills/foo/notes.md": "remote-notes",
+      },
+    });
+    expect(deletionKeys).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+  });
+
+  it("staged overlap: omitIntentionalDeletions strips the deletion from every channel", () => {
+    const plan = {
+      filesToWrite: [
+        {
+          syncKey: "dot-cursor/skills/foo/SKILL.md",
+          absolutePath: "/tmp/foo/SKILL.md",
+          content: Buffer.from("remote"),
+        },
+      ],
+      keysToDelete: ["dot-cursor/skills/foo/SKILL.md"],
+      skillReplace: ["dot-cursor/skills/foo"],
+      skillDeleteLocalOnly: ["dot-cursor/skills/foo"],
+      remoteChecksums: { "dot-cursor/skills/foo/SKILL.md": "remote-sum" },
+    };
+    const filtered = omitIntentionalDeletions(plan, ["dot-cursor/skills/foo/SKILL.md"]);
+    expect(filtered.filesToWrite).toEqual([]);
+    expect(filtered.keysToDelete).toEqual([]);
+    expect(filtered.skillReplace).toEqual([]);
+    expect(filtered.skillDeleteLocalOnly).toEqual([]);
   });
 });

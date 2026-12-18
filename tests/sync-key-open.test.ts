@@ -3,15 +3,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-const userRoot = vi.hoisted(() => `${process.env.TEMP ?? process.env.TMPDIR ?? "/tmp"}/cursor-sync-open-user`);
+const userRootHolder = vi.hoisted(() => ({ current: "" }));
+const cloneHolder = vi.hoisted(() => ({
+  path: "/tmp/clone",
+  identity: undefined as unknown,
+}));
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 vi.mock("../src/paths.js", () => ({
-  resolveSyncRoots: () => ({ cursorUser: userRoot, dotCursor: userRoot }),
+  resolveSyncRoots: () => ({
+    cursorUser: userRootHolder.current,
+    dotCursor: userRootHolder.current,
+  }),
 }));
 vi.mock("../src/sync-clone.js", () => ({
-  readRepoIdentity: () => undefined,
-  getSyncClonePath: () => "/tmp/clone",
+  readRepoIdentity: () => cloneHolder.identity,
+  getSyncClonePath: () => cloneHolder.path,
 }));
 
 import * as vscode from "vscode";
@@ -19,6 +26,8 @@ import { openSyncKeyFile, syncKeyOpenCandidates } from "../src/sync-key-picker.j
 
 describe("syncKeyOpenCandidates", () => {
   it("lists the Cursor file before the clone copy", () => {
+    // activeHostScopeRoots (cursor branch) reads the mocked resolveSyncRoots.
+    userRootHolder.current = path.join("C:", "Cursor", "User");
     const candidates = syncKeyOpenCandidates(
       "cursor-user/settings.json",
       { cursorUser: path.join("C:", "Cursor", "User"), dotCursor: path.join("C:", "dot") },
@@ -41,26 +50,111 @@ describe("syncKeyOpenCandidates", () => {
   });
 
   it("opens the local file in the main editor", async () => {
+    userRootHolder.current = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cursor-sync-open-user-")
+    );
+    const userRoot = userRootHolder.current;
     const filePath = path.join(userRoot, "settings.json");
-    await fs.mkdir(userRoot, { recursive: true });
     await fs.writeFile(filePath, "{}\n", "utf-8");
     const showTextDocument = vi.fn(async () => ({}));
-    (vscode.window as { showTextDocument: typeof showTextDocument }).showTextDocument =
-      showTextDocument;
+    const windowSlot = vscode.window as unknown as {
+      showTextDocument?: typeof showTextDocument;
+    };
+    const originalShowTextDocument = windowSlot.showTextDocument;
+    windowSlot.showTextDocument = showTextDocument;
+    try {
+      await openSyncKeyFile("cursor-user/settings.json");
+      expect(showTextDocument).toHaveBeenCalledWith(
+        expect.objectContaining({ fsPath: filePath }),
+        expect.objectContaining({ viewColumn: vscode.ViewColumn.One, preview: true })
+      );
+    } finally {
+      windowSlot.showTextDocument = originalShowTextDocument;
+      await fs.rm(userRoot, { recursive: true, force: true });
+      userRootHolder.current = "";
+    }
+  });
 
-    await openSyncKeyFile("cursor-user/settings.json");
+  it("opens the clone copy when the local file is missing", async () => {
+    userRootHolder.current = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-open-user-"));
+    const userRoot = userRootHolder.current;
+    const cloneRoot = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-open-clone-"));
+    cloneHolder.path = cloneRoot;
+    cloneHolder.identity = { basePath: "cursor-sync" };
+    const cloneFile = path.join(cloneRoot, "cursor-sync", "cursor-user", "settings.json");
+    await fs.mkdir(path.dirname(cloneFile), { recursive: true });
+    await fs.writeFile(cloneFile, "{}\n", "utf-8");
+    const showTextDocument = vi.fn(async () => ({}));
+    const windowSlot = vscode.window as unknown as {
+      showTextDocument?: typeof showTextDocument;
+    };
+    const originalShowTextDocument = windowSlot.showTextDocument;
+    windowSlot.showTextDocument = showTextDocument;
+    try {
+      await openSyncKeyFile("cursor-user/settings.json", {
+        globalStorageUri: { fsPath: cloneRoot },
+      } as import("vscode").ExtensionContext);
+      expect(showTextDocument).toHaveBeenCalledWith(
+        expect.objectContaining({ fsPath: cloneFile }),
+        expect.objectContaining({ viewColumn: vscode.ViewColumn.One, preview: true })
+      );
+    } finally {
+      windowSlot.showTextDocument = originalShowTextDocument;
+      cloneHolder.identity = undefined;
+      cloneHolder.path = "/tmp/clone";
+      await fs.rm(userRoot, { recursive: true, force: true });
+      await fs.rm(cloneRoot, { recursive: true, force: true });
+      userRootHolder.current = "";
+    }
+  });
 
-    expect(showTextDocument).toHaveBeenCalledWith(
-      expect.objectContaining({ fsPath: filePath }),
-      expect.objectContaining({ viewColumn: vscode.ViewColumn.One, preview: true })
-    );
-    await fs.rm(userRoot, { recursive: true, force: true });
+  it("refuses a local file that escapes the sync roots through a junction", async () => {
+    userRootHolder.current = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-open-user-"));
+    const userRoot = userRootHolder.current;
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-open-outside-"));
+    const outsideFile = path.join(outsideRoot, "x.mdc");
+    await fs.writeFile(outsideFile, "x\n", "utf-8");
+    // dot-cursor candidate is <dotCursor>/rules/x.mdc: junction on rules/.
+    const junction = path.join(userRoot, "rules");
+    try {
+      await fs.symlink(outsideRoot, junction, "junction");
+    } catch {
+      // Platform without junction support: skip rather than assert vacuously.
+      await fs.rm(userRoot, { recursive: true, force: true });
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+      userRootHolder.current = "";
+      return;
+    }
+    const showTextDocument = vi.fn(async () => ({}));
+    const showWarningMessage = vi.fn(async () => undefined);
+    const windowSlot = vscode.window as unknown as {
+      showTextDocument?: typeof showTextDocument;
+      showWarningMessage?: typeof showWarningMessage;
+    };
+    const originalShowTextDocument = windowSlot.showTextDocument;
+    const originalShowWarningMessage = windowSlot.showWarningMessage;
+    windowSlot.showTextDocument = showTextDocument;
+    windowSlot.showWarningMessage = showWarningMessage;
+    try {
+      await openSyncKeyFile("dot-cursor/rules/x.mdc", {
+        globalStorageUri: { fsPath: userRoot },
+      } as import("vscode").ExtensionContext);
+      expect(showTextDocument).not.toHaveBeenCalled();
+      expect(showWarningMessage).toHaveBeenCalled();
+    } finally {
+      windowSlot.showTextDocument = originalShowTextDocument;
+      windowSlot.showWarningMessage = originalShowWarningMessage;
+      await fs.rm(junction, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(userRoot, { recursive: true, force: true });
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+      userRootHolder.current = "";
+    }
   });
 });
 
 describe("syncKeyOpenCandidates on Devin", () => {
   it("lists the .agents file before the clone copy", async () => {
-    const home = path.join("C:", "home");
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-devin-home-"));
     const previousEnv = {
       APPDATA: process.env.APPDATA,
       USERPROFILE: process.env.USERPROFILE,
@@ -69,7 +163,8 @@ describe("syncKeyOpenCandidates on Devin", () => {
     process.env.USERPROFILE = home;
     process.env.HOME = home;
     process.env.APPDATA = path.join(home, "AppData", "Roaming");
-    const { __setAppName } = await import("./__mocks__/vscode.js");
+    const { __setAppName, env } = await import("./__mocks__/vscode.js");
+    const previousAppName = env.appName;
     __setAppName("Devin");
     try {
       const candidates = syncKeyOpenCandidates(
@@ -81,7 +176,8 @@ describe("syncKeyOpenCandidates on Devin", () => {
         path.resolve(path.join(home, ".agents", "skills", "unity-cli", "SKILL.md"))
       );
     } finally {
-      __setAppName("Cursor");
+      await fs.rm(home, { recursive: true, force: true });
+      __setAppName(previousAppName);
       if (previousEnv.APPDATA === undefined) {
         delete process.env.APPDATA;
       } else {

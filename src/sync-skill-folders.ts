@@ -8,11 +8,21 @@ import {
   type SyncRoots,
 } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
-import { activeHostKind, devinSkillDirectories, enumerateActiveHostFiles, resolveDevinLayout } from "./host-profile.js";
+import {
+  activeHostKind,
+  activeHostScopeRoots,
+  antigravitySkillDirectories,
+  devinSkillDirectories,
+  enumerateActiveHostFiles,
+  resolveAntigravityLayout,
+  resolveDevinLayout,
+} from "./host-profile.js";
 import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
-
-const DOT_PREFIX = "dot-cursor/";
-const USER_PREFIX = "cursor-user/";
+import {
+  SYNC_KEY_PREFIXES,
+  hasMalformedSyncKeySegment,
+} from "./sync-prefixes.js";
+import { getLogger } from "./diagnostics.js";
 
 export type SkillFolderWipePlan = {
   replace: string[];
@@ -24,47 +34,32 @@ export type SkillConflictWarning = {
   extraCount: number;
 };
 
-function stripSyncRoot(syncKey: string): { prefix: string; rest: string } | undefined {
-  if (syncKey.startsWith(DOT_PREFIX)) {
-    return { prefix: DOT_PREFIX, rest: syncKey.slice(DOT_PREFIX.length) };
-  }
-  if (syncKey.startsWith(USER_PREFIX)) {
-    return { prefix: USER_PREFIX, rest: syncKey.slice(USER_PREFIX.length) };
-  }
-  const known = [
-    "devin-ide/",
-    "devin-agent/",
-    "dot-devin/",
-    "codeium-legacy/",
-    "dot-agents/",
-  ] as const;
-  for (const prefix of known) {
-    if (syncKey.startsWith(prefix)) {
-      return { prefix, rest: syncKey.slice(prefix.length) };
-    }
-  }
-  return undefined;
-}
-
 /**
  * Sync-key prefix of a live skill folder (`dot-cursor/skills/foo`), or undefined
- * for non-skills, artifacts, and malformed names.
+ * for non-skills, artifacts, and malformed names. Uses the shared sync-key
+ * prefix list and malformed-segment predicate so planning and mapping
+ * agree on what a key is.
  */
 export function skillFolderPrefix(syncKey: string): string | undefined {
-  const stripped = stripSyncRoot(syncKey);
-  if (!stripped) {
+  const prefix = SYNC_KEY_PREFIXES.find((candidate) =>
+    syncKey.startsWith(candidate)
+  );
+  if (!prefix) {
     return undefined;
   }
-  let rest = stripped.rest;
-  let keyPrefix = stripped.prefix;
-  if (stripped.prefix === "codeium-legacy/" && rest.startsWith("windsurf/")) {
+  let rest = syncKey.slice(prefix.length);
+  let keyPrefix: string = prefix;
+  if (prefix === "codeium-legacy/" && rest.startsWith("windsurf/")) {
     rest = rest.slice("windsurf/".length);
     keyPrefix = "codeium-legacy/windsurf/";
+  }
+  if (rest.split("/").some(hasMalformedSyncKeySegment)) {
+    return undefined;
   }
   if (isSkillSyncArtifact(rest)) {
     return undefined;
   }
-  const parts = rest.split("/").filter(Boolean);
+  const parts = rest.split("/");
   if (parts[0] !== "skills" || parts.length < 3) {
     return undefined;
   }
@@ -116,6 +111,11 @@ export function isSafeSkillFolderPath(
   }
   if (activeHostKind() === "devin") {
     return devinSkillDirectories().some(
+      (skillsDir) => parent === path.resolve(skillsDir)
+    );
+  }
+  if (activeHostKind() === "antigravity") {
+    return antigravitySkillDirectories().some(
       (skillsDir) => parent === path.resolve(skillsDir)
     );
   }
@@ -256,7 +256,13 @@ export async function isVacantSkillDirectory(absDir: string): Promise<boolean> {
     return false;
   }
   const files = await listFilesRelativePosix(absDir);
-  return files.length === 0;
+  // Leftover exclusive-create temps from an interrupted refill do not make
+  // the folder non-vacant: the next restore cleans them up and retries.
+  return (
+    files.filter(
+      (f) => !/\.restore-tmp-\d+-\d+(\.tmp)?$/.test(f.split("/").pop() ?? "")
+    ).length === 0
+  );
 }
 
 async function listFilesRelativePosix(absDir: string): Promise<string[]> {
@@ -345,34 +351,62 @@ export async function collectSkillConflictWarnings(
  * and any linked entry inside them, without following links.
  */
 function skillScopeRoots(resolved: SyncRoots): string[] {
-  const scopeRoots = [resolved.cursorUser, resolved.dotCursor];
-  if (activeHostKind() === "devin") {
-    const layout = resolveDevinLayout();
-    scopeRoots.push(
-      layout.ideUser,
-      layout.agentDir,
-      layout.dotDevin,
-      layout.codeium,
-      layout.dotAgents
-    );
+  // Links are only "internal" when their target is actually enumerated by
+  // the active host. On devin/antigravity the hardcoded cursor roots would
+  // exempt junctions into ~/.cursor that this host never publishes.
+  if (activeHostKind() === "antigravity") {
+    // Only the enumerated skill containers count as internal: junctions
+    // into non-enumerated ~/.gemini subtrees (legacy antigravity/,
+    // projects/, config/tmp) must not be exempted, since their content
+    // would never be published through a synced prefix.
+    // Fail closed: an unresolvable layout throws, and assertNoLinkedSkillPaths
+    // turns that into a refused sync instead of an empty-roots free pass.
+    const layout = resolveAntigravityLayout();
+    // Parent scope roots (like Devin's agentDir/dotAgents), NOT the skills
+    // containers themselves: a junctioned/repointed container must classify
+    // against the parent perimeter, or it exempts itself as "internal".
+    return [layout.geminiConfig, layout.dotAgents];
   }
-  return scopeRoots;
+  if (activeHostKind() === "devin") {
+    return activeHostScopeRoots();
+  }
+  return [resolved.cursorUser, resolved.dotCursor, ...activeHostScopeRoots()];
 }
 
 export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]> {
+  return (await findLinkedSkillPathsDetailed(roots)).linked;
+}
+
+export async function findLinkedSkillPathsDetailed(
+  roots?: SyncRoots
+): Promise<{ linked: string[]; truncated: string[] }> {
   const resolved = roots ?? resolveSyncRoots();
   const containers: string[] = [];
-  const scopeRoots = skillScopeRoots(resolved);
-  if (activeHostKind() === "devin") {
-    containers.push(...devinSkillDirectories(resolveDevinLayout()));
-  } else {
-    containers.push(
-      path.join(resolved.cursorUser, "skills"),
-      path.join(resolved.dotCursor, "skills")
+  let scopeRoots: string[];
+  try {
+    scopeRoots = skillScopeRoots(resolved);
+    if (activeHostKind() === "devin") {
+      containers.push(...devinSkillDirectories(resolveDevinLayout()));
+    } else if (activeHostKind() === "antigravity") {
+      containers.push(...antigravitySkillDirectories(resolveAntigravityLayout()));
+    } else {
+      containers.push(
+        path.join(resolved.cursorUser, "skills"),
+        path.join(resolved.dotCursor, "skills")
+      );
+    }
+  } catch (err) {
+    // Layout/home resolution failed: enumeration surfaces the root cause
+    // at its own layer; the link guard degrades loudly instead of
+    // bricking every sync with a bare layout error.
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] ERROR: skill link check degraded (layout resolution failed): ${err instanceof Error ? err.message : String(err)}`
     );
+    return { linked: [], truncated: [] };
   }
 
   const linked = new Set<string>();
+  const truncated = new Set<string>();
   for (const container of containers) {
     const containing = findContainingRoot(container, scopeRoots) ?? path.dirname(container);
     if (await pathCrossesLink(container, containing)) {
@@ -380,7 +414,14 @@ export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]>
       continue;
     }
     const walk = async (dir: string, depth: number): Promise<void> => {
-      if (depth > 12 || linked.size >= 25) {
+      if (depth > 12) {
+        // Truncation is tracked separately: assertNoLinkedSkillPaths
+        // refuses on it regardless of where the subtree resolves, instead
+        // of proceeding past unscanned content.
+        truncated.add(dir);
+        return;
+      }
+      if (linked.size >= 25) {
         return;
       }
       let dirents;
@@ -400,7 +441,7 @@ export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]>
     };
     await walk(container, 0);
   }
-  return [...linked].sort();
+  return { linked: [...linked].sort(), truncated: [...truncated].sort() };
 }
 
 /**
@@ -452,12 +493,36 @@ async function resolveLinkChainPath(linkedPath: string): Promise<string | undefi
  * symlinks resolve; dangling ones classify by their final chain path.
  * Loops and unresolvable chains are never internal.
  */
+/**
+ * Resolve the nearest existing ancestor of `p` with realpath and re-append
+ * the missing remainder, so intermediate junctions in a dangling target
+ * path are classified by their real destination, not their textual one.
+ */
+async function resolveExistingAncestor(p: string): Promise<string> {
+  let current = path.resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      const real = await fs.realpath(current);
+      return rest.length ? path.join(real, ...rest.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return p;
+      }
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 async function linkTargetIsInternal(linkedPath: string, rootsReal: string[]): Promise<boolean> {
   let target: string | undefined;
   try {
     target = await fs.realpath(linkedPath);
   } catch {
-    target = await resolveLinkChainPath(linkedPath);
+    const chainTarget = await resolveLinkChainPath(linkedPath);
+    target = chainTarget ? await resolveExistingAncestor(chainTarget) : undefined;
   }
   if (!target) {
     return false;
@@ -476,7 +541,17 @@ async function linkTargetIsInternal(linkedPath: string, rootsReal: string[]): Pr
  * linked entries are skipped by enumeration instead.
  */
 export async function assertNoLinkedSkillPaths(roots?: SyncRoots): Promise<void> {
-  const linked = await findLinkedSkillPaths(roots);
+  const detailed = await findLinkedSkillPathsDetailed(roots);
+  if (detailed.truncated.length > 0) {
+    const shown = detailed.truncated
+      .slice(0, 10)
+      .map((p) => ` - ${p}`)
+      .join("\n");
+    throw new Error(
+      `Sync refused: skill folders are nested too deeply to verify for links. Flatten or remove these subtrees, then retry:\n${shown}`
+    );
+  }
+  const linked = detailed.linked;
   if (linked.length === 0) {
     return;
   }

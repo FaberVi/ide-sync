@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -8,12 +9,23 @@ vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import { detectSyncHost } from "../src/host-kind.js";
 import {
+  antigravitySkillDirectories,
+  enumerateActiveHostWithCompleteness,
+  enumerateAntigravityEntries,
   enumerateDevinEntries,
+  extensionListSyncKey,
+  installedExtensionsManifestPath,
+  isAntigravitySyncExcluded,
+  isBlockedAntigravitySyncKey,
   isDevinSyncExcluded,
   isBlockedDevinSyncKey,
+  parseAntigravityScopedPath,
   parseDevinScopedPath,
   privateVsixRoot,
+  resolveAntigravityLayout,
   resolveDevinLayout,
+  DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+  type AntigravityLayout,
   type DevinLayout,
 } from "../src/host-profile.js";
 import {
@@ -28,6 +40,58 @@ import { isHostIdeProcess } from "../src/path-lock-recovery.js";
 import { skillFolderPrefix } from "../src/sync-skill-folders.js";
 import { __setAppName, __setMockGlobalConfig, __setMockIdeConfig, __clearMockGlobalConfigKeys } from "./__mocks__/vscode.js";
 
+describe("enumerateActiveHostWithCompleteness wrappers", () => {
+  let homeTmp = "";
+  const previousEnv: Record<string, string | undefined> = {};
+
+  beforeEach(async () => {
+    homeTmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-hostwrap-"));
+    for (const key of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"]) {
+      previousEnv[key] = process.env[key];
+    }
+    process.env.HOME = homeTmp;
+    process.env.USERPROFILE = homeTmp;
+    process.env.APPDATA = path.join(homeTmp, "AppData", "Roaming");
+    process.env.LOCALAPPDATA = path.join(homeTmp, "AppData", "Local");
+    delete process.env.XDG_CONFIG_HOME;
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    await fs.rm(homeTmp, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it("Devin with no profile dirs reports absent prefixes, not incompleteness", async () => {
+    __setAppName("Devin");
+    const result = await enumerateActiveHostWithCompleteness();
+    expect(result.entries).toEqual([]);
+    expect(result.incompleteDirs).toEqual([]);
+    expect(result.absentPrefixes?.length).toBeGreaterThan(0);
+  });
+
+  it("Antigravity with no profile dirs reports absent prefixes, not incompleteness", async () => {
+    __setAppName("Antigravity IDE");
+    const result = await enumerateActiveHostWithCompleteness();
+    expect(result.entries).toEqual([]);
+    expect(result.incompleteDirs).toEqual([]);
+    expect(result.absentPrefixes?.length).toBeGreaterThan(0);
+  });
+
+  it("unsupported host reports incompleteness instead of a legitimately empty profile", async () => {
+    __setAppName("Visual Studio Code");
+    const result = await enumerateActiveHostWithCompleteness();
+    expect(result.entries).toEqual([]);
+    expect(result.incompleteDirs).toEqual(["(unsupported-host)"]);
+    expect(result.absentPrefixes).toEqual([]);
+  });
+});
+
 describe("host detection", () => {
   it("treats Devin and Windsurf as Devin even when the name also contains cursor", () => {
     expect(detectSyncHost("Devin Desktop")).toBe("devin");
@@ -35,6 +99,9 @@ describe("host detection", () => {
     expect(detectSyncHost("Cursor Dev")).toBe("cursor");
     expect(detectSyncHost("Grok Build")).toBe("cursor");
     expect(detectSyncHost("Visual Studio Code")).toBe("unsupported");
+    expect(detectSyncHost("Antigravity IDE")).toBe("antigravity");
+    expect(detectSyncHost("Antigravity")).toBe("antigravity");
+    expect(detectSyncHost("antigravity IDE")).toBe("antigravity");
   });
 });
 
@@ -51,14 +118,65 @@ describe("Devin layout", () => {
 
   it("uses Library for the macOS IDE and ~/.config/devin for the agent", () => {
     const layout = resolveDevinLayout("darwin", { HOME: "/Users/me" });
-    expect(layout.ideUser).toBe(path.join("/Users/me", "Library", "Application Support", "Devin", "User"));
-    expect(layout.agentDir).toBe(path.join("/Users/me", ".config", "devin"));
+    expect(layout.ideUser).toBe(path.posix.join("/Users/me", "Library", "Application Support", "Devin", "User"));
+    expect(layout.agentDir).toBe(path.posix.join("/Users/me", ".config", "devin"));
   });
 
   it("keeps Linux IDE and agent directories distinct", () => {
     const layout = resolveDevinLayout("linux", { HOME: "/home/me" });
-    expect(layout.ideUser).toBe(path.join("/home/me", ".config", "Devin", "User"));
-    expect(layout.agentDir).toBe(path.join("/home/me", ".config", "devin"));
+    expect(layout.ideUser).toBe(path.posix.join("/home/me", ".config", "Devin", "User"));
+    expect(layout.agentDir).toBe(path.posix.join("/home/me", ".config", "devin"));
+  });
+});
+
+describe("Antigravity layout", () => {
+  it("keeps Windows IDE User under APPDATA\\Antigravity IDE and extensions under .antigravity-ide", () => {
+    const layout = resolveAntigravityLayout("win32", {
+      APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+      USERPROFILE: "C:\\Users\\me",
+    });
+    expect(layout.ideUser).toBe(
+      path.join("C:\\Users\\me\\AppData\\Roaming", "Antigravity IDE", "User")
+    );
+    expect(layout.geminiConfig).toBe(path.join("C:\\Users\\me", ".gemini", "config"));
+    expect(layout.geminiRoot).toBe(path.join("C:\\Users\\me", ".gemini"));
+    expect(layout.installedExtensionsManifest).toBe(
+      path.join("C:\\Users\\me", ".antigravity-ide", "extensions", "extensions.json")
+    );
+  });
+
+  it("uses Library on macOS and XDG_CONFIG_HOME on Linux", () => {
+    const mac = resolveAntigravityLayout("darwin", { HOME: "/Users/me" });
+    expect(mac.ideUser).toBe(
+      path.posix.join("/Users/me", "Library", "Application Support", "Antigravity IDE", "User")
+    );
+    const linux = resolveAntigravityLayout("linux", {
+      HOME: "/home/me",
+      XDG_CONFIG_HOME: "/xdg",
+    });
+    expect(linux.ideUser).toBe(path.posix.join("/xdg", "Antigravity IDE", "User"));
+    const linuxDefault = resolveAntigravityLayout("linux", { HOME: "/home/me" });
+    expect(linuxDefault.ideUser).toBe(
+      path.posix.join("/home/me", ".config", "Antigravity IDE", "User")
+    );
+  });
+
+  it("rejects relative env roots instead of resolving under cwd", () => {
+    const layout = resolveAntigravityLayout("linux", {
+      HOME: "relative/home",
+      XDG_CONFIG_HOME: "relative/xdg",
+    });
+    expect(layout.geminiConfig).not.toContain("relative/home");
+    expect(layout.ideUser).not.toContain("relative/xdg");
+    expect(layout.ideUser).not.toBe(path.posix.join("Antigravity IDE", "User"));
+  });
+
+  it("reads skills only from ~/.gemini/config/skills and ~/.agents/skills", () => {
+    const layout = resolveAntigravityLayout("linux", { HOME: "/home/me" });
+    expect(antigravitySkillDirectories(layout)).toEqual([
+      path.posix.join("/home/me", ".gemini", "config", "skills"),
+      path.posix.join("/home/me", ".agents", "skills"),
+    ]);
   });
 });
 
@@ -198,6 +316,14 @@ describe("Devin enumeration", () => {
     });
     const keys = entries.map((entry) => entry.relativeSyncKey);
     expect(keys).toEqual(["devin-agent/skills/demo/SKILL.md"]);
+    const excluded = await enumerateDevinEntries({
+      layout,
+      patterns: ["agent:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+      excludeGlobs: ["skills/**"],
+    });
+    expect(excluded).toEqual([]);
     const escaped = await enumerateDevinEntries({
       layout,
       patterns: ["agent:./**"],
@@ -223,6 +349,152 @@ describe("Devin enumeration", () => {
   });
 });
 
+describe("Antigravity enumeration", () => {
+  let root: string;
+  let layout: AntigravityLayout;
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-antigravity-"));
+    layout = {
+      ideUser: path.join(root, "User"),
+      geminiConfig: path.join(root, ".gemini", "config"),
+      geminiRoot: path.join(root, ".gemini"),
+      dotAgents: path.join(root, ".agents"),
+      antigravityHome: path.join(root, ".antigravity-ide"),
+      installedExtensionsManifest: path.join(
+        root,
+        ".antigravity-ide",
+        "extensions",
+        "extensions.json"
+      ),
+    };
+    const files: Array<[string, string]> = [
+      [path.join(layout.ideUser, "settings.json"), "{}"],
+      [path.join(layout.ideUser, "keybindings.json"), "[]"],
+      [path.join(layout.ideUser, "snippets", "demo.code-snippets"), "{}"],
+      [path.join(layout.ideUser, "extensions.json"), "[]"],
+      [path.join(layout.ideUser, "vsix", "pkg.vsix"), "vsix-bytes"],
+      [path.join(layout.ideUser, "globalStorage", "state.json"), "{}"],
+      [path.join(layout.geminiConfig, "skills", "foo", "SKILL.md"), "# foo"],
+      [path.join(layout.geminiConfig, "skills", "antigravity", "SKILL.md"), "# nested"],
+      [path.join(layout.geminiConfig, "skills", "operations.json"), "{}"],
+      [path.join(layout.geminiConfig, "rules", "style.md"), "# rules"],
+      [path.join(layout.geminiConfig, "agents", "reviewer.md"), "# reviewer"],
+      [path.join(layout.geminiConfig, "agents", "data.json"), "{}"],
+      [path.join(layout.geminiConfig, "hooks.json"), "{}"],
+      [path.join(layout.geminiConfig, "config.json"), "{}"],
+      [path.join(layout.geminiConfig, "mcp_config.json"), "{}"],
+      [path.join(layout.geminiConfig, "AGENTS.md"), "config agents"],
+      [path.join(layout.geminiConfig, "projects", "local.json"), "{}"],
+      [path.join(layout.geminiConfig, "plugins", "plug", "plugin.md"), "# plugin"],
+      [path.join(layout.geminiRoot, "AGENTS.md"), "root agents"],
+      [path.join(layout.geminiRoot, "GEMINI.md"), "gemini"],
+      [path.join(layout.geminiRoot, "antigravity", "builtin", "skills", "x", "SKILL.md"), "# builtin"],
+      [path.join(layout.dotAgents, "skills", "bar", "SKILL.md"), "# bar"],
+      [path.join(layout.dotAgents, ".skill-lock.json"), "{}"],
+    ];
+    for (const [abs, content] of files) {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content);
+    }
+  });
+
+  afterEach(async () => {
+    __setAppName("Cursor");
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("honors user excludeGlobs during enumeration", async () => {
+    const entries = await enumerateAntigravityEntries({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+      excludeGlobs: ["rules/**", "hooks.json"],
+    });
+    const keys = entries.map((e) => e.relativeSyncKey);
+    expect(keys).not.toContain("dot-gemini/rules/style.md");
+    expect(keys).not.toContain("dot-gemini/hooks.json");
+    expect(keys).toContain("dot-gemini/config.json");
+  });
+
+  it("enumerates editor, gemini config and cross-vendor agent files with MCP on", async () => {
+    const entries = await enumerateAntigravityEntries({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(entries.map((e) => e.relativeSyncKey)).toEqual([
+      "antigravity-user/extensions.json",
+      "antigravity-user/keybindings.json",
+      "antigravity-user/settings.json",
+      "antigravity-user/snippets/demo.code-snippets",
+      "antigravity-user/vsix/pkg.vsix",
+      "dot-agents/.skill-lock.json",
+      "dot-agents/skills/bar/SKILL.md",
+      "dot-gemini-root/AGENTS.md",
+      "dot-gemini-root/GEMINI.md",
+      "dot-gemini/AGENTS.md",
+      "dot-gemini/agents/reviewer.md",
+      "dot-gemini/config.json",
+      "dot-gemini/hooks.json",
+      "dot-gemini/mcp_config.json",
+      "dot-gemini/rules/style.md",
+      "dot-gemini/skills/antigravity/SKILL.md",
+      "dot-gemini/skills/foo/SKILL.md",
+      "dot-gemini/skills/operations.json",
+    ]);
+  });
+
+  it("drops the MCP file when mcpEnabled is false", async () => {
+    const entries = await enumerateAntigravityEntries({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: false,
+      maxBytes: 1024 * 1024,
+    });
+    expect(entries.some((e) => e.relativeSyncKey === "dot-gemini/mcp_config.json")).toBe(false);
+    expect(entries.some((e) => e.relativeSyncKey === "dot-gemini/config.json")).toBe(true);
+  });
+
+  it("blocks denylisted antigravity keys and accepts clean ones", () => {
+    expect(isBlockedAntigravitySyncKey("dot-gemini/projects/local.json")).toBe(true);
+    expect(isBlockedAntigravitySyncKey("dot-gemini/plugins/plug/x.md")).toBe(true);
+    expect(isBlockedAntigravitySyncKey("antigravity-user/settings.json")).toBe(false);
+    expect(isBlockedAntigravitySyncKey("dot-gemini/skills/foo/SKILL.md")).toBe(false);
+    expect(isBlockedAntigravitySyncKey("dot-gemini/skills/antigravity/SKILL.md")).toBe(
+      false
+    );
+    expect(
+      isBlockedAntigravitySyncKey("dot-gemini-root/config/projects/local.json")
+    ).toBe(true);
+    expect(isBlockedAntigravitySyncKey("dot-gemini/Projects/local.json")).toBe(true);
+    expect(
+      isBlockedAntigravitySyncKey("dot-gemini-root/Config/Plugins/x.md")
+    ).toBe(true);
+    expect(isAntigravitySyncExcluded("skills/antigravity/SKILL.md")).toBe(false);
+    expect(isAntigravitySyncExcluded("skills/foo/.migrated")).toBe(true);
+    expect(isAntigravitySyncExcluded("skills/foo/SKILL.md")).toBe(false);
+    expect(parseAntigravityScopedPath("geminiconfig:skills/**")).toEqual({
+      kind: "tree",
+      scope: "geminiconfig",
+      child: "skills",
+    });
+    expect(parseAntigravityScopedPath("ide:settings.json")).toBeUndefined();
+  });
+
+  it("routes extension list, manifest and VSIX roots to Antigravity folders", () => {
+    __setAppName("Antigravity IDE");
+    expect(extensionListSyncKey()).toBe("antigravity-user/extensions.json");
+    expect(installedExtensionsManifestPath().replace(/\\/g, "/")).toContain(
+      ".antigravity-ide/extensions/extensions.json"
+    );
+    expect(privateVsixRoot().extensionsRoot.replace(/\\/g, "/")).toContain(".antigravity-ide");
+    expect(privateVsixRoot().packageRoot.replace(/\\/g, "/")).toContain("Antigravity IDE/User");
+  });
+});
+
 describe("manifest host", () => {
   it("lets Grok Build continue a manifest that has no host and stops Devin", () => {
     const manifest = {
@@ -238,6 +510,10 @@ describe("manifest host", () => {
     expect(manifestHostBlockReason({ ...manifest, host: "cursor" }, "devin")).toMatch(/belongs to cursor/);
     expect(manifestHostBlockReason(undefined, "devin")).toBeUndefined();
     expect(manifestHostBlockReason(undefined, "unsupported")).toMatch(/not supported/);
+    expect(manifestHostBlockReason(manifest, "antigravity")).toMatch(/Grok Build backup/);
+    expect(manifestHostBlockReason(manifest, "antigravity")).toMatch(/Antigravity IDE/);
+    expect(manifestHostBlockReason({ ...manifest, host: "antigravity" }, "antigravity")).toBeUndefined();
+    expect(manifestHostBlockReason({ ...manifest, host: "antigravity" }, "cursor")).toMatch(/belongs to antigravity/);
   });
 });
 
@@ -250,6 +526,7 @@ describe("skill keys", () => {
     expect(skillFolderPrefix("dot-agents/skills/unity-cli/SKILL.md")).toBe(
       "dot-agents/skills/unity-cli"
     );
+    expect(skillFolderPrefix("dot-gemini/skills/foo/SKILL.md")).toBe("dot-gemini/skills/foo");
     expect(skillFolderPrefix("devin-agent/skills/demo/skill-snapshot/x")).toBeUndefined();
   });
 });
@@ -277,6 +554,13 @@ describe("settings reader", () => {
     __setMockIdeConfig({ "destination.path": "custom" });
     expect(readSyncSetting("destination.path")).toBe("custom");
   });
+
+  it("uses antigravity-sync only on Antigravity when the path has no user value", () => {
+    __setAppName("Antigravity IDE");
+    expect(readSyncSetting("destination.path")).toBe("antigravity-sync");
+    __setMockGlobalConfig({ "destination.path": "from-cursor" });
+    expect(readSyncSetting("destination.path")).toBe("from-cursor");
+  });
 });
 
 describe("extension builtins and lock recovery", () => {
@@ -296,6 +580,14 @@ describe("extension builtins and lock recovery", () => {
   it("refuses to close Devin and Windsurf", () => {
     expect(isHostIdeProcess("Devin.exe", "C:\\Devin\\Devin.exe")).toBe(true);
     expect(isHostIdeProcess("Windsurf.exe", "C:\\Windsurf\\Windsurf.exe")).toBe(true);
+  });
+
+  it("treats antigravity publishers as builtin only inside Antigravity and protects its processes", () => {
+    __setAppName("Antigravity IDE");
+    expect(isLikelyProductBuiltinId("antigravity.internal")).toBe(true);
+    expect(isLikelyProductBuiltinId("google.gemini-code-assist")).toBe(false);
+    expect(isHostIdeProcess("Antigravity IDE.exe", "C:\\Antigravity IDE\\Antigravity IDE.exe")).toBe(true);
+    expect(isHostIdeProcess("agy.exe", "C:\\Users\\me\\.gemini\\bin\\agy.exe")).toBe(true);
   });
 });
 

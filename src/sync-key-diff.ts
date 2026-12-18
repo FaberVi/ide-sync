@@ -8,16 +8,39 @@ import { getSyncClonePath, loadRepoIdentity } from "./sync-clone.js";
 import { cloneAbsForSyncKey } from "./sync-copy.js";
 import { openSyncKeyFile, syncKeyOpenCandidates } from "./sync-key-picker.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { cloneBaseAbs } from "./clone-sync-files.js";
+import { pathIsInsideDirectory } from "./rollback.js";
+import { activeHostKind, activeHostScopeRoots } from "./host-profile.js";
 
 export const REMOTE_SYNC_KEY_SCHEME = "cursor-sync-remote";
 
 /** Origin blobs larger than this stay out of the text diff. */
 export const REMOTE_BLOB_MAX_BYTES = 1_048_576;
 
-const remoteTextByUri = new Map<string, string>();
+const REMOTE_TEXT_CACHE_TTL_MS = 60_000;
+
+const remoteTextByUri = new Map<string, { text: string; atMs: number }>();
 
 export function __resetRemoteSyncKeyCacheForTests(): void {
   remoteTextByUri.clear();
+}
+
+/**
+ * Canonical form for URI-derived sync keys: percent-decoding, separator
+ * and duplicate-slash normalization, so the provider, the cache key, and
+ * the blob pathspec all agree on one key per file.
+ */
+function normalizeSyncKeyFromUriPath(rawPath: string): string {
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    // Malformed percent-encoding: keep the raw form (blob read will miss).
+  }
+  return decoded
+    .replace(/\\/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/^\/+/, "");
 }
 
 function hasDotDot(value: string): boolean {
@@ -70,7 +93,7 @@ export async function readOriginBlob(
 
 function uriCacheKey(uri: vscode.Uri): string {
   const query = "query" in uri && typeof uri.query === "string" ? uri.query : "";
-  return `${uri.scheme}:${uri.path}?${query}`;
+  return `${uri.scheme}:${normalizeSyncKeyFromUriPath(uri.path)}?${query}`;
 }
 
 export function remoteSyncKeyUri(syncKey: string, ref: string): vscode.Uri {
@@ -81,22 +104,78 @@ export function remoteSyncKeyUri(syncKey: string, ref: string): vscode.Uri {
   });
 }
 
-function rememberRemoteText(uri: vscode.Uri, text: string): void {
-  remoteTextByUri.set(uriCacheKey(uri), text);
+const REMOTE_TEXT_CACHE_MAX = 50;
+
+function rememberRemoteText(cacheKey: string, text: string): void {
+  remoteTextByUri.set(cacheKey, { text, atMs: Date.now() });
+  while (remoteTextByUri.size > REMOTE_TEXT_CACHE_MAX) {
+    const oldest = remoteTextByUri.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    remoteTextByUri.delete(oldest);
+  }
+}
+
+async function cloneHeadShort(context: vscode.ExtensionContext): Promise<string> {
+  try {
+    const result = await runGit({
+      args: ["rev-parse", "HEAD"],
+      cwd: getSyncClonePath(context),
+    });
+    return result.stdout.trim().slice(0, 12);
+  } catch {
+    return "";
+  }
+}
+
+function remoteCacheKey(
+  identity: { owner: string; repo: string; branch: string; basePath: string },
+  uri: vscode.Uri,
+  headSha: string
+): string {
+  return `${identity.owner}/${identity.repo}@${identity.branch}:${identity.basePath}\u0000${headSha}\u0000${uriCacheKey(uri)}`;
 }
 
 export async function provideRemoteSyncKeyText(
   uri: vscode.Uri,
   context: vscode.ExtensionContext
 ): Promise<string> {
-  const cached = remoteTextByUri.get(uriCacheKey(uri));
-  if (cached !== undefined) {
-    return cached;
-  }
   const identity = await loadRepoIdentity(context);
-  const syncKey = uri.path.replace(/^\/+/, "");
+  const syncKey = normalizeSyncKeyFromUriPath(uri.path);
   if (!identity) {
     throw new Error(t("remoteBlobUnavailable"));
+  }
+  // Validate the pathspec before any git call: a climbing path must
+  // never reach git at all.
+  if (!originBlobPathspec(identity.branch, identity.basePath, syncKey)) {
+    throw new Error(t("remoteBlobUnavailable"));
+  }
+  const headSha = await cloneHeadShort(context);
+  // Cache key includes the resolved identity: a destination switch reusing
+  // the same branch/base label must never serve the previous repo's blob.
+  // Entries expire quickly: after a pull the origin blob changes under
+  // the same key, and a stale diff side must never masquerade as current.
+  const cacheKey = remoteCacheKey(identity, uri, headSha);
+  let cached = remoteTextByUri.get(cacheKey);
+  if (cached === undefined && headSha === "") {
+    // HEAD unreadable right now: an entry remembered under a known HEAD
+    // for this identity+URI is still better than a refetch; reuse it
+    // (TTL below still applies).
+    const prefix = `${identity.owner}/${identity.repo}@${identity.branch}:${identity.basePath}\u0000`;
+    const suffix = `\u0000${uriCacheKey(uri)}`;
+    for (const [key, entry] of remoteTextByUri) {
+      if (key.startsWith(prefix) && key.endsWith(suffix)) {
+        cached = entry;
+        break;
+      }
+    }
+  }
+  if (cached !== undefined) {
+    if (Date.now() - cached.atMs < REMOTE_TEXT_CACHE_TTL_MS) {
+      return cached.text;
+    }
+    remoteTextByUri.delete(cacheKey);
   }
   const blob = await readOriginBlob(
     getSyncClonePath(context),
@@ -107,7 +186,7 @@ export async function provideRemoteSyncKeyText(
   if (!blob.ok) {
     throw new Error(t("remoteBlobUnavailable"));
   }
-  rememberRemoteText(uri, blob.text);
+  rememberRemoteText(cacheKey, blob.text);
   return blob.text;
 }
 
@@ -126,8 +205,7 @@ function syncKeyFileName(syncKey: string): string {
 
 async function fileExists(absPath: string): Promise<boolean> {
   try {
-    await fs.access(absPath);
-    return true;
+    return (await fs.stat(absPath)).isFile();
   } catch {
     return false;
   }
@@ -142,6 +220,39 @@ function confinedSyncPath(
   }
   const resolved = path.resolve(candidate);
   return allowed.includes(resolved) ? resolved : undefined;
+}
+
+/**
+ * Realpath confinement (mirrors openSyncKeyFile): lexical containment is
+ * not enough — a junction under a sync root can point the diff's local
+ * side at files outside every sync root. Returns the realpath only when
+ * it lands inside one of the allowed roots' realpaths.
+ */
+async function confinedRealSyncPath(
+  candidate: string | undefined,
+  allowedRoots: readonly string[]
+): Promise<string | undefined> {
+  if (!candidate) {
+    return undefined;
+  }
+  let realCandidate: string;
+  try {
+    realCandidate = await fs.realpath(candidate);
+  } catch {
+    return undefined;
+  }
+  for (const root of allowedRoots) {
+    let realRoot: string;
+    try {
+      realRoot = await fs.realpath(root);
+    } catch {
+      continue;
+    }
+    if (pathIsInsideDirectory(realCandidate, realRoot)) {
+      return realCandidate;
+    }
+  }
+  return undefined;
 }
 
 async function showDiff(
@@ -179,11 +290,49 @@ export async function openSyncKeyComparison(
   };
   const roots = resolveSyncRoots();
   const allowed = syncKeyOpenCandidates(syncKey, roots, clone);
-  const cursorAbs = confinedSyncPath(syncKeyToAbsolutePath(syncKey, roots), allowed);
-  const cloneAbs = confinedSyncPath(
-    cloneAbsForSyncKey(clone.clonePath, clone.basePath, syncKey),
-    allowed
-  );
+  let cursorAbs: string | undefined;
+  try {
+    cursorAbs = confinedSyncPath(
+      syncKeyToAbsolutePath(syncKey, roots, { readOnly: true }),
+      allowed
+    );
+  } catch {
+    cursorAbs = undefined;
+  }
+  let cloneAbs: string | undefined;
+  try {
+    cloneAbs = confinedSyncPath(
+      cloneAbsForSyncKey(clone.clonePath, clone.basePath, syncKey),
+      allowed
+    );
+  } catch {
+    cloneAbs = undefined;
+  }
+  // Realpath confinement on both sides before any Uri.file reaches the
+  // diff editor (the lexical candidate check above is not sufficient).
+  // Local roots are the HOST scope roots (same set the picker trusts),
+  // not just the cursor pair: Devin/Antigravity live files sit under
+  // their own roots and must confine against those.
+  let localRoots: string[];
+  try {
+    localRoots = [...activeHostScopeRoots()];
+  } catch {
+    const host = activeHostKind();
+    localRoots =
+      host === "devin" || host === "antigravity"
+        ? []
+        : [roots.cursorUser, roots.dotCursor];
+  }
+  cursorAbs = await confinedRealSyncPath(cursorAbs, localRoots);
+  let cloneBaseRoots: string[] = [];
+  try {
+    cloneBaseRoots = [cloneBaseAbs(clone.clonePath, clone.basePath)];
+  } catch {
+    // Unsafe basePath: no clone root is trustworthy; confinedRealSyncPath
+    // with no roots confines nothing, and the caller falls back to the
+    // picker's own handling.
+  }
+  cloneAbs = await confinedRealSyncPath(cloneAbs, cloneBaseRoots);
 
   if (kind === "local") {
     if (
@@ -220,6 +369,9 @@ export async function openSyncKeyComparison(
     return;
   }
   const remoteUri = remoteSyncKeyUri(syncKey, `origin/${identity.branch}`);
-  rememberRemoteText(remoteUri, blob.text);
+  rememberRemoteText(
+    remoteCacheKey(identity, remoteUri, await cloneHeadShort(context)),
+    blob.text
+  );
   await showDiff(remoteUri, vscode.Uri.file(localSide), syncKey);
 }

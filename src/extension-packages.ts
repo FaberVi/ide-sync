@@ -1,17 +1,25 @@
 import * as fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { getLogger } from "./diagnostics.js";
 import type { ExtensionEntry } from "./extensions.js";
+import { writeStoredZip, type PackedFile } from "./stored-zip.js";
+
+/** Logging must never abort pack/prune per-entry isolation. */
+function logSafely(message: string): void {
+  try {
+    getLogger().appendLine(message);
+  } catch {
+    // Best-effort only.
+  }
+}
 
 /** Same cap as `vsix/**` in the sync file scan. */
 const MAX_PRIVATE_VSIX_BYTES = 50 * 1024 * 1024;
 
 const EXTENSION_ID_RE =
-  /^[A-Za-z0-9][A-Za-z0-9\-]*\.[A-Za-z0-9][A-Za-z0-9\-]*$/;
-
-/** ZIP general-purpose bit 11: file names are UTF-8. */
-const ZIP_UTF8_FLAG = 0x800;
+  /^[A-Za-z0-9][A-Za-z0-9_-]*\.[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 export function privateExtensionPackageKey(id: string, version: string): string {
   const safeVersion = version.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -58,9 +66,18 @@ export async function syncPrivateExtensionPackages(
   for (const install of installs) {
     const relative = privateExtensionPackageKey(install.id, install.version);
     const destination = path.join(cursorUser, ...relative.split("/"));
-    const didWrite = await writePrivateVsix(install, destination);
-    if (didWrite) {
-      written += 1;
+    try {
+      const didWrite = await writePrivateVsix(install, destination);
+      if (didWrite) {
+        written += 1;
+      }
+    } catch (err) {
+      // One failing install must not abort packing the remaining ones or
+      // skip superseded-package pruning; its stale destination goes too.
+      logSafely(
+        `[${new Date().toISOString()}] Skipping private extension ${install.id}: pack failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+      await fs.rm(destination, { force: true }).catch(() => undefined);
     }
   }
   await pruneSupersededPrivateVsixFiles(cursorUser, installs);
@@ -109,11 +126,11 @@ export async function pruneSupersededPrivateVsixFiles(
       try {
         await fs.rm(path.join(vsixDir, name), { force: true });
         pruned += 1;
-        getLogger().appendLine(
+        logSafely(
           `[${new Date().toISOString()}] Pruned superseded private extension package ${name}`
         );
       } catch (err) {
-        getLogger().appendLine(
+        logSafely(
           `[${new Date().toISOString()}] Could not prune superseded package ${name}: ${err instanceof Error ? err.message : String(err)}`
         );
       }
@@ -159,7 +176,7 @@ async function readPrivateInstalls(dotCursor: string): Promise<PrivateInstall[]>
       continue;
     }
     if (typeof location !== "string" || !isSafeExtensionFolder(location)) {
-      getLogger().appendLine(
+      logSafely(
         `[${new Date().toISOString()}] Skipping private extension ${id}: installed folder is missing or not a single directory name`
       );
       continue;
@@ -180,35 +197,97 @@ function isSafeExtensionFolder(location: string): boolean {
   return location.length > 0 && location !== "." && location !== "..";
 }
 
+async function looksLikeValidZipArchive(absPath: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(absPath, "r");
+    const st = await handle.stat();
+    if (!st.isFile() || st.size < 22) {
+      return false;
+    }
+    const head = Buffer.alloc(4);
+    await handle.read(head, 0, 4, 0);
+    if (!(head[0] === 0x50 && head[1] === 0x4b && head[2] === 3 && head[3] === 4)) {
+      return false;
+    }
+    const tailLength = Math.min(st.size, 66000);
+    const tail = Buffer.alloc(tailLength);
+    await handle.read(tail, 0, tailLength, st.size - tailLength);
+    const eocdAt = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    if (eocdAt < 0 || tail.length - eocdAt < 22) {
+      return false;
+    }
+    // Validate the central directory itself (count + bounds + signature),
+    // not just head/tail markers: a corrupt or wrong-content zip with a
+    // fresh mtime must be repacked, not trusted forever.
+    const totalEntries = tail.readUInt16LE(eocdAt + 10);
+    const cdSize = tail.readUInt32LE(eocdAt + 12);
+    const cdOffset = tail.readUInt32LE(eocdAt + 16);
+    const eocdAbsPos = st.size - tailLength + eocdAt;
+    if (totalEntries === 0 || cdOffset + cdSize > eocdAbsPos) {
+      return false;
+    }
+    const cdHead = Buffer.alloc(4);
+    await handle.read(cdHead, 0, 4, cdOffset);
+    return cdHead[0] === 0x50 && cdHead[1] === 0x4b && cdHead[2] === 1 && cdHead[3] === 2;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 async function writePrivateVsix(
   install: PrivateInstall,
   destination: string
 ): Promise<boolean> {
+  // On any pack failure the destination must not survive: a stale archive
+  // for the same id+version would otherwise be kept by pruning and trusted
+  // by the existence check when generating extensions.json.
+  const removeDestination = async (): Promise<void> => {
+    await fs.rm(destination, { force: true }).catch(() => undefined);
+  };
   const listed: ListedFile[] = [];
   try {
     const withinLimit = await listExtensionFiles(install.folder, "extension", listed, {
       total: 0,
     });
     if (!withinLimit) {
-      getLogger().appendLine(
+      logSafely(
         `[${new Date().toISOString()}] Skipping private extension ${install.id}: package is over the ${MAX_PRIVATE_VSIX_BYTES} byte sync limit`
       );
+      await removeDestination();
       return false;
     }
   } catch (err) {
-    getLogger().appendLine(
+    logSafely(
       `[${new Date().toISOString()}] Could not read private extension ${install.id}: ${err instanceof Error ? err.message : String(err)}`
     );
+    await removeDestination();
     return false;
   }
   if (listed.length === 0) {
+    await removeDestination();
+    return false;
+  }
+  // buildStoredZip prepends [Content_Types].xml + extension.vsixmanifest.
+  if (listed.length > 0xfffc) {
+    logSafely(
+      `[${new Date().toISOString()}] Skipping private extension ${install.id}: too many files to pack (${listed.length})`
+    );
+    await removeDestination();
     return false;
   }
   const newest = listed.reduce((max, file) => Math.max(max, file.mtimeMs), 0);
   try {
     const existing = await fs.stat(destination);
     if (existing.mtimeMs >= newest && existing.size > 0) {
-      return false;
+      if (await looksLikeValidZipArchive(destination)) {
+        return false;
+      }
+      logSafely(
+        `[${new Date().toISOString()}] Repacking private extension ${install.id}: existing package is not a readable archive`
+      );
     }
   } catch {
     // Missing package — write below.
@@ -220,32 +299,53 @@ async function writePrivateVsix(
       zipPath: file.zipPath,
       data: await fs.readFile(file.abs),
       mtimeMs: file.mtimeMs,
+      mode: file.mode,
     });
   }
   files.sort((a, b) => a.zipPath.localeCompare(b.zipPath, "en"));
-  const archive = buildStoredZip(install, files);
+  let archive: Buffer;
+  try {
+    archive = buildStoredZip(install, files);
+  } catch (err) {
+    logSafely(
+      `[${new Date().toISOString()}] Skipping private extension ${install.id}: packed archive failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    await removeDestination();
+    return false;
+  }
   const temporary = path.join(
     os.tmpdir(),
-    `ide-sync-${install.id}-${Date.now()}.vsix.tmp`
+    `ide-sync-${install.id}-${process.pid}-${Date.now()}-${randomUUID()}.vsix.tmp`
   );
   try {
-    await fs.writeFile(temporary, archive);
+    await fs.writeFile(temporary, archive, { flag: "wx" });
     const written = await fs.stat(temporary);
     if (written.size > MAX_PRIVATE_VSIX_BYTES) {
-      getLogger().appendLine(
+      logSafely(
         `[${new Date().toISOString()}] Skipping private extension ${install.id}: packed file is ${written.size} bytes, over the ${MAX_PRIVATE_VSIX_BYTES} byte sync limit`
       );
+      await removeDestination();
       return false;
     }
     await fs.mkdir(path.dirname(destination), { recursive: true });
     try {
       await fs.rename(temporary, destination);
     } catch {
-      await fs.copyFile(temporary, destination);
+      // Cross-device fallback: stage beside the destination and rename, so
+      // an interrupted copy never truncates the destination in place.
+      const staged = `${destination}.tmp-${process.pid}`;
+      try {
+        await fs.copyFile(temporary, staged);
+        await fs.rename(staged, destination);
+      } finally {
+        await fs.rm(staged, { force: true }).catch(() => undefined);
+      }
     }
     return true;
   } finally {
-    await fs.rm(temporary, { force: true });
+    // Guarded: a locked temp (AV/indexer) must not override the successful
+    // install above or make the caller delete the good destination.
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 
@@ -253,12 +353,7 @@ type ListedFile = {
   abs: string;
   zipPath: string;
   mtimeMs: number;
-};
-
-type PackedFile = {
-  zipPath: string;
-  data: Buffer;
-  mtimeMs: number;
+  mode: number;
 };
 
 async function listExtensionFiles(
@@ -289,7 +384,7 @@ async function listExtensionFiles(
     if (budget.total > MAX_PRIVATE_VSIX_BYTES) {
       return false;
     }
-    listed.push({ abs, zipPath, mtimeMs: stat.mtimeMs });
+    listed.push({ abs, zipPath, mtimeMs: stat.mtimeMs, mode: stat.mode });
   }
   return true;
 }
@@ -369,78 +464,4 @@ function xmlEscape(value: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
-}
-
-function writeStoredZip(files: readonly PackedFile[]): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const file of files) {
-    const name = Buffer.from(file.zipPath, "utf-8");
-    const crc = crc32(file.data);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(ZIP_UTF8_FLAG, 6);
-    local.writeUInt16LE(0, 8);
-    local.writeUInt16LE(0, 10);
-    local.writeUInt16LE(0, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(file.data.length, 18);
-    local.writeUInt32LE(file.data.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    local.writeUInt16LE(0, 28);
-    locals.push(local, name, file.data);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(ZIP_UTF8_FLAG, 8);
-    central.writeUInt16LE(0, 10);
-    central.writeUInt16LE(0, 12);
-    central.writeUInt16LE(0, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(file.data.length, 20);
-    central.writeUInt32LE(file.data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt16LE(0, 30);
-    central.writeUInt16LE(0, 32);
-    central.writeUInt16LE(0, 34);
-    central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0, 38);
-    central.writeUInt32LE(offset, 42);
-    centrals.push(central, name);
-    offset += local.length + name.length + file.data.length;
-  }
-  const centralDir = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(0, 4);
-  end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(centralDir.length, 12);
-  end.writeUInt32LE(offset, 16);
-  end.writeUInt16LE(0, 20);
-  return Buffer.concat([...locals, centralDir, end]);
-}
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n += 1) {
-    let c = n;
-    for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(data: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < data.length; i += 1) {
-    c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
 }

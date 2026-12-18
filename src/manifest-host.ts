@@ -1,13 +1,18 @@
 import type { Manifest } from "./types.js";
 import { detectSyncHost, type SyncHostKind } from "./host-kind.js";
-import { UNSUPPORTED_IDE_MESSAGE, legacyGrokBuildBackupMessage } from "./product-display.js";
+import {
+  UNSUPPORTED_IDE_MESSAGE,
+  legacyGrokBuildBackupMessage,
+  productNameForHostKind,
+} from "./product-display.js";
 import * as vscode from "vscode";
 
-export type ManifestHost = "cursor" | "devin";
+export type ManifestHost = Exclude<SyncHostKind, "unsupported">;
 
 /**
  * A missing manifest can be created. A manifest with no host is an existing
- * Legacy backup without host (Grok Build line): Devin must not adopt it.
+ * legacy backup without host (Grok Build line): non-cursor hosts must not
+ * adopt it, because their sync prefixes cannot represent that backup.
  */
 export function manifestHostBlockReason(
   manifest: Manifest | undefined,
@@ -19,9 +24,15 @@ export function manifestHostBlockReason(
   if (!manifest) {
     return undefined;
   }
-  if (manifest.host === undefined) {
-    if (host === "devin") {
-      return legacyGrokBuildBackupMessage();
+  // JSON null/empty host is treated exactly like a missing host (legacy backup).
+  const hostField = manifest.host as unknown;
+  if (
+    hostField === undefined ||
+    hostField === null ||
+    (typeof hostField === "string" && hostField.trim() === "")
+  ) {
+    if (host !== "cursor") {
+      return legacyGrokBuildBackupMessage(productNameForHostKind(host));
     }
     return undefined;
   }
@@ -40,6 +51,11 @@ export async function blockReasonForClone(
     return manifestHostBlockReason(undefined, host);
   }
   const { readCloneManifest } = await import("./sync-copy.js");
-  const manifest = await readCloneManifest(clonePath, basePath);
+  let manifest: Manifest | undefined;
+  try {
+    manifest = await readCloneManifest(clonePath, basePath);
+  } catch (err) {
+    return `Clone manifest is present but unreadable (${err instanceof Error ? err.message : String(err)}). Fix or delete manifest.json in the sync folder, then retry.`;
+  }
   return manifestHostBlockReason(manifest, host);
 }

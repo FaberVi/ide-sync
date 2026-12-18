@@ -1,250 +1,74 @@
 import * as fs from "node:fs/promises";
-import * as path from "node:path";
-import type * as vscode from "vscode";
 import type { Manifest, ManifestFileEntry } from "./types.js";
 import { computeChecksum, computeMachineId } from "./packaging.js";
 import {
-  enumerateSyncFiles,
   gistFileNameToSyncKey,
   isToggleOffPreservedSyncKey,
-  isExcludedSyncKey,
   resolveSyncRoots,
-  type SyncRoots,
 } from "./paths.js";
-import { enumerateActiveHostFiles, activeHostKind, isBlockedDevinSyncKey, resolveDevinLayout } from "./host-profile.js";
+import { enumerateActiveHostWithCompleteness, activeHostKind } from "./host-profile.js";
 import { UNSUPPORTED_IDE_MESSAGE } from "./product-display.js";
-import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
-import { isLegacyDashedRelative, joinRemotePath } from "./remote/path-map.js";
-import { syncKeyToAbsolutePath, planLocalDeletes, applyLocalDeletes } from "./sync-local-deletes.js";
 import {
   isSafeSkillFolderPath,
   isVacantSkillDirectory,
   keyUnderSkillPrefix,
-  keysCoveredBySkillFolders,
-  planSkillFolderWipes,
   skillFolderAbsolutePath,
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
-import {
-  backupSkillDirectories,
-  createBackup,
-  createBackupDirectory,
-  ensureParentDirectory,
-  pruneOldBackups,
-  type BackupEntry,
-  type DirectoryRestore,
-} from "./rollback.js";
 import { getSyncFileJournal, throwIfAborted } from "./sync-abort.js";
 import {
   excludeJsonKeysForSyncKey,
-  restoreExcludedJsonKeys,
   stripExcludedJsonKeys,
 } from "./json-key-filter.js";
-import { writeAtomicFile } from "./atomic-file-write.js";
+import { isSensitiveSyncFileName } from "./scoped-sync-enumeration.js";
 import { getLogger } from "./diagnostics.js";
-import { removePathResolvingLocks } from "./path-lock-recovery.js";
-import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
 import {
-  clearDirectoryChildren,
-  tryRemoveEmptyDirectory,
-} from "./remove-path-with-retry.js";
-
-const MANIFEST_NAME = "manifest.json";
-const CURSOR_CHAT_ROOT_FILE = "cursor-chat.json";
-const CHAT_BUNDLES_ROOT_FILE = "chat-bundles.json";
-const SPECIAL_ROOT_FILES = new Set([
   MANIFEST_NAME,
-  CURSOR_CHAT_ROOT_FILE,
-  CHAT_BUNDLES_ROOT_FILE,
-]);
+  cloneAbsForSyncKey,
+  cloneManifestAbs,
+  indexCloneSyncFiles,
+  readCloneBuffer,
+  readCloneManifest,
+  resolveCloneAbs,
+  writeAtomic,
+} from "./clone-sync-files.js";
+import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
 
-export function cloneBaseAbs(clonePath: string, basePath: string): string {
-  return path.join(clonePath, ...basePath.split("/").filter(Boolean));
-}
+export {
+  cloneAbsForSyncKey,
+  cloneBaseAbs,
+  cloneManifestAbs,
+  hashCloneSyncFiles,
+  hashCloneSyncFilesDetailed,
+  type CloneHashResult,
+  hashCursorSyncFiles,
+  hashCursorSyncFilesWithFailures,
+  indexCloneSyncFiles,
+  readCloneBuffer,
+  readCloneManifest,
+  resolveCloneAbs,
+  syncKeysDiffer,
+  type CloneFileIndex,
+} from "./clone-sync-files.js";
+export {
+  applyCloneToCursor,
+  checksumsExcludingSkipped,
+  planCloneToCursor,
+  pullConfirmCounts,
+  type ApplyCloneToCursorResult,
+  type PullCloneToCursorOptions,
+  type PullReplacePlan,
+} from "./pull-clone-apply.js";
 
-export function cloneAbsForSyncKey(
-  clonePath: string,
-  basePath: string,
-  syncKey: string
-): string {
-  return path.join(cloneBaseAbs(clonePath, basePath), ...syncKey.split("/"));
-}
-
-export function cloneManifestAbs(clonePath: string, basePath: string): string {
-  return path.join(cloneBaseAbs(clonePath, basePath), MANIFEST_NAME);
-}
-
-async function writeAtomic(absPath: string, content: Buffer): Promise<void> {
-  await writeAtomicFile(absPath, content, ensureParentDirectory);
-}
-
-async function listFilesRelativePosix(absDir: string): Promise<string[]> {
-  const resolvedRoot = path.resolve(absDir);
-  const files: string[] = [];
-
-  async function walk(dir: string): Promise<void> {
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === ".git") {
-          continue;
-        }
-        await walk(fullPath);
-      } else if (entry.isFile()) {
-        const rel = path.relative(resolvedRoot, fullPath).split(path.sep).join("/");
-        if (!rel || rel.startsWith("..")) {
-          continue;
-        }
-        files.push(rel);
-      }
-    }
+function manifestHostForActiveKind(): Manifest["host"] {
+  switch (activeHostKind()) {
+    case "devin":
+      return "devin";
+    case "antigravity":
+      return "antigravity";
+    default:
+      return "cursor";
   }
-
-  await walk(resolvedRoot);
-  return files;
-}
-
-export type CloneFileIndex = {
-  /** Nested layout wins: cursor-user/settings.json */
-  nested: Map<string, string>;
-  /** Leftover dashed at basePath root: cursor-user--settings.json */
-  dashed: Map<string, string>;
-  special: Map<string, string>;
-};
-
-export async function indexCloneSyncFiles(
-  clonePath: string,
-  basePath: string
-): Promise<CloneFileIndex> {
-  const baseAbs = cloneBaseAbs(clonePath, basePath);
-  const nested = new Map<string, string>();
-  const dashed = new Map<string, string>();
-  const special = new Map<string, string>();
-  const rels = await listFilesRelativePosix(baseAbs);
-
-  for (const rel of rels) {
-    const abs = path.join(baseAbs, ...rel.split("/"));
-    if (!rel.includes("/")) {
-      if (SPECIAL_ROOT_FILES.has(rel)) {
-        special.set(rel, abs);
-        continue;
-      }
-      if (isLegacyDashedRelative(rel)) {
-        dashed.set(gistFileNameToSyncKey(rel), abs);
-        continue;
-      }
-      continue;
-    }
-    nested.set(rel, abs);
-  }
-
-  return { nested, dashed, special };
-}
-
-/** Nested path wins over leftover dashed for the same sync key. */
-export function resolveCloneAbs(index: CloneFileIndex, syncKey: string): string | undefined {
-  return index.nested.get(syncKey) ?? index.dashed.get(syncKey);
-}
-
-export async function readCloneManifest(
-  clonePath: string,
-  basePath: string
-): Promise<Manifest | undefined> {
-  try {
-    const raw = await fs.readFile(cloneManifestAbs(clonePath, basePath), "utf8");
-    return JSON.parse(raw) as Manifest;
-  } catch {
-    return undefined;
-  }
-}
-
-export async function readCloneBuffer(
-  absPath: string,
-  syncKey: string,
-  manifest: Manifest | undefined
-): Promise<Buffer> {
-  const buf = await fs.readFile(absPath);
-  const encoding = manifest?.files[syncKey]?.encoding;
-  if (encoding === "base64") {
-    const asText = buf.toString("utf8").replace(/\s+/g, "");
-    return Buffer.from(asText, "base64");
-  }
-  return buf;
-}
-
-export async function hashCursorSyncFiles(
-  roots?: SyncRoots
-): Promise<Record<string, string>> {
-  const entries = roots ? await enumerateSyncFiles(roots) : await enumerateActiveHostFiles();
-  const out: Record<string, string> = {};
-  for (const entry of entries) {
-    try {
-      const buf = await fs.readFile(entry.absolutePath);
-      out[entry.relativeSyncKey] = computeChecksum(
-        stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
-      );
-    } catch {
-      // skip unreadable
-    }
-  }
-  return out;
-}
-
-function cloneKeyInSyncSet(key: string): boolean {
-  return (
-    isActiveAllowlistedSyncKey(key) &&
-    !isToggleOffPreservedSyncKey(key) &&
-    !isExcludedSyncKey(key) &&
-    !isBlockedDevinSyncKey(key)
-  );
-}
-
-export async function hashCloneSyncFiles(
-  clonePath: string,
-  basePath: string
-): Promise<Record<string, string>> {
-  const index = await indexCloneSyncFiles(clonePath, basePath);
-  const manifest = await readCloneManifest(clonePath, basePath);
-  const keys = new Set([...index.nested.keys(), ...index.dashed.keys()]);
-  const out: Record<string, string> = {};
-  for (const key of keys) {
-    if (!cloneKeyInSyncSet(key)) {
-      continue;
-    }
-    const abs = resolveCloneAbs(index, key);
-    if (!abs) {
-      continue;
-    }
-    try {
-      const buf = await readCloneBuffer(abs, key, manifest);
-      out[key] = computeChecksum(stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key)));
-    } catch {
-      // skip
-    }
-  }
-  return out;
-}
-
-export function syncKeysDiffer(
-  local: Record<string, string>,
-  clone: Record<string, string>
-): boolean {
-  const keys = new Set([...Object.keys(local), ...Object.keys(clone)]);
-  for (const key of keys) {
-    if (local[key] !== clone[key]) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export type CursorToCloneResult = {
@@ -267,13 +91,64 @@ export async function copyCursorToClone(options: {
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
   );
+  const vacantCreatedPaths: string[] = [];
   await restoreVacantSkillFoldersFromClone({
     clonePath: options.clonePath,
     basePath: options.basePath,
     roots,
+    createdPaths: vacantCreatedPaths,
   });
-  const entries = await enumerateActiveHostFiles();
-  const keepRel = new Set<string>();
+  const journalAfterVacant = getSyncFileJournal();
+  if (journalAfterVacant && vacantCreatedPaths.length > 0) {
+    for (const absPath of vacantCreatedPaths) {
+      if (!journalAfterVacant.createdPaths.includes(absPath)) {
+        journalAfterVacant.createdPaths.push(absPath);
+      }
+    }
+  }
+  const enumeration = await enumerateActiveHostWithCompleteness();
+  if (enumeration.incompleteDirs.length > 0) {
+    // Fail closed on truncated/skipped enumeration: the mirror-delete
+    // below must never treat unenumerated trees as user deletions.
+    throw new Error(
+      `Push refused: enumeration is incomplete (linked, unreadable, or too-deep trees were skipped: ${enumeration.incompleteDirs.join(", ")}). Fix those paths, then push again.`
+    );
+  }
+  const entries = enumeration.entries;
+  // Clone index + previous manifest load BEFORE any writes: every refusal
+  // below (absent root, oversized-with-clone-copy, corrupt manifest) must
+  // fail the push with the clone and its manifest untouched.
+  const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
+  const previousManifest = await readCloneManifest(options.clonePath, options.basePath);
+  const cloneKeysAll = [...index.nested.keys(), ...index.dashed.keys()];
+  const absentPrefixes = enumeration.absentPrefixes ?? [];
+  if (absentPrefixes.length > 0) {
+    const blockedPrefix = absentPrefixes.find((prefix) =>
+      cloneKeysAll.some((key) => key.startsWith(`${prefix}/`))
+    );
+    if (blockedPrefix) {
+      throw new Error(
+        `Push refused: the local root for ${blockedPrefix} does not exist while the clone still holds files under it. Restore the folder or remove the clone copy deliberately, then push again.`
+      );
+    }
+  }
+  const oversizedPaths = enumeration.oversizedPaths ?? [];
+  if (oversizedPaths.length > 0) {
+    const oversizedSet = new Set(oversizedPaths);
+    const blockedKey = cloneKeysAll.find((key) => {
+      const localAbs = syncKeyToAbsolutePath(key, roots);
+      return localAbs !== undefined && oversizedSet.has(localAbs);
+    });
+    if (blockedKey) {
+      throw new Error(
+        `Push refused: ${blockedKey} exceeds the sync size limit locally while the remote copy exists. Shrink or remove the local file (or delete the remote copy deliberately), then push again.`
+      );
+    }
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Push skipped ${oversizedPaths.length} oversized local file(s) with no remote copy: ${oversizedPaths.join(", ")}`
+    );
+  }
+  const keepRel = new Set<string>([MANIFEST_NAME]);
   const checksums: Record<string, string> = {};
   const writtenKeys: string[] = [];
   const createdKeys: string[] = [];
@@ -304,25 +179,66 @@ export async function copyCursorToClone(options: {
     };
   }
 
-  const manifest: Manifest = {
-    schemaVersion: 1,
-    syncProfileName: options.profileName,
-    createdAt: new Date().toISOString(),
-    sourceMachineId: computeMachineId(),
-    sourceOS: process.platform as Manifest["sourceOS"],
-    host: activeHostKind() === "devin" ? "devin" : "cursor",
-    files: manifestFiles,
-  };
-  await writeAtomic(
-    cloneManifestAbs(options.clonePath, options.basePath),
-    Buffer.from(JSON.stringify(manifest, null, 2), "utf8")
-  );
-  keepRel.add(MANIFEST_NAME);
-
-  const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
+  // Carry forward manifest entries for toggle-off-preserved clone files
+  // (e.g. MCP configs kept in the clone while MCP sync is off): without
+  // them, re-enabling MCP would brick pulls on the missing-entry guard.
+  // Existence resolves through the clone index (nested wins, dashed
+  // fallback), and checksum/size are recomputed from the actual clone
+  // bytes so a torn or edited clone file cannot carry a stale verdict.
+  if (previousManifest) {
+    for (const [key, entry] of Object.entries(previousManifest.files)) {
+      if (!isToggleOffPreservedSyncKey(key) || key in manifestFiles) {
+        continue;
+      }
+      const abs = resolveCloneAbs(index, key);
+      if (!abs) {
+        continue;
+      }
+      try {
+        const buf = await readCloneBuffer(abs, key, previousManifest);
+        // The clone bytes stay exactly as stored, so the carried manifest
+        // checksum must be over those stored bytes (readCloneBuffer now
+        // verifies over the stored form). Re-stripping here would write a
+        // checksum no future pull can reproduce. The returned checksums
+        // map keeps the comparison form (stripped with this machine's
+        // list), matching hashCursorSyncFiles for enumerated files.
+        const stripped = stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key));
+        manifestFiles[key] = {
+          ...entry,
+          checksum: computeChecksum(buf),
+          sizeBytes: buf.length,
+        };
+        checksums[key] = computeChecksum(stripped);
+        keepRel.add(key);
+      } catch (err) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Toggle-off manifest entry not carried forward for ${key}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  }
+  const sensitiveSkipped = [
+    ...[...index.nested.keys()].filter(
+      (key) =>
+        !keepRel.has(key) &&
+        isSensitiveSyncFileName(key.split("/").pop() ?? "")
+    ),
+    // Dashed keys: the sensitive marker can sit in any converted segment
+    // (e.g. token--old.txt becomes .../token/old.txt).
+    ...[...index.dashed.keys()].filter(
+      (key) =>
+        !keepRel.has(key) &&
+        key.split("/").some((segment) => isSensitiveSyncFileName(segment))
+    ),
+  ];
+  if (sensitiveSkipped.length > 0) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Push mirror-delete will remove ${sensitiveSkipped.length} previously synced file(s) now excluded as secret-material: ${sensitiveSkipped.join(", ")}`
+    );
+  }
   const vacantPrefixes: string[] = [];
   const seenPrefixes = new Set<string>();
-  for (const key of index.nested.keys()) {
+  for (const key of new Set([...index.nested.keys(), ...index.dashed.keys()])) {
     const prefix = skillFolderPrefix(key);
     if (!prefix || seenPrefixes.has(prefix)) {
       continue;
@@ -350,8 +266,20 @@ export async function copyCursorToClone(options: {
     deletedKeys.push(key);
   }
   for (const [name, abs] of index.dashed) {
+    const dashedKey = gistFileNameToSyncKey(name);
+    // Toggle-off dashed copies survive only without a nested twin: with
+    // one, the dashed duplicate is stale (nested wins) and must go.
+    if (
+      isToggleOffPreservedSyncKey(dashedKey) &&
+      !index.nested.has(dashedKey)
+    ) {
+      continue;
+    }
+    if (vacantPrefixes.some((prefix) => keyUnderSkillPrefix(dashedKey, prefix))) {
+      continue;
+    }
     toDelete.push(abs);
-    deletedKeys.push(gistFileNameToSyncKey(name));
+    deletedKeys.push(dashedKey);
   }
   for (const [name, abs] of index.special) {
     if (name === MANIFEST_NAME) {
@@ -362,309 +290,25 @@ export async function copyCursorToClone(options: {
   }
 
   for (const abs of toDelete) {
+    throwIfAborted();
     await fs.rm(abs, { force: true });
   }
 
+  // Manifest written LAST: a refused/aborted push leaves the previous
+  // manifest (and its entries for not-yet-deleted files) intact.
+  const manifest: Manifest = {
+    schemaVersion: 1,
+    syncProfileName: options.profileName,
+    createdAt: new Date().toISOString(),
+    sourceMachineId: computeMachineId(),
+    sourceOS: process.platform as Manifest["sourceOS"],
+    host: manifestHostForActiveKind(),
+    files: manifestFiles,
+  };
+  await writeAtomic(
+    cloneManifestAbs(options.clonePath, options.basePath),
+    Buffer.from(JSON.stringify(manifest, null, 2), "utf8")
+  );
+
   return { writtenKeys, createdKeys, deletedKeys, checksums };
-}
-
-export type PullReplacePlan = {
-  filesToWrite: Array<{
-    syncKey: string;
-    absolutePath: string;
-    content: Buffer;
-  }>;
-  keysToDelete: string[];
-  skillReplace: string[];
-  skillDeleteLocalOnly: string[];
-  remoteChecksums: Record<string, string>;
-};
-
-export type PullCloneToCursorOptions = {
-  preserveLocalOnly?: boolean;
-  previousRemoteChecksums?: Record<string, string>;
-};
-
-export async function planCloneToCursor(
-  clonePath: string,
-  basePath: string,
-  options: PullCloneToCursorOptions = {}
-): Promise<PullReplacePlan> {
-  const roots = resolveSyncRoots();
-  const localEntries = await enumerateActiveHostFiles();
-  const localSyncKeys = localEntries.map((e) => e.relativeSyncKey);
-  const index = await indexCloneSyncFiles(clonePath, basePath);
-  const manifest = await readCloneManifest(clonePath, basePath);
-  const remoteChecksums = await hashCloneSyncFiles(clonePath, basePath);
-  const preserveLocalOnly = options.preserveLocalOnly === true;
-  const previousRemoteChecksums = options.previousRemoteChecksums ?? {};
-
-  const remoteKeys = [...new Set([...index.nested.keys(), ...index.dashed.keys()])].filter(
-    cloneKeyInSyncSet
-  );
-  const folderPlan = preserveLocalOnly
-    ? { replace: [] as string[], deleteLocalOnly: [] as string[] }
-    : planSkillFolderWipes({
-        remoteKeys,
-        localKeys: localSyncKeys,
-        keepLocalKeys: new Set(),
-      });
-  const wipePrefixes = [...folderPlan.replace, ...folderPlan.deleteLocalOnly];
-
-  const localHashes = await hashCursorSyncFiles();
-  const filesToWrite: PullReplacePlan["filesToWrite"] = [];
-  for (const key of remoteKeys) {
-    const abs = resolveCloneAbs(index, key);
-    if (!abs) {
-      continue;
-    }
-    const cursorAbs = syncKeyToAbsolutePath(key, roots);
-    if (!cursorAbs) {
-      continue;
-    }
-    const cloneBuf = await readCloneBuffer(abs, key, manifest);
-    const underReplace = folderPlan.replace.some((prefix) =>
-      key === prefix || key.startsWith(`${prefix}/`)
-    );
-    if (!underReplace && localHashes[key] === remoteChecksums[key]) {
-      continue;
-    }
-    let localBuf = Buffer.alloc(0);
-    try {
-      localBuf = await fs.readFile(cursorAbs);
-    } catch {
-      localBuf = Buffer.alloc(0);
-    }
-    const content = restoreExcludedJsonKeys(cloneBuf, localBuf, excludeJsonKeysForSyncKey(key));
-    filesToWrite.push({ syncKey: key, absolutePath: cursorAbs, content });
-  }
-
-  const rawKeysToDelete = planLocalDeletes({
-    mode: preserveLocalOnly ? "remoteRemoved" : "mirror",
-    localSyncKeys,
-    remoteChecksums,
-    previousRemoteChecksums: preserveLocalOnly ? previousRemoteChecksums : {},
-    keepLocalKeys: new Set(),
-  });
-  const coveredDeletes = new Set(keysCoveredBySkillFolders(rawKeysToDelete, wipePrefixes));
-  const keysToDelete = rawKeysToDelete.filter((key) => !coveredDeletes.has(key));
-
-  return {
-    filesToWrite,
-    keysToDelete,
-    skillReplace: folderPlan.replace,
-    skillDeleteLocalOnly: folderPlan.deleteLocalOnly,
-    remoteChecksums,
-  };
-}
-
-export type ApplyCloneToCursorResult = {
-  writtenKeys: string[];
-  createdKeys: string[];
-  updatedKeys: string[];
-  removedKeys: string[];
-  deletedKeys: string[];
-  checksums: Record<string, string>;
-  backupEntries: BackupEntry[];
-  createdPaths: string[];
-  directoryRestores: DirectoryRestore[];
-};
-
-export async function applyCloneToCursor(
-  context: vscode.ExtensionContext,
-  plan: PullReplacePlan
-): Promise<ApplyCloneToCursorResult> {
-  throwIfAborted();
-  if (activeHostKind() === "unsupported") {
-    throw new Error(UNSUPPORTED_IDE_MESSAGE);
-  }
-  const roots = resolveSyncRoots();
-  const toSkillDir = (prefix: string): string | undefined => {
-    const abs = skillFolderAbsolutePath(prefix, roots);
-    if (!abs || !isSafeSkillFolderPath(abs, roots)) {
-      return undefined;
-    }
-    return abs;
-  };
-  const replaceAbs = plan.skillReplace
-    .map(toSkillDir)
-    .filter((p): p is string => typeof p === "string");
-  const deleteAbs = plan.skillDeleteLocalOnly
-    .map(toSkillDir)
-    .filter((p): p is string => typeof p === "string");
-
-  const skillScopeRoots = [roots.cursorUser, roots.dotCursor];
-  if (activeHostKind() === "devin") {
-    const layout = resolveDevinLayout();
-    skillScopeRoots.push(
-      layout.ideUser,
-      layout.agentDir,
-      layout.dotDevin,
-      layout.codeium,
-      layout.dotAgents
-    );
-  }
-  const linkedSkillPrefixes = new Set<string>();
-  const linkedSkillAbs = new Set<string>();
-  for (const prefix of [...plan.skillReplace, ...plan.skillDeleteLocalOnly]) {
-    const abs = toSkillDir(prefix);
-    if (!abs) {
-      continue;
-    }
-    const containing = findContainingRoot(abs, skillScopeRoots) ?? path.dirname(abs);
-    if (await pathCrossesLink(abs, containing)) {
-      linkedSkillPrefixes.add(prefix);
-      linkedSkillAbs.add(abs);
-      getLogger().appendLine(
-        `[${new Date().toISOString()}] Skill folder skipped: the path crosses a symlink or junction: ${abs}`
-      );
-    }
-  }
-
-  const backupDir = createBackupDirectory(context);
-  const writePaths = plan.filesToWrite.map((f) => f.absolutePath);
-  const deletePaths = plan.keysToDelete
-    .map((key) => syncKeyToAbsolutePath(key, roots))
-    .filter((p): p is string => Boolean(p));
-  const { entries: backupEntries } = await createBackup(
-    context,
-    [...writePaths, ...deletePaths],
-    backupDir
-  );
-  const directoryRestores = await backupSkillDirectories(
-    [...replaceAbs, ...deleteAbs],
-    backupDir
-  );
-  const journal = getSyncFileJournal();
-  if (journal) {
-    journal.backupEntries.push(...backupEntries);
-    journal.directoryRestores = [
-      ...(journal.directoryRestores ?? []),
-      ...directoryRestores,
-    ];
-  }
-
-  const presentBefore = new Set<string>();
-  for (const file of plan.filesToWrite) {
-    try {
-      await fs.access(file.absolutePath);
-      presentBefore.add(file.syncKey);
-    } catch {
-      // The write creates this file.
-    }
-  }
-  const removedBySkill = new Set<string>();
-  for (const prefix of [...plan.skillReplace, ...plan.skillDeleteLocalOnly]) {
-    const abs = toSkillDir(prefix);
-    if (!abs || linkedSkillAbs.has(abs)) {
-      continue;
-    }
-    for (const rel of await listFilesRelativePosix(abs)) {
-      removedBySkill.add(`${prefix}/${rel}`);
-    }
-  }
-
-  const createdPaths: string[] = [];
-  const writtenKeys: string[] = [];
-  const createdKeys: string[] = [];
-  const updatedKeys: string[] = [];
-  const checksums: Record<string, string> = { ...plan.remoteChecksums };
-
-  const removeChild = (child: string): Promise<void> =>
-    removePathResolvingLocks(child, { recursive: true });
-
-  for (const abs of replaceAbs) {
-    throwIfAborted();
-    if (linkedSkillAbs.has(abs)) {
-      continue;
-    }
-    await clearDirectoryChildren(abs, removeChild);
-  }
-
-  for (const abs of deleteAbs) {
-    throwIfAborted();
-    if (linkedSkillAbs.has(abs)) {
-      continue;
-    }
-    await clearDirectoryChildren(abs, removeChild);
-    const outcome = await tryRemoveEmptyDirectory(abs);
-    if (outcome === "kept") {
-      getLogger().appendLine(
-        `[${new Date().toISOString()}] Skill folder left in place after empty rmdir failed: ${abs}`
-      );
-    }
-  }
-
-  for (const file of plan.filesToWrite) {
-    throwIfAborted();
-    let underLinkedSkill = false;
-    for (const prefix of linkedSkillPrefixes) {
-      if (keyUnderSkillPrefix(file.syncKey, prefix)) {
-        underLinkedSkill = true;
-        break;
-      }
-    }
-    if (underLinkedSkill) {
-      continue;
-    }
-    let existed = true;
-    try {
-      await fs.access(file.absolutePath);
-    } catch {
-      existed = false;
-    }
-    await writeAtomic(file.absolutePath, file.content);
-    if (!existed) {
-      createdPaths.push(file.absolutePath);
-      journal?.createdPaths.push(file.absolutePath);
-    }
-    writtenKeys.push(file.syncKey);
-    if (presentBefore.has(file.syncKey)) {
-      updatedKeys.push(file.syncKey);
-    } else {
-      createdKeys.push(file.syncKey);
-    }
-  }
-
-  const deleteResult = await applyLocalDeletes(context, plan.keysToDelete, roots, {
-    backupEntries: [],
-  });
-  const written = new Set(writtenKeys);
-  const removedKeys: string[] = [];
-  for (const key of removedBySkill) {
-    if (!written.has(key)) {
-      removedKeys.push(key);
-    }
-  }
-  for (const key of deleteResult.deletedKeys) {
-    if (!written.has(key) && !removedBySkill.has(key)) {
-      removedKeys.push(key);
-    }
-  }
-
-  await pruneOldBackups(context);
-
-  return {
-    writtenKeys,
-    createdKeys,
-    updatedKeys,
-    removedKeys,
-    deletedKeys: deleteResult.deletedKeys,
-    checksums,
-    backupEntries,
-    createdPaths,
-    directoryRestores,
-  };
-}
-
-export function pullConfirmCounts(plan: PullReplacePlan): {
-  n: number;
-  m: number;
-  k: number;
-} {
-  return {
-    n: plan.filesToWrite.length,
-    m: plan.keysToDelete.length,
-    k: plan.skillReplace.length + plan.skillDeleteLocalOnly.length,
-  };
 }

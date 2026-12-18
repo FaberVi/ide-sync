@@ -1,4 +1,5 @@
 {
+    "json.schemaDownload.enable": true,
     "npm-visual-manager.ignoredPackages": [
         {
             "name": "@types/vscode"

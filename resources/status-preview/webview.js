@@ -1,5 +1,9 @@
 (function () {
   var vscode = acquireVsCodeApi();
+  var generationMeta = document.querySelector('meta[name="preview-generation"]');
+  var currentGeneration = generationMeta
+    ? Number(generationMeta.getAttribute("content")) || 0
+    : 0;
 
   function readCollapsedSet() {
     var state = vscode.getState();
@@ -29,6 +33,11 @@
   }
 
   function applyRender(msg) {
+    // Drop stale/out-of-order generations; only advance the tracked
+    // generation once this message's DOM content was actually applied.
+    if (!Number.isSafeInteger(msg.generation) || msg.generation < currentGeneration) {
+      return;
+    }
     var heading = document.getElementById("preview-heading");
     if (heading && typeof msg.heading === "string") {
       heading.textContent = msg.heading;
@@ -46,6 +55,7 @@
       refresh.disabled = msg.refreshDisabled === true;
     }
     restoreCollapsedFolders();
+    currentGeneration = msg.generation;
   }
 
   window.addEventListener("message", function (ev) {
@@ -99,13 +109,13 @@
     if (refresh) {
       if (refresh.disabled) return;
       ev.preventDefault();
-      vscode.postMessage({ type: "refresh" });
+      vscode.postMessage({ type: "refresh", generation: currentGeneration });
       return;
     }
     var syncKey = syncKeyFromEvent(ev);
     if (!syncKey) return;
     ev.preventDefault();
-    vscode.postMessage({ type: "open", syncKey: syncKey });
+    vscode.postMessage({ type: "open", syncKey: syncKey, generation: currentGeneration });
   });
 
   document.addEventListener("keydown", function (ev) {
@@ -114,9 +124,9 @@
     var syncKey = syncKeyFromEvent(ev);
     if (!syncKey) return;
     ev.preventDefault();
-    vscode.postMessage({ type: "open", syncKey: syncKey });
+    vscode.postMessage({ type: "open", syncKey: syncKey, generation: currentGeneration });
   });
 
   restoreCollapsedFolders();
-  vscode.postMessage({ type: "ready" });
+  vscode.postMessage({ type: "ready", generation: currentGeneration });
 })();

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
@@ -29,34 +30,38 @@ describe("paths", () => {
 
     it("resolves macOS paths", async () => {
       const { resolveSyncRoots } = await import("../src/paths.js");
-      const home = os.homedir();
+      // POSIX synthetic home via HOME (read per-platform by resolveSyncRoots).
+      process.env["HOME"] = "/Users/test";
+      const home = "/Users/test";
 
       const roots = resolveSyncRoots("darwin");
       expect(roots.cursorUser).toBe(
-        path.join(home, "Library", "Application Support", "Cursor", "User")
+        path.posix.join(home, "Library", "Application Support", "Cursor", "User")
       );
-      expect(roots.dotCursor).toBe(path.join(home, ".cursor"));
+      expect(roots.dotCursor).toBe(path.posix.join(home, ".cursor"));
     });
 
     it("resolves Linux paths with default XDG", async () => {
       const { resolveSyncRoots } = await import("../src/paths.js");
       delete process.env["XDG_CONFIG_HOME"];
-      const home = os.homedir();
+      process.env["HOME"] = "/home/test";
+      const home = "/home/test";
 
       const roots = resolveSyncRoots("linux");
       expect(roots.cursorUser).toBe(
-        path.join(home, ".config", "Cursor", "User")
+        path.posix.join(home, ".config", "Cursor", "User")
       );
-      expect(roots.dotCursor).toBe(path.join(home, ".cursor"));
+      expect(roots.dotCursor).toBe(path.posix.join(home, ".cursor"));
     });
 
     it("resolves Linux paths with custom XDG_CONFIG_HOME", async () => {
       const { resolveSyncRoots } = await import("../src/paths.js");
+      process.env["HOME"] = "/home/test";
       process.env["XDG_CONFIG_HOME"] = "/custom/config";
 
       const roots = resolveSyncRoots("linux");
       expect(roots.cursorUser).toBe(
-        path.join("/custom/config", "Cursor", "User")
+        path.posix.join("/custom/config", "Cursor", "User")
       );
     });
   });
@@ -547,6 +552,294 @@ describe("paths", () => {
       __setMockGlobalConfig({ "mcp.syncEnabled": true });
       const { isExcludedSyncKey } = await import("../src/paths.js");
       expect(isExcludedSyncKey("dot-cursor/mcp.json", [])).toBe(false);
+    });
+
+    it("treats the Antigravity MCP config as an MCP key gated by the toggle", async () => {
+      const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
+      const { isExcludedSyncKey, isMcpSyncKey } = await import("../src/paths.js");
+      expect(isMcpSyncKey("dot-gemini/mcp_config.json")).toBe(true);
+      __setMockGlobalConfig({ "mcp.syncEnabled": false });
+      expect(isExcludedSyncKey("dot-gemini/mcp_config.json", [])).toBe(true);
+      __setMockGlobalConfig({ "mcp.syncEnabled": true });
+      expect(isExcludedSyncKey("dot-gemini/mcp_config.json", [])).toBe(false);
+    });
+
+    it("strips dot-gemini-root without matching the dot-gemini prefix", async () => {
+      const { stripSyncKeyPrefix } = await import("../src/sync-prefixes.js");
+      const { __setAppName, env } = await import("./__mocks__/vscode.js");
+      const previousAppName = env.appName;
+      try {
+        __setAppName("Antigravity IDE");
+        expect(stripSyncKeyPrefix("dot-gemini-root/AGENTS.md")).toBe("AGENTS.md");
+        expect(stripSyncKeyPrefix("dot-gemini/skills/foo/SKILL.md")).toBe(
+          "skills/foo/SKILL.md"
+        );
+      } finally {
+        __setAppName(previousAppName);
+      }
+    });
+
+    it("excludes secret-material file names on the cursor host too", async () => {
+      const { isExcludedSyncKey } = await import("../src/paths.js");
+      expect(isExcludedSyncKey("dot-cursor/skills/foo/.env", [])).toBe(true);
+      expect(isExcludedSyncKey("cursor-user/hooks/deploy.pem", [])).toBe(true);
+      expect(isExcludedSyncKey("cursor-user/hooks/api-token.json", [])).toBe(true);
+      expect(isExcludedSyncKey("dot-cursor/skills/foo/SKILL.md", [])).toBe(false);
+      expect(isExcludedSyncKey("cursor-user/settings.json", [])).toBe(false);
+    });
+  });
+
+  describe("enumerateSyncFilesWithCompleteness", () => {
+    it("records too-deep subtrees as incomplete and excludes their files", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-deep-"));
+      try {
+        const dotCursor = path.join(root, "dot");
+        let deep = path.join(dotCursor, "skills", "foo");
+        await fs.mkdir(deep, { recursive: true });
+        await fs.writeFile(path.join(deep, "SKILL.md"), "# foo\n");
+        for (let i = 0; i < 70; i++) {
+          deep = path.join(deep, `d${i}`);
+        }
+        try {
+          await fs.mkdir(deep, { recursive: true });
+        } catch (err) {
+          // Windows without long-path support: the 70-level fixture path
+          // exceeds MAX_PATH and mkdir itself fails. Skip rather than
+          // assert on a fixture the OS refused to create.
+          if (
+            (err as NodeJS.ErrnoException | undefined)?.code === "ENAMETOOLONG" ||
+            /too long/i.test(err instanceof Error ? err.message : String(err))
+          ) {
+            return;
+          }
+          throw err;
+        }
+        await fs.writeFile(path.join(deep, "deep.txt"), "x");
+
+        const result = await enumerateSyncFilesWithCompleteness({
+          cursorUser: path.join(root, "user"),
+          dotCursor,
+        });
+        expect(result.entries.map((e) => e.relativeSyncKey)).toContain(
+          "dot-cursor/skills/foo/SKILL.md"
+        );
+        expect(
+          result.entries.some((e) => e.relativeSyncKey.includes("deep.txt"))
+        ).toBe(false);
+        expect(result.incompleteDirs.length).toBeGreaterThan(0);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("marks a non-directory root as incomplete instead of absent", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-rootfile-"));
+      try {
+        const fileRoot = path.join(root, "dot-file");
+        await fs.writeFile(fileRoot, "not a dir");
+        const result = await enumerateSyncFilesWithCompleteness({
+          cursorUser: path.join(root, "user"),
+          dotCursor: fileRoot,
+        });
+        expect(result.incompleteDirs).toContain(fileRoot);
+        expect(
+          result.entries.some((e) => e.relativeSyncKey.startsWith("dot-cursor/"))
+        ).toBe(false);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("records absent roots by prefix", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-absent-"));
+      try {
+        const result = await enumerateSyncFilesWithCompleteness({
+          cursorUser: path.join(root, "missing-user"),
+          dotCursor: path.join(root, "missing-dot"),
+        });
+        expect(result.absentPrefixes).toEqual(
+          expect.arrayContaining(["cursor-user", "dot-cursor"])
+        );
+        expect(result.incompleteDirs).toEqual([]);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("enumerates skills under token-flavored directory names but excludes secret files", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-tokenauth-"));
+      try {
+        const dotCursor = path.join(root, "dot");
+        const skill = path.join(dotCursor, "skills", "token-auth");
+        await fs.mkdir(skill, { recursive: true });
+        await fs.writeFile(path.join(skill, "SKILL.md"), "# auth\n");
+        await fs.writeFile(path.join(skill, ".env"), "SECRET=1\n");
+        const result = await enumerateSyncFilesWithCompleteness({
+          cursorUser: path.join(root, "user"),
+          dotCursor,
+        });
+        expect(result.entries.map((e) => e.relativeSyncKey)).toContain(
+          "dot-cursor/skills/token-auth/SKILL.md"
+        );
+        expect(result.entries.map((e) => e.relativeSyncKey)).not.toContain(
+          "dot-cursor/skills/token-auth/.env"
+        );
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("records a symlinked settings.json as incomplete instead of enumerating it", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-linkset-"));
+      try {
+        const cursorUser = path.join(root, "user");
+        const dotCursor = path.join(root, "dot");
+        await fs.mkdir(cursorUser, { recursive: true });
+        await fs.mkdir(dotCursor, { recursive: true });
+        const outside = path.join(root, "outside-settings.json");
+        await fs.writeFile(outside, "{}\n");
+        try {
+          await fs.symlink(outside, path.join(cursorUser, "settings.json"), "file");
+        } catch {
+          return; // symlink creation unavailable (privileges): skip.
+        }
+        const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
+        expect(
+          result.entries.some((e) => e.relativeSyncKey === "cursor-user/settings.json")
+        ).toBe(false);
+        expect(result.incompleteDirs.length).toBeGreaterThan(0);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("does not enumerate through a junctioned extensions directory", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-junext-"));
+      try {
+        const cursorUser = path.join(root, "user");
+        const dotCursor = path.join(root, "dot");
+        await fs.mkdir(cursorUser, { recursive: true });
+        await fs.mkdir(dotCursor, { recursive: true });
+        const outside = path.join(root, "outside-ext");
+        await fs.mkdir(outside, { recursive: true });
+        await fs.writeFile(path.join(outside, "ext.json"), "{}\n");
+        const junction = path.join(cursorUser, "extensions");
+        try {
+          await fs.symlink(outside, junction, process.platform === "win32" ? "junction" : "dir");
+        } catch {
+          return; // symlink creation unavailable: skip.
+        }
+        const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
+        expect(
+          result.entries.some((e) => e.relativeSyncKey.startsWith("cursor-user/extensions/"))
+        ).toBe(false);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("includes dot-segments and ..foo directory names", async () => {
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-dots-"));
+      try {
+        const cursorUser = path.join(root, "user");
+        const dotCursor = path.join(root, "dot");
+        const hidden = path.join(dotCursor, "skills", "foo", ".hidden");
+        const dotDot = path.join(dotCursor, "skills", "foo", "..foo");
+        await fs.mkdir(hidden, { recursive: true });
+        await fs.mkdir(dotDot, { recursive: true });
+        await fs.writeFile(path.join(hidden, "note.txt"), "x");
+        await fs.writeFile(path.join(dotDot, "note.txt"), "y");
+        const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
+        const keys = result.entries.map((e) => e.relativeSyncKey);
+        expect(keys).toContain("dot-cursor/skills/foo/.hidden/note.txt");
+        expect(keys).toContain("dot-cursor/skills/foo/..foo/note.txt");
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform !== "win32")(
+      "matches secret segment names case-insensitively on win32",
+      async () => {
+        const { isExcludedSyncKey } = await import("../src/paths.js");
+        expect(isExcludedSyncKey("dot-cursor/skills/foo/.ENV", [])).toBe(true);
+        expect(isExcludedSyncKey("cursor-user/hooks/DEPLOY.PEM", [])).toBe(true);
+        expect(isExcludedSyncKey("dot-cursor/skills/foo/ID_RSA", [])).toBe(true);
+      }
+    );
+
+    it("rejects drive-less rooted APPDATA on win32", async () => {
+      const { resolveSyncRoots } = await import("../src/paths.js");
+      const previous = process.env["APPDATA"];
+      process.env["APPDATA"] = "/c/Users/x/AppData/Roaming";
+      try {
+        const roots = resolveSyncRoots("win32");
+        expect(roots.cursorUser).not.toContain("/c/Users/x");
+        expect(roots.cursorUser.split(/[\\/]/)).not.toContain("c");
+      } finally {
+        if (previous === undefined) {
+          delete process.env["APPDATA"];
+        } else {
+          process.env["APPDATA"] = previous;
+        }
+      }
+    });
+
+    it("accepts a UNC APPDATA on win32", async () => {
+      const { resolveSyncRoots } = await import("../src/paths.js");
+      const previous = process.env["APPDATA"];
+      process.env["APPDATA"] = "\\\\server\\share\\Roaming";
+      try {
+        const roots = resolveSyncRoots("win32");
+        expect(roots.cursorUser.startsWith("\\\\server\\share\\")).toBe(true);
+        expect(roots.cursorUser).toContain("Cursor");
+      } finally {
+        if (previous === undefined) {
+          delete process.env["APPDATA"];
+        } else {
+          process.env["APPDATA"] = previous;
+        }
+      }
+    });
+
+    it("throws when HOME is relative for a POSIX platform", async () => {
+      const { resolveSyncRoots } = await import("../src/paths.js");
+      const previousHome = process.env["HOME"];
+      process.env["HOME"] = "relative/home";
+      try {
+        expect(() => resolveSyncRoots("darwin")).toThrow(/absolute home/);
+        expect(() => resolveSyncRoots("linux")).toThrow(/absolute home/);
+      } finally {
+        if (previousHome === undefined) {
+          delete process.env["HOME"];
+        } else {
+          process.env["HOME"] = previousHome;
+        }
+      }
+    });
+
+    it("rejects a relative APPDATA instead of resolving under cwd", async () => {
+      const { resolveSyncRoots } = await import("../src/paths.js");
+      const previous = process.env["APPDATA"];
+      process.env["APPDATA"] = "relative/appdata";
+      try {
+        const roots = resolveSyncRoots("win32");
+        expect(roots.cursorUser).not.toContain("relative/appdata");
+        expect(path.isAbsolute(roots.cursorUser)).toBe(true);
+      } finally {
+        if (previous === undefined) {
+          delete process.env["APPDATA"];
+        } else {
+          process.env["APPDATA"] = previous;
+        }
+      }
     });
   });
 });

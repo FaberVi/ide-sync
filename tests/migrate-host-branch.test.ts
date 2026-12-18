@@ -25,7 +25,7 @@ function migrationDeps(
   const deps: MainBranchMigrationDeps = {
     savedBranch: "main",
     hostBranch: "grok-build",
-    otherBranch: "devin",
+    otherBranches: ["devin", "antigravity"],
     repoId: "acme/backup",
     migratedFor: undefined,
     getBranchSha: async (branch) => {
@@ -39,6 +39,7 @@ function migrationDeps(
     },
     createEmptyBranch: async (branch) => {
       calls.push(`empty:${branch}`);
+      shas.set(branch, `empty-${branch}`);
       return { ok: true };
     },
     setDefaultBranch: async (branch) => {
@@ -51,6 +52,7 @@ function migrationDeps(
     },
     deleteBranch: async (branch) => {
       calls.push(`delete:${branch}`);
+      shas.delete(branch);
       return { ok: true };
     },
     cloneExists: async () => false,
@@ -74,6 +76,8 @@ describe("host branch", () => {
     expect(hostSyncBranch("Cursor")).toBe("grok-build");
     expect(hostSyncBranch("Devin Desktop")).toBe("devin");
     expect(hostSyncBranch("Windsurf")).toBe("devin");
+    expect(hostSyncBranch("Antigravity IDE")).toBe("antigravity");
+    expect(hostSyncBranch("Antigravity")).toBe("antigravity");
   });
 
   it("keeps the saved branch until the repo is marked migrated", () => {
@@ -119,6 +123,7 @@ describe("main branch migration", () => {
   it("does not delete main when the default branch does not change", async () => {
     const deps = migrationDeps({
       setDefaultBranch: async () => ({ ok: false, message: "protected" }),
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
     });
     const result = await runMainBranchMigration(deps);
     expect(result.status).toBe("skipped");
@@ -126,8 +131,97 @@ describe("main branch migration", () => {
     expect(result.message).toMatch(/main was kept/);
     expect(deps.calls).toContain("delete:grok-build");
     expect(deps.calls).toContain("delete:devin");
+    expect(deps.calls).toContain("delete:antigravity");
+    expect(deps.calls.indexOf("delete:antigravity")).toBeLessThan(
+      deps.calls.indexOf("delete:devin")
+    );
     expect(deps.calls).not.toContain("delete:main");
     expect(deps.calls).not.toContain("reclone");
+  });
+
+  it("rolls back created host and devin branches when the antigravity empty branch fails", async () => {
+    const deps = migrationDeps();
+    const original = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) =>
+      branch === "antigravity"
+        ? { ok: false as const, message: "empty failed" }
+        : original(branch);
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("skipped");
+    expect(result.message).toMatch(/empty failed/);
+    expect(deps.calls).toContain("delete:devin");
+    expect(deps.calls).toContain("delete:grok-build");
+    expect(deps.calls).not.toContain("delete:main");
+    expect(deps.calls).not.toContain("reclone");
+  });
+
+  it("does not delete a branch that appears after a failed empty create", async () => {
+    let antigravityReads = 0;
+    let grokReads = 0;
+    let devinCreated = false;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "antigravity") {
+          antigravityReads += 1;
+          // Reads: pre-confirm snapshot, in-loop re-read, post-failure check.
+          return { ok: true, sha: antigravityReads > 2 ? "zzz" : undefined };
+        }
+        if (branch === "grok-build") {
+          grokReads += 1;
+          return { ok: true, sha: grokReads > 1 ? "aaa" : undefined };
+        }
+        if (branch === "devin") {
+          return { ok: true, sha: devinCreated ? "empty-devin" : undefined };
+        }
+        return { ok: true, sha: branch === "main" ? "aaa" : undefined };
+      },
+    });
+    const originalCreate = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) => {
+      if (branch === "antigravity") {
+        return { ok: false as const, message: "empty failed" };
+      }
+      devinCreated = true;
+      return originalCreate(branch);
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("skipped");
+    expect(deps.calls).not.toContain("delete:antigravity");
+    expect(deps.calls).toContain("delete:devin");
+    expect(deps.calls).toContain("delete:grok-build");
+    expect(deps.calls).not.toContain("delete:main");
+  });
+
+  it("surfaces rollback failures in the migration result message", async () => {
+    const deps = migrationDeps({
+      setDefaultBranch: async () => ({ ok: false, message: "protected" }),
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
+    });
+    const originalDelete = deps.deleteBranch;
+    deps.deleteBranch = async (branch) =>
+      branch === "devin"
+        ? { ok: false as const, message: "cannot delete" }
+        : originalDelete(branch);
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("skipped");
+    expect(result.notify).toBe(true);
+    expect(result.message).toMatch(/Rollback incomplete/);
+    expect(result.message).toContain("devin");
+  });
+
+  it("creates missing other branches empty when main is already gone", async () => {
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "grok-build" ? "bbb" : undefined,
+      }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("empty:devin");
+    expect(deps.calls).toContain("empty:antigravity");
+    expect(deps.calls.indexOf("empty:devin")).toBeLessThan(deps.calls.indexOf("reclone"));
+    expect(deps.calls.indexOf("empty:antigravity")).toBeLessThan(deps.calls.indexOf("reclone"));
   });
 
   it("rolls back branches created in this attempt when the clone changes after confirm", async () => {
@@ -166,6 +260,396 @@ describe("main branch migration", () => {
     expect(deps.calls).not.toContain("reclone");
   });
 
+  it("fails instead of postponing when an other-branch read fails after main is gone", async () => {
+    const deps = migrationDeps({
+      getBranchSha: async (branch) =>
+        branch === "devin"
+          ? { ok: false as const, message: "read boom" }
+          : { ok: true, sha: branch === "grok-build" ? "bbb" : undefined },
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(deps.calls).not.toContain("reclone");
+  });
+
+  it("fails instead of postponing when an other-branch create fails after main is gone", async () => {
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "grok-build" ? "bbb" : undefined,
+      }),
+    });
+    const originalCreate = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) =>
+      branch === "devin"
+        ? { ok: false as const, message: "create boom" }
+        : originalCreate(branch);
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(deps.calls).not.toContain("reclone");
+  });
+
+  it("surfaces default-restore and host-delete rollback failures in the message", async () => {
+    const deps = migrationDeps({
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
+    });
+    deps.setDefaultBranch = async (branch) => {
+      deps.calls.push(`default:${branch}`);
+      return branch === "grok-build"
+        ? { ok: true as const }
+        : { ok: false as const, message: "restore boom" };
+    };
+    const originalDelete = deps.deleteBranch;
+    deps.deleteBranch = async (branch) =>
+      branch === "grok-build"
+        ? { ok: false as const, message: "host delete boom" }
+        : originalDelete(branch);
+    const result = await runMainBranchMigration(deps);
+    // Default-restore failure stops the rollback before any branch delete:
+    // the Push fails with the uncertain-outcome note instead of postponing
+    // on main while the host branch may still be the GitHub default.
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("restore boom");
+    expect(result.message).toMatch(/default branch may already have moved/);
+    expect(deps.calls).not.toContain("delete:grok-build");
+    expect(deps.calls).not.toContain("delete:devin");
+    expect(deps.calls).not.toContain("delete:antigravity");
+  });
+
+  it("adopts a lost-response empty create in the main-gone recovery loop", async () => {
+    let devinReads = 0;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "devin") {
+          devinReads += 1;
+          return { ok: true, sha: devinReads > 1 ? "empty-devin" : undefined };
+        }
+        return {
+          ok: true,
+          sha: branch === "grok-build" ? "bbb" : undefined,
+        };
+      },
+    });
+    const originalCreate = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) =>
+      branch === "devin"
+        ? { ok: false as const, message: "response lost" }
+        : originalCreate(branch);
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("reclone");
+  });
+
+  it("fails with the uncertain-outcome note when the default switch and its verification read both fail", async () => {
+    const deps = migrationDeps({
+      readDefaultBranch: async () => ({ ok: false as const, message: "read boom" }),
+    });
+    deps.setDefaultBranch = async (branch) => {
+      deps.calls.push(`default:${branch}`);
+      return { ok: false as const, message: "switch boom" };
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(result.message).toMatch(/default branch may already have moved/);
+    expect(deps.calls.some((c) => c.startsWith("delete:"))).toBe(false);
+    expect(deps.calls).not.toContain("default:main");
+  });
+
+  it("fails with the uncertain-outcome note when delete-main fails and the re-read also fails", async () => {
+    let mainReads = 0;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "main") {
+          mainReads += 1;
+          // Reads: initial, pre-delete verify, final pre-delete re-read,
+          // then the post-delete-failure re-read fails.
+          return mainReads > 3
+            ? { ok: false as const, message: "main re-read boom" }
+            : { ok: true, sha: "aaa" };
+        }
+        if (branch === "grok-build") {
+          return { ok: true, sha: "aaa" };
+        }
+        return { ok: true, sha: undefined };
+      },
+    });
+    const originalDelete = deps.deleteBranch;
+    deps.deleteBranch = async (branch) => {
+      if (branch === "main") {
+        deps.calls.push("delete:main");
+        return { ok: false as const, message: "response lost" };
+      }
+      return originalDelete(branch);
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(result.message).toMatch(/default branch may already have moved/);
+    expect(deps.calls).not.toContain("delete:devin");
+    expect(deps.calls).not.toContain("delete:grok-build");
+  });
+
+  it("fails instead of postponing when host-branch creation verification itself fails", async () => {
+    let grokReads = 0;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "grok-build") {
+          grokReads += 1;
+          return grokReads === 1
+            ? { ok: true, sha: undefined }
+            : { ok: false as const, message: "verify boom" };
+        }
+        return { ok: true, sha: branch === "main" ? "aaa" : undefined };
+      },
+    });
+    const originalCreate = deps.createBranch;
+    deps.createBranch = async (branch, sha) => {
+      deps.calls.push(`create:${branch}:${sha}`);
+      return branch === "grok-build"
+        ? { ok: false as const, message: "response lost" }
+        : originalCreate(branch, sha);
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("verify boom");
+    expect(deps.calls.some((c) => c.startsWith("empty:"))).toBe(false);
+  });
+
+  it("does not delete a created other branch whose SHA changed before rollback", async () => {
+    let devinSha: string | undefined;
+    let grokReads = 0;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "devin") {
+          return { ok: true, sha: devinSha };
+        }
+        if (branch === "main") {
+          return { ok: true, sha: "aaa" };
+        }
+        if (branch === "grok-build") {
+          grokReads += 1;
+          return { ok: true, sha: grokReads > 1 ? "aaa" : undefined };
+        }
+        return { ok: true, sha: undefined };
+      },
+    });
+    const originalCreate = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) => {
+      if (branch === "devin") {
+        devinSha = "empty-devin";
+        return originalCreate(branch);
+      }
+      if (branch === "antigravity") {
+        // Another host pushed real content onto its branch meanwhile.
+        devinSha = "real-content";
+        return { ok: false as const, message: "empty boom" };
+      }
+      return originalCreate(branch);
+    };
+    const result = await runMainBranchMigration(deps);
+    // Foreign content on the branch fails the Push: advancing main could
+    // recreate a diverged main if that host's migration already completed.
+    expect(result.status).toBe("failed");
+    expect(deps.calls).not.toContain("delete:devin");
+    expect(result.message).toMatch(/devin changed since creation/);
+    expect(result.message).toMatch(/do not delete without verifying/);
+  });
+
+  it("does not delete a created other branch when its creation SHA could not be recorded", async () => {
+    let devinReads = 0;
+    let grokReads = 0;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "devin") {
+          devinReads += 1;
+          // Snapshot + in-loop re-read: absent. All three record attempts
+          // fail; the rollback re-read finds the branch the server created.
+          if (devinReads >= 3 && devinReads <= 5) {
+            return { ok: false as const, message: "record boom" };
+          }
+          return { ok: true, sha: devinReads > 5 ? "empty-devin" : undefined };
+        }
+        if (branch === "grok-build") {
+          grokReads += 1;
+          return { ok: true, sha: grokReads > 1 ? "aaa" : undefined };
+        }
+        return { ok: true, sha: branch === "main" ? "aaa" : undefined };
+      },
+    });
+    const originalCreate = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) =>
+      branch === "antigravity"
+        ? { ok: false as const, message: "empty boom" }
+        : originalCreate(branch);
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(deps.calls).not.toContain("delete:devin");
+    expect(result.message).toMatch(/devin creation SHA unknown/);
+  });
+
+  it("records default-restore, host re-read, and host delete rollback failures", async () => {
+    let grokReads = 0;
+    const deps = migrationDeps({
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
+    });
+    deps.setDefaultBranch = async (branch) => {
+      deps.calls.push(`default:${branch}`);
+      return branch === "grok-build"
+        ? { ok: true as const }
+        : { ok: false as const, message: "restore boom" };
+    };
+    const originalSha = deps.getBranchSha;
+    deps.getBranchSha = async (branch) => {
+      if (branch === "grok-build") {
+        grokReads += 1;
+        // Snapshot read (1) and post-create verification reads succeed via
+        // the default map; the rollback re-read (after creation) fails.
+        if (grokReads > 2) {
+          return { ok: false as const, message: "host re-read boom" };
+        }
+      }
+      return originalSha(branch);
+    };
+    const result = await runMainBranchMigration(deps);
+    // Rollback stops at the failed default restore: no host re-read/delete
+    // is attempted, and the attempt fails with the uncertain-outcome note.
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("restore boom");
+    expect(result.message).not.toContain("host re-read boom");
+    expect(deps.calls.filter((c) => c.startsWith("delete:"))).toEqual([]);
+  });
+
+  it("adopts a lost-response host branch without deleting it on later rollback", async () => {
+    const deps = migrationDeps({
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
+    });
+    const originalCreate = deps.createBranch;
+    deps.createBranch = async (branch, sha) => {
+      deps.calls.push(`create:${branch}:${sha}`);
+      if (branch === "grok-build") {
+        return { ok: false as const, message: "response lost" };
+      }
+      return originalCreate(branch, sha);
+    };
+    const originalSha = deps.getBranchSha;
+    let grokReads = 0;
+    deps.getBranchSha = async (branch) => {
+      if (branch === "grok-build") {
+        grokReads += 1;
+        if (grokReads === 1) {
+          return { ok: true, sha: undefined };
+        }
+        return { ok: true, sha: "aaa" };
+      }
+      return originalSha(branch);
+    };
+    const result = await runMainBranchMigration(deps);
+    // Adopted host branch left at mainSha: the Push must fail so the next
+    // attempt resumes the migration instead of advancing main past it.
+    expect(result.status).toBe("failed");
+    expect(result.message).toMatch(/not deleted by rollback/);
+    expect(deps.calls).toContain("delete:devin");
+    expect(deps.calls).not.toContain("delete:grok-build");
+    expect(deps.calls).not.toContain("delete:main");
+  });
+
+  it("does not delete an adopted host branch on later rollback", async () => {
+    let grokReads = 0;
+    const created = new Set<string>();
+    const deps = migrationDeps({
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
+      getBranchSha: async (branch) => {
+        if (branch === "grok-build") {
+          grokReads += 1;
+          return { ok: true, sha: grokReads > 1 ? "aaa" : undefined };
+        }
+        if (created.has(branch)) {
+          return { ok: true, sha: `empty-${branch}` };
+        }
+        return { ok: true, sha: branch === "main" ? "aaa" : undefined };
+      },
+    });
+    const originalCreateEmpty = deps.createEmptyBranch;
+    deps.createEmptyBranch = async (branch) => {
+      created.add(branch);
+      return originalCreateEmpty(branch);
+    };
+    const originalCreate = deps.createBranch;
+    deps.createBranch = async (branch, sha) => {
+      if (branch === "grok-build") {
+        deps.calls.push(`create:${branch}:${sha}`);
+        return { ok: false as const, message: "response lost" };
+      }
+      return originalCreate(branch, sha);
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(deps.calls).toContain("delete:devin");
+    expect(deps.calls).toContain("delete:antigravity");
+    expect(deps.calls).not.toContain("delete:grok-build");
+    expect(deps.calls).not.toContain("delete:main");
+  });
+
+  it("restores main default before deleting branches after a lost-response default switch", async () => {
+    let defaultReads = 0;
+    const deps = migrationDeps();
+    deps.setDefaultBranch = async (branch) => {
+      deps.calls.push(`default:${branch}`);
+      return branch === "grok-build"
+        ? { ok: false as const, message: "response lost" }
+        : { ok: true as const };
+    };
+    deps.readDefaultBranch = async () => {
+      defaultReads += 1;
+      return defaultReads === 1
+        ? { ok: true, branch: "grok-build" }
+        : { ok: true, branch: "main" };
+    };
+    const originalDelete = deps.deleteBranch;
+    deps.deleteBranch = async (branch) =>
+      branch === "main"
+        ? { ok: false as const, message: "cannot delete main" }
+        : originalDelete(branch);
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("skipped");
+    expect(deps.calls.indexOf("default:main")).toBeGreaterThan(-1);
+    expect(deps.calls.indexOf("default:main")).toBeLessThan(
+      deps.calls.indexOf("delete:antigravity")
+    );
+    expect(deps.calls).toContain("delete:grok-build");
+  });
+
+  it("falls through to reclone when delete-main response is lost but main is gone", async () => {
+    let mainReads = 0;
+    let grokReads = 0;
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => {
+        if (branch === "main") {
+          mainReads += 1;
+          // Reads: initial, pre-delete verify, final pre-delete re-read,
+          // then the post-delete-failure check sees main gone.
+          return { ok: true, sha: mainReads <= 3 ? "aaa" : undefined };
+        }
+        if (branch === "grok-build") {
+          grokReads += 1;
+          return { ok: true, sha: grokReads > 1 ? "aaa" : undefined };
+        }
+        return { ok: true, sha: undefined };
+      },
+    });
+    const originalDelete = deps.deleteBranch;
+    deps.deleteBranch = async (branch) => {
+      if (branch === "main") {
+        deps.calls.push("delete:main");
+        return { ok: false as const, message: "response lost" };
+      }
+      return originalDelete(branch);
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("reclone");
+    expect(deps.calls).not.toContain("delete:devin");
+  });
+
   it("restores main as the default when the new default cannot be read", async () => {
     const deps = migrationDeps({
       readDefaultBranch: async () => ({ ok: false, message: "read failed" }),
@@ -190,6 +674,7 @@ describe("main branch migration", () => {
     expect(reclonedAt).toBeGreaterThan(deletedAt);
     expect(deps.calls).toContain("create:grok-build:aaa");
     expect(deps.calls).toContain("empty:devin");
+    expect(deps.calls).toContain("empty:antigravity");
   });
 
   it("continues the sync when main and the host branch are both missing", async () => {

@@ -5,10 +5,6 @@ import { requireToken } from "./auth.js";
 import { getLogger, addSyncHistoryEntry } from "./diagnostics.js";
 import { notifySyncQuiet } from "./sync-notify.js";
 import { sendEvent } from "./analytics.js";
-import {
-  buildSyncDebugFailure,
-  showSyncFailureWithDebug,
-} from "./sync-debug.js";
 import { getSyncConfiguration } from "./ide-config.js";
 import { resolveScheduleInterval } from "./schedule-interval.js";
 import { isRepoDestinationConfigured } from "./remote/destination.js";
@@ -72,7 +68,7 @@ export async function determineSyncAction(
     return { action: "error", reason: "not_configured" };
   }
 
-  const token = await requireToken(context);
+  const token = await requireToken(context, { prompt: false });
   if (!token) {
     return { action: "error", reason: "no_token" };
   }
@@ -121,7 +117,50 @@ export const scheduledSyncActionResolver = {
   determineSyncAction,
 };
 
+let tickInFlight = false;
+let lastScheduledErrorReason: string | undefined;
+
+/**
+ * One tick at a time in-process, regardless of lock staleness: stale-lock
+ * recovery exists for crashed holders in OTHER scopes, never for a live
+ * tick still running against the same clone/journal.
+ */
 export async function scheduledTick(
+  context: vscode.ExtensionContext
+): Promise<void> {
+  if (tickInFlight) {
+    try {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Scheduled sync skipped: previous tick still running`
+      );
+    } catch {
+      // Logging must not escape.
+    }
+    return;
+  }
+  tickInFlight = true;
+  try {
+    await scheduledTickInner(context);
+  } catch (err) {
+    const errMessage = err instanceof Error ? err.message : String(err);
+    try {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Scheduled sync failed during setup: ${errMessage}`
+      );
+    } catch {
+      // Logging must not escape.
+    }
+    try {
+      sendEvent(context, "scheduled_sync_failed", { reason: "exception" });
+    } catch {
+      // Telemetry must not escape either.
+    }
+  } finally {
+    tickInFlight = false;
+  }
+}
+
+async function scheduledTickInner(
   context: vscode.ExtensionContext
 ): Promise<void> {
   const logger = getLogger();
@@ -198,7 +237,11 @@ export async function scheduledTick(
         logger.appendLine(
           `[${new Date().toISOString()}] Scheduled sync: local changes detected, pushing`
         );
-        await executePush(context, { trigger: "scheduled", skipLock: true });
+        await executePush(context, {
+          trigger: "scheduled",
+          skipLock: true,
+          quietAuthFailure: true,
+        });
         break;
       }
 
@@ -210,18 +253,16 @@ export async function scheduledTick(
           sendEvent(context, "scheduled_sync_skipped", { reason: "not_configured" });
           break;
         }
-        const errorMessage = `Scheduled sync failed: ${result.reason}`;
-        logger.appendLine(
-          `[${new Date().toISOString()}] Scheduled sync skipped: ${result.reason}`
-        );
-        sendEvent(context, "scheduled_sync_skipped", { reason: result.reason });
-        void showSyncFailureWithDebug(
-          context,
-          buildSyncDebugFailure("scheduler", "scheduled", result.reason, {
-            category: result.reason,
-          }),
-          { title: errorMessage }
-        );
+        // Persistent conditions re-log once per distinct reason: an
+        // unattended tick must never toast interactive actions every
+        // interval (30s minimum) forever.
+        if (lastScheduledErrorReason !== result.reason) {
+          lastScheduledErrorReason = result.reason;
+          logger.appendLine(
+            `[${new Date().toISOString()}] Scheduled sync skipped: ${result.reason}`
+          );
+          sendEvent(context, "scheduled_sync_skipped", { reason: result.reason });
+        }
         break;
       }
     }
@@ -231,12 +272,8 @@ export async function scheduledTick(
       `[${new Date().toISOString()}] Scheduled sync failed: ${errMessage}`
     );
     sendEvent(context, "scheduled_sync_failed", { reason: "exception" });
-    const errorMessage = `Scheduled sync failed: ${errMessage}`;
-    void showSyncFailureWithDebug(
-      context,
-      buildSyncDebugFailure("scheduler", "scheduled", errMessage),
-      { title: errorMessage }
-    );
+    // Log-only: interactive debug/reconfigure offers from a background
+    // tick would pile up unawaited toasts every interval.
   } finally {
     endSyncAbort();
     leaveSyncLock(lockHold);

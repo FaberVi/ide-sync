@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
@@ -105,6 +106,18 @@ describe.skipIf(process.platform !== "win32")("windows lock query batches", () =
           },
         }
       );
+      // Batch size 1 over two files must emit at least two marker lines:
+      // proves the multi-batch loop ran, not just that the pid was found.
+      const markerLines = stdout
+        .split("\n")
+        .filter((line) => line.startsWith("LOCKS_JSON:"));
+      expect(markerLines.length).toBeGreaterThanOrEqual(2);
+      // The holder is past the first batch: batch 1 (a.txt only) must not
+      // contain it, a later batch must.
+      const firstBatch = parseLockQueryStdout(markerLines[0] ?? "");
+      expect(firstBatch.some((proc) => proc.pid === holder.pid)).toBe(false);
+      const laterBatches = parseLockQueryStdout(markerLines.slice(1).join("\n"));
+      expect(laterBatches.some((proc) => proc.pid === holder.pid)).toBe(true);
       const processes = parseLockQueryStdout(stdout);
       expect(processes.some((proc) => proc.pid === holder.pid)).toBe(true);
     } finally {

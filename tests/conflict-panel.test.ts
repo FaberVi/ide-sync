@@ -46,6 +46,8 @@ describe("conflict panel html", () => {
         remoteText: "remote",
         unified: "-local\n+remote",
         binary: false,
+        localState: "ok",
+        remoteState: "ok",
       },
       cssUri: "css",
       jsUri: "js",

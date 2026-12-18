@@ -38,29 +38,57 @@ function inspectConfig<T>(section: string, key: string): Inspected<T> | undefine
  * Devin uses `devin-sync` only when `destination.path` has no user value.
  * Callers whose configuration object has no `inspect` keep the `get()` result.
  */
+function isBlankDestinationPath(value: unknown): boolean {
+  return typeof value === "string" && value.trim() === "";
+}
+
+/** Host default for destination.path, or undefined on the cursor host. */
+export function hostDefaultDestinationPath(): string | undefined {
+  const host = detectSyncHost(vscode.env.appName ?? "");
+  if (host === "devin") {
+    return "devin-sync";
+  }
+  if (host === "antigravity") {
+    return "antigravity-sync";
+  }
+  return undefined;
+}
+
 export function readSyncSetting<T>(key: string): T | undefined {
   const ide = inspectConfig<T>("ideSync", key);
   const fromIde = userValue(ide);
-  if (fromIde !== undefined) {
+  // A blank destination.path user value counts as unset, not as a folder
+  // named "": it must fall through to the host default below.
+  if (fromIde !== undefined && !(key === "destination.path" && isBlankDestinationPath(fromIde))) {
     return fromIde;
   }
   const legacy = inspectConfig<T>("cursorSync", key);
   const fromLegacy = userValue(legacy);
-  if (fromLegacy !== undefined) {
+  if (
+    fromLegacy !== undefined &&
+    !(key === "destination.path" && isBlankDestinationPath(fromLegacy))
+  ) {
     return fromLegacy;
   }
-  if (
-    key === "destination.path" &&
-    detectSyncHost(vscode.env.appName ?? "") === "devin" &&
-    ide !== undefined
-  ) {
-    return "devin-sync" as T;
+  if (key === "destination.path") {
+    // No inspect available (fallback configurations) must still get the
+    // host default, not the contributed cursor-sync default.
+    const hostDefault = hostDefaultDestinationPath();
+    if (hostDefault !== undefined) {
+      return hostDefault as T;
+    }
   }
   if (ide?.defaultValue !== undefined) {
     return ide.defaultValue;
   }
   if (legacy?.defaultValue !== undefined) {
     return legacy.defaultValue;
+  }
+  // No inspect available: still prefer the ideSync namespace (it may
+  // carry workspaceFolder/workspace values the legacy lookup misses).
+  const fromIdeGet = vscode.workspace.getConfiguration("ideSync").get<T>(key);
+  if (fromIdeGet !== undefined) {
+    return fromIdeGet;
   }
   return vscode.workspace.getConfiguration("cursorSync").get<T>(key);
 }
@@ -78,13 +106,33 @@ export function getSyncConfiguration(): vscode.WorkspaceConfiguration {
       }
       if (prop === "inspect") {
         return <T>(key: string): Inspected<T> | undefined => {
+          // Blank destination.path counts as unset here too, exactly as
+          // in readSyncSetting: inspect() must not report a user value
+          // that get() ignores.
+          const usable = <U>(inspected: Inspected<U> | undefined): U | undefined => {
+            const value = userValue(inspected);
+            if (key === "destination.path" && isBlankDestinationPath(value)) {
+              return undefined;
+            }
+            return value;
+          };
           const ideInspect = ide.inspect<T>(key);
-          if (userValue(ideInspect) !== undefined) {
+          if (usable(ideInspect) !== undefined) {
             return ideInspect;
           }
           const legacyInspect = legacy.inspect<T>(key);
-          if (userValue(legacyInspect) !== undefined) {
+          if (usable(legacyInspect) !== undefined) {
             return legacyInspect;
+          }
+          if (key === "destination.path") {
+            // Keep inspect().defaultValue consistent with get(): host-aware.
+            const hostDefault = hostDefaultDestinationPath();
+            if (hostDefault !== undefined) {
+              return {
+                ...(ideInspect ?? {}),
+                defaultValue: hostDefault as T,
+              };
+            }
           }
           return ideInspect ?? legacyInspect;
         };
@@ -94,7 +142,10 @@ export function getSyncConfiguration(): vscode.WorkspaceConfiguration {
           ide.update(key, value, target ?? vscode.ConfigurationTarget.Global);
       }
       if (prop === "has") {
-        return () => true;
+        // Truthful has(): a key counts as present only when the same
+        // fallback chain as get() yields a value (user, legacy, host
+        // default, or contributed default).
+        return (key: string) => readSyncSetting(key) !== undefined;
       }
       return undefined;
     },

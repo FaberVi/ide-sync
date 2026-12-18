@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -14,15 +15,25 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const PATH_LOCK_CODES = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"]);
+const LOCK_MESSAGE_RE = /in use|being used|locked|sharing violation|another (process|program)/i;
 
 export function isPathLockError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  if (code && PATH_LOCK_CODES.has(code)) {
+  if (code === "EBUSY") {
     return true;
   }
+  // EPERM/EACCES alone usually mean plain permission denial, not a lock;
+  // ENOTEMPTY (rmdir of a non-empty directory) is never a lock. Only the
+  // lock-flavored messages qualify for the force-stop flow.
+  if (code === "EPERM" || code === "EACCES") {
+    const msg = err instanceof Error ? err.message : String(err);
+    return LOCK_MESSAGE_RE.test(msg);
+  }
+  if (code) {
+    return false;
+  }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return msg.includes("busy") || msg.includes("locked");
+  return msg.includes("busy") || LOCK_MESSAGE_RE.test(msg);
 }
 
 type LockRecoveryChoice = "retry" | "cancel" | "force";
@@ -38,7 +49,24 @@ export interface LockingProcess {
 /** Restart Manager `RmCritical`: shutting these down can take the machine with them. */
 export const RESTART_MANAGER_CRITICAL_APP = 1000;
 
-const HOST_PROCESS_NAMES = new Set(["cursor", "grok", "code", "devin", "windsurf"]);
+const HOST_PROCESS_NAMES = new Set([
+  "cursor",
+  "grok",
+  "grok-build",
+  "grok build",
+  "code",
+  "code-insiders",
+  "code - insiders",
+  "devin",
+  "devin desktop",
+  "windsurf",
+  "antigravity",
+  "antigravity ide",
+  "antigravity-ide",
+  // Antigravity's agent hub backend (`~/.gemini/bin/agy.exe`) holds agent
+  // config open; treat it like the host instead of force-closing it.
+  "agy",
+]);
 
 const CRITICAL_PROCESS_NAMES = new Set([
   "system",
@@ -49,6 +77,8 @@ const CRITICAL_PROCESS_NAMES = new Set([
   "csrss",
   "wininit",
   "winlogon",
+  "logonui",
+  "explorer",
   "lsass",
   "lsaiso",
   "services",
@@ -62,10 +92,60 @@ function processKey(name: string): string {
   return name.trim().toLowerCase().replace(/\.exe$/, "");
 }
 
+const ELECTRON_HELPER_SUFFIXES = new Set(["helper", "renderer", "gpu", "utility", "crashpad"]);
+// Host name prefixes in normalized (space-joined) token form.
+const HOST_NAME_PREFIXES_SPACED = new Set([
+  "cursor",
+  "grok",
+  "grok build",
+  "devin",
+  "devin desktop",
+  "windsurf",
+  "antigravity",
+  "antigravity ide",
+  "code",
+]);
+
 /** Grok Build / Cursor and VS Code stay open. Match the executable, not a name that merely contains "cursor". */
 export function isHostIdeProcess(name: string, executablePath: string): boolean {
   const candidates = [name, executablePath ? path.win32.basename(executablePath) : ""];
-  return candidates.some((candidate) => HOST_PROCESS_NAMES.has(processKey(candidate)));
+  return candidates.some((candidate) => {
+    const key = processKey(candidate);
+    if (HOST_PROCESS_NAMES.has(key)) {
+      return true;
+    }
+    // Electron child processes ("Cursor Helper", "Grok-Build Helper
+    // (GPU)", "Antigravity IDE Helper", "Code - Insiders Helper") must
+    // stay protected too. Rule: some token after a known host prefix is
+    // an Electron helper suffix. Tokenize on any whitespace run so
+    // multi-word product names ("grok build", "antigravity ide",
+    // "devin desktop") and stray "-" tokens don't break the match.
+    // Any OTHER second word stays stoppable ("cursor-agent", "Code
+    // Writer" are not the IDE).
+    const tokens = key
+      .replace(/-/g, " ")
+      .split(/\s+/)
+      .filter((token) => token.length > 0 && token !== "-");
+    const helperIdx = tokens.findIndex((token) => ELECTRON_HELPER_SUFFIXES.has(token));
+    if (helperIdx <= 0) {
+      return false;
+    }
+    const prefixPart = tokens.slice(0, helperIdx).join(" ");
+    return HOST_NAME_PREFIXES_SPACED.has(prefixPart);
+  });
+}
+
+function normalizeExePathForCompare(p: string): string {
+  let normalized = p.trim();
+  if (normalized.startsWith("\\\\?\\")) {
+    normalized = normalized.slice(4);
+  }
+  try {
+    normalized = fs.realpathSync.native(normalized);
+  } catch {
+    // Unresolvable path spelling: lexical resolve below still applies.
+  }
+  return path.resolve(normalized).toLowerCase();
 }
 
 function isCriticalProcess(proc: LockingProcess): boolean {
@@ -90,7 +170,22 @@ export function isSafeLockReleaseTarget(targetPath: string): boolean {
   if (parts.length < 3) {
     return false;
   }
-  return resolved.toLowerCase() !== path.resolve(os.homedir()).toLowerCase();
+  const home = path.resolve(os.homedir());
+  if (resolved.toLowerCase() === home.toLowerCase()) {
+    return false;
+  }
+  // The lexical home check is bypassable through a junction alias
+  // (C:\link-to-home\file). Compare realpaths when the target exists.
+  try {
+    const realTarget = fs.realpathSync(resolved);
+    const realHome = fs.realpathSync(home);
+    if (realTarget.toLowerCase() === realHome.toLowerCase()) {
+      return false;
+    }
+  } catch {
+    // Target may not exist (delete race): lexical checks already applied.
+  }
+  return true;
 }
 
 export function selectStoppableLockers(
@@ -192,8 +287,33 @@ async function readLiveProcessName(pid: number): Promise<string | undefined> {
   return undefined;
 }
 
-async function stopWindowsProcesses(processes: LockingProcess[]): Promise<string[]> {
+async function readLiveProcessExecutablePath(pid: number): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        `(Get-Process -Id ${pid} -ErrorAction Stop).Path`,
+      ],
+      { windowsHide: true, timeout: 10_000 }
+    );
+    const out = stdout.trim();
+    return out.length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function stopWindowsProcesses(
+  processes: LockingProcess[]
+): Promise<{ stopped: string[]; stoppedPids: number[]; failedPids: number[] }> {
   const stopped: string[] = [];
+  const stoppedPids: number[] = [];
+  const failedPids: number[] = [];
   for (const proc of processes) {
     const liveName = await readLiveProcessName(proc.pid);
     if (!liveName || !sameProcessImage(proc, liveName)) {
@@ -202,11 +322,45 @@ async function stopWindowsProcesses(processes: LockingProcess[]): Promise<string
       );
       continue;
     }
+    // Name-only verification cannot tell a reused PID running the same
+    // image name (e.g. another node.exe) from the original locker. The
+    // kill gate is fail-closed on identity: require the live executable
+    // path. When Restart Manager gave us the path it must match exactly;
+    // when it did not, the live path must still carry the same image
+    // name. An unverifiable live path skips the kill entirely.
+    const livePath = await readLiveProcessExecutablePath(proc.pid);
+    if (!livePath) {
+      // Fail closed even when Restart Manager supplied a path: a reused
+      // PID with the same image name must never be killed on the scan-time
+      // path alone. (Protected processes with an empty .Path simply stay
+      // unkillable here; the prompt flow tells the user to close them.)
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] path-lock-recovery skipped pid=${proc.pid}: live executable path unverifiable`
+      );
+      continue;
+    }
+    const effectivePath = livePath;
+    if (proc.path && livePath) {
+      if (normalizeExePathForCompare(livePath) !== normalizeExePathForCompare(proc.path)) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] path-lock-recovery skipped pid=${proc.pid}: executable path changed (${livePath})`
+        );
+        continue;
+      }
+    } else if (!proc.path && livePath && processKey(path.win32.basename(livePath)) !== processKey(liveName)) {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] path-lock-recovery skipped pid=${proc.pid}: live executable does not match image name`
+      );
+      continue;
+    }
     const stillStoppable = selectStoppableLockers(
-      [{ ...proc, name: liveName, path: liveName }],
+      [{ ...proc, name: liveName, path: effectivePath }],
       protectedProcessIds()
     );
     if (stillStoppable.length !== 1) {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] path-lock-recovery skipped pid=${proc.pid}: no longer stoppable at re-check (host/critical/filter)`
+      );
       continue;
     }
     try {
@@ -216,17 +370,19 @@ async function stopWindowsProcesses(processes: LockingProcess[]): Promise<string
       });
       const label = proc.name || path.win32.basename(proc.path) || String(proc.pid);
       stopped.push(`${label} (${proc.pid})`);
+      stoppedPids.push(proc.pid);
       getLogger().appendLine(
         `[${new Date().toISOString()}] path-lock-recovery stopped ${label} pid=${proc.pid}`
       );
     } catch (err) {
+      failedPids.push(proc.pid);
       const msg = err instanceof Error ? err.message : String(err);
       getLogger().appendLine(
         `[${new Date().toISOString()}] path-lock-recovery taskkill failed pid=${proc.pid}: ${msg}`
       );
     }
   }
-  return stopped;
+  return { stopped, stoppedPids, failedPids };
 }
 
 async function promptForceStopProcesses(
@@ -271,6 +427,12 @@ async function forceUnlockPath(absPath: string): Promise<void> {
     protectedProcessIds()
   );
   if (candidates.length === 0) {
+    if (!isSafeLockReleaseTarget(absPath)) {
+      // The scan was refused up front (too shallow / drive root / home):
+      // "no processes found" would be a lie here.
+      void vscode.window.showInformationMessage(t("pathLockTargetTooShallow"));
+      return;
+    }
     const choice = await vscode.window.showWarningMessage(
       t("pathLockNoExternalProcess", { path: absPath }),
       { modal: true },
@@ -286,7 +448,7 @@ async function forceUnlockPath(absPath: string): Promise<void> {
   if (!proceed) {
     return;
   }
-  const stopped = await stopWindowsProcesses(candidates);
+  const { stopped } = await stopWindowsProcesses(candidates);
   if (stopped.length === 0) {
     void vscode.window.showWarningMessage(t("pathLockStopFailed"));
     return;
@@ -296,9 +458,17 @@ async function forceUnlockPath(absPath: string): Promise<void> {
   );
 }
 
+const MAX_FAILED_KILLS_PER_PID = 2;
+
+interface LockKillTracker {
+  stopped: Set<number>;
+  failures: Map<number, number>;
+}
+
 async function stopExternalLockers(
   absPath: string,
-  alreadyTried: Set<number>
+  tracker: LockKillTracker,
+  consent: { granted: boolean }
 ): Promise<string[]> {
   if (process.platform !== "win32") {
     return [];
@@ -306,14 +476,34 @@ async function stopExternalLockers(
   const fresh = selectStoppableLockers(
     await listWindowsProcessesUsingPath(absPath),
     protectedProcessIds()
-  ).filter((proc) => !alreadyTried.has(proc.pid));
-  for (const proc of fresh) {
-    alreadyTried.add(proc.pid);
-  }
+  ).filter(
+    (proc) =>
+      !tracker.stopped.has(proc.pid) &&
+      (tracker.failures.get(proc.pid) ?? 0) < MAX_FAILED_KILLS_PER_PID
+  );
   if (fresh.length === 0) {
     return [];
   }
-  return stopWindowsProcesses(fresh);
+  // Never kill a process on the automatic path without asking first.
+  // Consent is asked once per removal call and covers later rounds of
+  // that same call; a refusal falls through to the manual prompt flow.
+  if (!consent.granted) {
+    const proceed = await promptForceStopProcesses(absPath, fresh);
+    if (!proceed) {
+      return [];
+    }
+    consent.granted = true;
+  }
+  const { stopped, stoppedPids, failedPids } = await stopWindowsProcesses(fresh);
+  // Stopped PIDs are done; failed PIDs are retried only up to a per-PID
+  // cap so an unkillable process cannot burn every round's taskkill.
+  for (const pid of stoppedPids) {
+    tracker.stopped.add(pid);
+  }
+  for (const pid of failedPids) {
+    tracker.failures.set(pid, (tracker.failures.get(pid) ?? 0) + 1);
+  }
+  return stopped;
 }
 
 /**
@@ -321,12 +511,24 @@ async function stopExternalLockers(
  * (never Cursor, VS Code, or this extension host) and the delete is retried.
  * If nothing else can be closed, the user can retry or reload the window.
  */
+const MAX_LOCK_RECOVERY_ROUNDS = 3;
+const MAX_LOCK_ATTEMPTS = 10;
+
 export async function removePathResolvingLocks(
   absPath: string,
   options: { recursive?: boolean; emptyDir?: boolean } = {}
 ): Promise<void> {
-  const alreadyTried = new Set<number>();
+  const tracker: LockKillTracker = { stopped: new Set<number>(), failures: new Map() };
+  const consent = { granted: false };
+  let promptRounds = 0;
+  let attempts = 0;
   for (;;) {
+    attempts += 1;
+    if (attempts > MAX_LOCK_ATTEMPTS) {
+      throw new Error(
+        `Giving up removing locked path after ${MAX_LOCK_ATTEMPTS} attempts: ${absPath}`
+      );
+    }
     try {
       await removePathWithRetry(absPath, options);
       return;
@@ -334,12 +536,21 @@ export async function removePathResolvingLocks(
       if (!isPathLockError(err)) {
         throw err;
       }
-      const stopped = await stopExternalLockers(absPath, alreadyTried);
+      const stopped = await stopExternalLockers(absPath, tracker, consent);
       if (stopped.length > 0) {
         void vscode.window.showInformationMessage(
           t("pathLockStopped", { processes: stopped.join(", ") })
         );
         continue;
+      }
+      promptRounds += 1;
+      if (promptRounds > MAX_LOCK_RECOVERY_ROUNDS) {
+        // Bounded: an unclosable lock (e.g. the host itself) must end in
+        // an error the caller can surface, not an endless prompt loop.
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] path-lock-recovery giving up on ${absPath} after ${MAX_LOCK_RECOVERY_ROUNDS} forced rounds`
+        );
+        throw err;
       }
       const choice = await promptPathLockRecovery(absPath);
       if (choice === "cancel") {

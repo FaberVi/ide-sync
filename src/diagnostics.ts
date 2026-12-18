@@ -9,6 +9,8 @@ import type {
   SyncState,
 } from "./types.js";
 import { remoteUrlForState, syncStateIdentity } from "./remote/destination.js";
+import { writeAtomicFile } from "./atomic-file-write.js";
+import { randomUUID } from "node:crypto";
 
 const MAX_HISTORY_ENTRIES = 50;
 
@@ -68,26 +70,244 @@ export function getSyncStatePath(context: vscode.ExtensionContext): string {
   );
 }
 
+const quarantineFailureLogged = new Set<string>();
+
+/**
+ * Move a corrupt file aside, but only if its content is still exactly what
+ * was read as corrupt: a concurrent save landing in between must not be
+ * quarantined as if it were the corrupt bytes. Returns false when the
+ * content changed under us (caller should reload instead).
+ */
+async function quarantineCorruptFile(
+  filePath: string,
+  originalData: string,
+  reason: string
+): Promise<boolean> {
+  try {
+    const current = await fs.readFile(filePath, "utf-8");
+    if (current !== originalData) {
+      return false;
+    }
+  } catch {
+    // Vanished or unreadable since the read: still attempt the rename so
+    // the corrupt bytes cannot be re-read as fresh state forever.
+  }
+  const target = `${filePath}.corrupt-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  try {
+    await fs.rename(filePath, target);
+  } catch (err) {
+    // Log once per path: a persistently failing rename (locked file) must
+    // not spam the log on every load. The corrupt file stays, but callers
+    // still get undefined/[] and the next save overwrites it atomically.
+    if (!quarantineFailureLogged.has(filePath)) {
+      quarantineFailureLogged.add(filePath);
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] ${reason}; quarantine rename failed for ${filePath}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    return true;
+  }
+  quarantineFailureLogged.delete(filePath);
+  getLogger().appendLine(
+    `[${new Date().toISOString()}] ${reason}; quarantined to ${target}`
+  );
+  // Keep only the newest few quarantine files per source file.
+  try {
+    const dir = path.dirname(filePath);
+    const base = path.basename(filePath);
+    const names = (await fs.readdir(dir)).filter((name) =>
+      name.startsWith(`${base}.corrupt-`)
+    );
+    if (names.length > 3) {
+      const withTimes = await Promise.all(
+        names.map(async (name) => {
+          try {
+            const st = await fs.stat(path.join(dir, name));
+            return { name, mtimeMs: st.mtimeMs };
+          } catch {
+            return { name, mtimeMs: 0 };
+          }
+        })
+      );
+      withTimes.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+      for (const old of withTimes.slice(3)) {
+        await fs.unlink(path.join(dir, old.name)).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Pruning is best-effort.
+  }
+  return true;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Entry-level problems (one non-string checksum, one bad pendingDeletions
+ * entry, a malformed destination) drop only the bad entries and keep the
+ * rest of the state usable. Only structural failures — not an object, or
+ * checksum maps that are not objects at all — return undefined and send
+ * the file to quarantine.
+ */
+function sanitizeSyncState(parsed: unknown): SyncState | undefined {
+  if (!isRecord(parsed)) {
+    return undefined;
+  }
+  const state = parsed as unknown as SyncState;
+  if (!isRecord(state.localChecksums) || !isRecord(state.remoteChecksums)) {
+    return undefined;
+  }
+  let dropped = 0;
+  const cleanRecord = (record: Record<string, unknown>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(record)) {
+      if (typeof value === "string") {
+        out[key] = value;
+      } else {
+        dropped += 1;
+      }
+    }
+    return out;
+  };
+  state.localChecksums = cleanRecord(state.localChecksums);
+  state.remoteChecksums = cleanRecord(state.remoteChecksums);
+  if (state.pendingDeletions !== undefined) {
+    if (Array.isArray(state.pendingDeletions)) {
+      const before = state.pendingDeletions.length;
+      state.pendingDeletions = state.pendingDeletions.filter(
+        (entry) => typeof entry === "string"
+      );
+      dropped += before - state.pendingDeletions.length;
+    } else {
+      delete state.pendingDeletions;
+      dropped += 1;
+    }
+  }
+  if (
+    state.destination !== undefined &&
+    (!isRecord(state.destination) ||
+      typeof (state.destination as { owner?: unknown }).owner !== "string" ||
+      typeof (state.destination as { repo?: unknown }).repo !== "string")
+  ) {
+    delete state.destination;
+    dropped += 1;
+  }
+  if (dropped > 0) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync state contained ${dropped} malformed entr${dropped === 1 ? "y" : "ies"}; dropped them and kept the rest`
+    );
+  }
+  return state;
+}
+
+async function loadSyncStateAttempt(
+  context: vscode.ExtensionContext,
+  attemptsLeft: number,
+  allowQuarantine: boolean
+): Promise<SyncState | undefined> {
+  const filePath = getSyncStatePath(context);
+  let data: string;
+  try {
+    data = await fs.readFile(filePath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return undefined;
+    }
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync state load failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data) as unknown;
+  } catch {
+    parsed = undefined;
+  }
+  const sanitized = sanitizeSyncState(parsed);
+  if (sanitized === undefined) {
+    if (!allowQuarantine) {
+      // Chain-internal load: the pending write overwrites the file anyway.
+      return undefined;
+    }
+    // Serialize the quarantine against concurrent saves: a save landing
+    // between this read and the rename must not be quarantined. The
+    // compare-and-rename inside runs on the same chain as every save.
+    const quarantined = await enqueueSyncStateWrite(() =>
+      quarantineCorruptFile(filePath, data, "Sync state is corrupt")
+    );
+    if (!quarantined && attemptsLeft > 0) {
+      // A concurrent save replaced the corrupt bytes: load the fresh state.
+      return loadSyncStateAttempt(context, attemptsLeft - 1, allowQuarantine);
+    }
+    return undefined;
+  }
+  return sanitized;
+}
+
 export async function loadSyncState(
   context: vscode.ExtensionContext
 ): Promise<SyncState | undefined> {
+  return loadSyncStateAttempt(context, 2, true);
+}
+
+/** Serializes load-modify-save cycles so concurrent writers cannot
+ * lost-update each other through stale snapshots. */
+let syncStateWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueSyncStateWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = syncStateWriteChain.then(fn, fn);
+  syncStateWriteChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function writeSyncStateFile(
+  context: vscode.ExtensionContext,
+  state: SyncState
+): Promise<void> {
   const filePath = getSyncStatePath(context);
-  try {
-    const data = await fs.readFile(filePath, "utf-8");
-    return JSON.parse(data) as SyncState;
-  } catch {
-    return undefined;
-  }
+  await writeAtomicFile(
+    filePath,
+    Buffer.from(JSON.stringify(state, null, 2), "utf-8"),
+    async (p) => {
+      await fs.mkdir(path.dirname(p), { recursive: true });
+    }
+  );
 }
 
 export async function saveSyncState(
   context: vscode.ExtensionContext,
   state: SyncState
 ): Promise<void> {
-  const filePath = getSyncStatePath(context);
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2), "utf-8");
+  return enqueueSyncStateWrite(() => writeSyncStateFile(context, state));
+}
+
+/**
+ * Atomic load-modify-save on the write chain: the mutator sees the state
+ * as of THIS queued operation, never a stale snapshot read earlier. The
+ * mutator returns the next state to persist, or undefined for no change.
+ * Use this for every small load-modify-save (configure, migration flags,
+ * identity clearing) instead of separate loadSyncState + saveSyncState
+ * calls that can lose updates against a concurrent completion save.
+ */
+export async function mutateSyncState(
+  context: vscode.ExtensionContext,
+  mutator: (state: SyncState | undefined) => SyncState | undefined
+): Promise<void> {
+  return enqueueSyncStateWrite(async () => {
+    // The mutator runs even with no state file yet (first configure):
+    // it decides whether to bootstrap a state or no-op.
+    const state = await loadSyncStateAttempt(context, 0, false);
+    const next = mutator(state);
+    if (next) {
+      await writeSyncStateFile(context, next);
+    }
+  });
 }
 
 const LEGACY_CHAT_CHECKSUM_KEYS = [
@@ -99,29 +319,36 @@ const LEGACY_CHAT_CHECKSUM_KEYS = [
 export async function stripLegacyChatSyncState(
   context: vscode.ExtensionContext
 ): Promise<void> {
-  const state = await loadSyncState(context);
-  if (!state) {
-    return;
-  }
-  let changed = false;
-  for (const key of LEGACY_CHAT_CHECKSUM_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(state.localChecksums, key)) {
-      delete state.localChecksums[key];
-      changed = true;
-    }
-    if (Object.prototype.hasOwnProperty.call(state.remoteChecksums, key)) {
-      delete state.remoteChecksums[key];
-      changed = true;
-    }
-  }
-  if (state.pendingDeletions?.some((key) => (LEGACY_CHAT_CHECKSUM_KEYS as readonly string[]).includes(key))) {
-    state.pendingDeletions = state.pendingDeletions.filter(
-      (key) => !(LEGACY_CHAT_CHECKSUM_KEYS as readonly string[]).includes(key)
+  // Via mutateSyncState: same serialized chain + internal load as every
+  // other load-modify-save, so no stale snapshot can lose updates.
+  try {
+    await mutateSyncState(context, (state) => {
+      if (!state) {
+        return undefined;
+      }
+      let changed = false;
+      for (const key of LEGACY_CHAT_CHECKSUM_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(state.localChecksums, key)) {
+          delete state.localChecksums[key];
+          changed = true;
+        }
+        if (Object.prototype.hasOwnProperty.call(state.remoteChecksums, key)) {
+          delete state.remoteChecksums[key];
+          changed = true;
+        }
+      }
+      if (state.pendingDeletions?.some((key) => (LEGACY_CHAT_CHECKSUM_KEYS as readonly string[]).includes(key))) {
+        state.pendingDeletions = state.pendingDeletions.filter(
+          (key) => !(LEGACY_CHAT_CHECKSUM_KEYS as readonly string[]).includes(key)
+        );
+        changed = true;
+      }
+      return changed ? state : undefined;
+    });
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Legacy chat sync-state strip save failed: ${err instanceof Error ? err.message : String(err)}`
     );
-    changed = true;
-  }
-  if (changed) {
-    await saveSyncState(context, state);
   }
 }
 
@@ -129,27 +356,103 @@ export async function clearSyncState(
   context: vscode.ExtensionContext
 ): Promise<void> {
   const filePath = getSyncStatePath(context);
-  try {
-    await fs.unlink(filePath);
-  } catch {
-    // Ignore if file doesn't exist
-  }
+  // On the same chain as saves: a queued save must not resurrect cleared
+  // state after the unlink.
+  return enqueueSyncStateWrite(async () => {
+    try {
+      await fs.unlink(filePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Clear sync state failed: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  });
 }
 
 function getSyncHistoryPath(context: vscode.ExtensionContext): string {
   return path.join(context.globalStorageUri.fsPath, "sync-history.json");
 }
 
+function sanitizeHistoryEntries(parsed: unknown[]): SyncHistoryEntry[] {
+  const kept: SyncHistoryEntry[] = [];
+  let dropped = 0;
+  for (const entry of parsed) {
+    if (isRecord(entry) && typeof entry.timestamp === "string") {
+      kept.push(entry as unknown as SyncHistoryEntry);
+    } else {
+      dropped += 1;
+    }
+  }
+  if (dropped > 0) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync history contained ${dropped} malformed entr${dropped === 1 ? "y" : "ies"}; dropped them`
+    );
+  }
+  return kept;
+}
+
+async function loadSyncHistoryAttempt(
+  context: vscode.ExtensionContext,
+  attemptsLeft: number,
+  allowQuarantine: boolean
+): Promise<SyncHistoryEntry[]> {
+  const filePath = getSyncHistoryPath(context);
+  let data: string;
+  try {
+    data = await fs.readFile(filePath, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return [];
+    }
+    // A locked/unreadable history file must not brick sidebar rendering:
+    // degrade to empty and log (the write chain logs its own failures).
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync history load failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data) as unknown;
+  } catch {
+    parsed = undefined;
+  }
+  if (!Array.isArray(parsed)) {
+    if (!allowQuarantine) {
+      return [];
+    }
+    // Content corruption quarantines like sync state, serialized against
+    // history writes so a concurrent save is never renamed away.
+    const run = historyWriteChain.then(
+      () => quarantineCorruptFile(filePath, data, "Sync history is corrupt"),
+      () => quarantineCorruptFile(filePath, data, "Sync history is corrupt")
+    );
+    historyWriteChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    const quarantined = await run;
+    if (!quarantined && attemptsLeft > 0) {
+      return loadSyncHistoryAttempt(context, attemptsLeft - 1, allowQuarantine);
+    }
+    return [];
+  }
+  return sanitizeHistoryEntries(parsed);
+}
+
 export async function loadSyncHistory(
   context: vscode.ExtensionContext
 ): Promise<SyncHistoryEntry[]> {
-  const filePath = getSyncHistoryPath(context);
-  try {
-    const data = await fs.readFile(filePath, "utf-8");
-    return JSON.parse(data) as SyncHistoryEntry[];
-  } catch {
-    return [];
-  }
+  return loadSyncHistoryAttempt(context, 2, true);
+}
+
+/** Chain-internal load: no quarantine enqueue (would deadlock). */
+async function loadSyncHistoryInternal(
+  context: vscode.ExtensionContext
+): Promise<SyncHistoryEntry[]> {
+  return loadSyncHistoryAttempt(context, 0, false);
 }
 
 let historyWriteChain: Promise<void> = Promise.resolve();
@@ -159,9 +462,13 @@ async function writeSyncHistoryFile(
   history: SyncHistoryEntry[]
 ): Promise<void> {
   const filePath = getSyncHistoryPath(context);
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(history, null, 2), "utf-8");
+  await writeAtomicFile(
+    filePath,
+    Buffer.from(JSON.stringify(history, null, 2), "utf-8"),
+    async (p) => {
+      await fs.mkdir(path.dirname(p), { recursive: true });
+    }
+  );
 }
 
 export function syncHistoryFromOperations(input: {
@@ -192,12 +499,22 @@ export function syncHistoryFromOperations(input: {
   };
 }
 
+function logHistoryWriteFailure(err: unknown): void {
+  try {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Sync history write failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  } catch {
+    // Logging must never reject the chain: later writes depend on it resolving.
+  }
+}
+
 export async function addSyncHistoryEntry(
   context: vscode.ExtensionContext,
   entry: SyncHistoryEntry
 ): Promise<void> {
   const run = historyWriteChain.then(async () => {
-    const history = await loadSyncHistory(context);
+    const history = await loadSyncHistoryInternal(context);
     history.unshift(entry);
     if (history.length > MAX_HISTORY_ENTRIES) {
       history.length = MAX_HISTORY_ENTRIES;
@@ -206,9 +523,9 @@ export async function addSyncHistoryEntry(
   });
   historyWriteChain = run.then(
     () => undefined,
-    () => undefined
+    logHistoryWriteFailure
   );
-  await run;
+  await run.catch(() => undefined);
 }
 
 export async function removeSyncHistoryEntry(
@@ -217,19 +534,20 @@ export async function removeSyncHistoryEntry(
 ): Promise<boolean> {
   let removed = false;
   const run = historyWriteChain.then(async () => {
-    const history = await loadSyncHistory(context);
+    const history = await loadSyncHistoryInternal(context);
     const next = history.filter((e) => e.timestamp !== timestamp);
-    removed = next.length < history.length;
-    if (!removed) {
+    if (next.length === history.length) {
       return;
     }
     await writeSyncHistoryFile(context, next);
+    // Only report removal once the write actually landed.
+    removed = true;
   });
   historyWriteChain = run.then(
     () => undefined,
-    () => undefined
+    logHistoryWriteFailure
   );
-  await run;
+  await run.catch(() => undefined);
   return removed;
 }
 
@@ -241,7 +559,7 @@ export async function clearSyncHistory(
   });
   historyWriteChain = run.then(
     () => undefined,
-    () => undefined
+    logHistoryWriteFailure
   );
-  await run;
+  await run.catch(() => undefined);
 }

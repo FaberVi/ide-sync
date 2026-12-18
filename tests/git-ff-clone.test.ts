@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,7 +15,19 @@ const gitIdentity = {
 
 function gitAvailable(): boolean {
   const result = spawnSync("git", ["--version"], { encoding: "utf8" });
-  return result.status === 0;
+  if (result.status !== 0) {
+    return false;
+  }
+  // Several fixtures use `git init -b` (git >= 2.28).
+  const match = /git version (\d+)\.(\d+)/.exec(result.stdout ?? "");
+  if (!match) {
+    // Unparseable version string: run anyway so failures surface loudly
+    // instead of silently skipping the whole file.
+    return true;
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 2 || (major === 2 && minor >= 28);
 }
 
 function fileUrl(dir: string): string {
@@ -70,7 +82,39 @@ async function createUnrelatedHostBranchRepo(
 describe("git fast-forward clone", () => {
   let tmp = "";
 
+  const previousGitEnv = {
+    global: process.env["GIT_CONFIG_GLOBAL"],
+    nosystem: process.env["GIT_CONFIG_NOSYSTEM"],
+  };
+  let gitConfigDir = "";
+  beforeAll(async () => {
+    // Isolate global/system git config (signing, hooksPath, identity)
+    // so machine settings cannot fail these fixtures.
+    gitConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-gitconfig-"));
+    const globalConfig = path.join(gitConfigDir, "gitconfig");
+    await fs.writeFile(globalConfig, "");
+    process.env["GIT_CONFIG_GLOBAL"] = globalConfig;
+    process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+  });
+
+  afterAll(async () => {
+    if (previousGitEnv.global === undefined) {
+      delete process.env["GIT_CONFIG_GLOBAL"];
+    } else {
+      process.env["GIT_CONFIG_GLOBAL"] = previousGitEnv.global;
+    }
+    if (previousGitEnv.nosystem === undefined) {
+      delete process.env["GIT_CONFIG_NOSYSTEM"];
+    } else {
+      process.env["GIT_CONFIG_NOSYSTEM"] = previousGitEnv.nosystem;
+    }
+    if (gitConfigDir) {
+      await fs.rm(gitConfigDir, { recursive: true, force: true });
+    }
+  });
+
   afterEach(async () => {
+    vi.restoreAllMocks();
     if (tmp) {
       await fs.rm(tmp, { recursive: true, force: true });
       tmp = "";
@@ -86,7 +130,7 @@ describe("git fast-forward clone", () => {
     const cloneA = path.join(tmp, "a");
     const cloneB = path.join(tmp, "b");
 
-    await runGit({ args: ["init", "--bare", bare] });
+    await runGit({ args: ["init", "--bare", "-b", "main", bare] });
     await runGit({ args: ["clone", fileUrl(bare), cloneA] });
     await fs.writeFile(path.join(cloneA, "readme.txt"), "one");
     await runGit({ args: ["add", "readme.txt"], cwd: cloneA });
@@ -130,7 +174,7 @@ describe("git fast-forward clone", () => {
     const cloneA = path.join(tmp, "a");
     const cloneB = path.join(tmp, "b");
 
-    await runGit({ args: ["init", "--bare", bare] });
+    await runGit({ args: ["init", "--bare", "-b", "main", bare] });
     await runGit({ args: ["clone", fileUrl(bare), cloneA] });
     await fs.writeFile(path.join(cloneA, "readme.txt"), "one");
     await runGit({ args: ["add", "readme.txt"], cwd: cloneA });
@@ -190,7 +234,7 @@ describe("git fast-forward clone", () => {
     const cloneA = path.join(tmp, "a");
     const cloneB = path.join(tmp, "b");
 
-    await runGit({ args: ["init", "--bare", bare] });
+    await runGit({ args: ["init", "--bare", "-b", "main", bare] });
     await runGit({ args: ["clone", fileUrl(bare), cloneA] });
     await fs.writeFile(path.join(cloneA, "readme.txt"), "from-origin");
     await runGit({ args: ["add", "readme.txt"], cwd: cloneA });
@@ -258,7 +302,7 @@ describe("git fast-forward clone", () => {
     await runGit({ args: ["push", "origin", "HEAD:main"], cwd: origin });
     await runGit({ args: ["fetch", "origin"], cwd: local });
 
-    await rebaseOntoOrigin(local, "main");
+    await rebaseOntoOrigin(local, "main", { userName: "t", userEmail: "t@t" });
     await expect(
       fs.access(path.join(local, "dot-cursor", "skills", "foo", "SKILL.md"))
     ).rejects.toThrow();

@@ -13,107 +13,23 @@ import {
   type SyncKeyPreviewEntry,
 } from "./sync-key-picker.js";
 import type { SyncHistoryEntry } from "./types.js";
+import {
+  historyPreviewEntries,
+  renderPreviewCounts,
+} from "./status-preview-counts.js";
+
+export {
+  countPreviewChanges,
+  historyPreviewEntries,
+  renderPreviewCounts,
+  type PreviewChangeCounts,
+} from "./status-preview-counts.js";
 
 export type StatusPreviewBody =
   | { kind: "loading" }
   | { kind: "list"; entries: readonly SyncKeyPreviewEntry[] }
   | { kind: "empty"; message?: string }
   | { kind: "error"; error: string };
-
-export type PreviewChangeCounts = {
-  added: number;
-  modified: number;
-  removed: number;
-  incoming: number;
-};
-
-export function countPreviewChanges(
-  entries: readonly SyncKeyPreviewEntry[]
-): PreviewChangeCounts {
-  const counts: PreviewChangeCounts = {
-    added: 0,
-    modified: 0,
-    removed: 0,
-    incoming: 0,
-  };
-  for (const entry of entries) {
-    if (entry.change === "added" || entry.change === "created") {
-      counts.added += 1;
-    } else if (entry.change === "removed" || entry.change === "deleted") {
-      counts.removed += 1;
-    } else if (entry.change === "incoming") {
-      counts.incoming += 1;
-    } else if (entry.change === "modified" || entry.change === "updated") {
-      counts.modified += 1;
-    }
-  }
-  return counts;
-}
-
-function countChip(label: string, tone: string): string {
-  return `<li class="preview-count preview-count-${tone}">${escapeHtml(label)}</li>`;
-}
-
-function isHistoryAction(change: SyncKeyPreviewEntry["change"]): boolean {
-  return change === "created" || change === "updated" || change === "deleted";
-}
-
-export function historyPreviewEntries(entry: SyncHistoryEntry): SyncKeyPreviewEntry[] {
-  if (entry.operations && entry.operations.length > 0) {
-    return entry.operations.map((operation) => ({
-      syncKey: operation.syncKey,
-      change: operation.action,
-    }));
-  }
-  return (entry.files ?? []).map((syncKey) => ({ syncKey }));
-}
-
-export function renderPreviewCounts(
-  entries: readonly SyncKeyPreviewEntry[]
-): string {
-  if (entries.some((entry) => isHistoryAction(entry.change))) {
-    const created = entries.filter((entry) => entry.change === "created").length;
-    const updated = entries.filter((entry) => entry.change === "updated").length;
-    const deleted = entries.filter((entry) => entry.change === "deleted").length;
-    const chips: string[] = [];
-    if (updated > 0) {
-      chips.push(countChip(t("historyCountUpdated", { n: updated }), "incoming"));
-    }
-    if (created > 0) {
-      chips.push(countChip(t("historyCountCreated", { n: created }), "added"));
-    }
-    if (deleted > 0) {
-      chips.push(countChip(t("historyCountDeleted", { n: deleted }), "removed"));
-    }
-    if (chips.length === 0) {
-      return "";
-    }
-    return `<ul class="preview-counts" aria-label="${escapeHtml(t("statusPreviewCountsLabel"))}">${chips.join("")}</ul>`;
-  }
-  const counts = countPreviewChanges(entries);
-  const chips: string[] = [];
-  const hasLocalKinds = counts.added + counts.modified + counts.removed > 0;
-  if (hasLocalKinds) {
-    chips.push(
-      countChip(t("statusPreviewCountModified", { n: counts.modified }), "modified")
-    );
-    chips.push(
-      countChip(t("statusPreviewCountAdded", { n: counts.added }), "added")
-    );
-    chips.push(
-      countChip(t("statusPreviewCountRemoved", { n: counts.removed }), "removed")
-    );
-  }
-  if (counts.incoming > 0) {
-    chips.push(
-      countChip(t("statusPreviewCountIncoming", { n: counts.incoming }), "incoming")
-    );
-  }
-  if (chips.length === 0) {
-    return "";
-  }
-  return `<ul class="preview-counts" aria-label="${escapeHtml(t("statusPreviewCountsLabel"))}">${chips.join("")}</ul>`;
-}
 
 type PanelSource =
   | { type: "status"; kind: StatusPreviewKind }
@@ -127,6 +43,14 @@ type PanelSession = {
   context: vscode.ExtensionContext;
   /** True after the webview script is listening, so later paints do not reload the page. */
   webviewReady: boolean;
+  /** Last render payload, replayed when a reloaded webview signals ready. */
+  lastRender?: {
+    heading: string;
+    generation: number;
+    countsHtml: string;
+    bodyHtml: string;
+    refreshDisabled: boolean;
+  };
 };
 
 type LoadedPanel = {
@@ -210,6 +134,7 @@ export function renderStatusPreviewHtml(options: {
   cssUri: string;
   jsUri: string;
   csp: string;
+  generation?: number;
 }): string {
   const lang = escapeHtml(vscode.env.language || "en");
   return `<!DOCTYPE html>
@@ -218,6 +143,7 @@ export function renderStatusPreviewHtml(options: {
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${options.csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="preview-generation" content="${options.generation ?? 0}">
   <link rel="stylesheet" href="${options.cssUri}">
 </head>
 <body>
@@ -268,14 +194,16 @@ function assignHtml(
   heading?: string
 ): void {
   const resolvedHeading = heading ?? headingFor(current.source);
+  const payload = {
+    heading: resolvedHeading,
+    generation: current.generation,
+    countsHtml: body.kind === "list" ? renderPreviewCounts(body.entries) : "",
+    bodyHtml: renderBody(body),
+    refreshDisabled: body.kind === "loading",
+  };
+  current.lastRender = payload;
   if (current.webviewReady) {
-    void current.panel.webview.postMessage({
-      type: "render",
-      heading: resolvedHeading,
-      countsHtml: body.kind === "list" ? renderPreviewCounts(body.entries) : "",
-      bodyHtml: renderBody(body),
-      refreshDisabled: body.kind === "loading",
-    });
+    void current.panel.webview.postMessage({ type: "render", ...payload });
     return;
   }
   const { cssUri, jsUri, csp } = resourceUris(current.panel, current.context);
@@ -285,6 +213,7 @@ function assignHtml(
     cssUri,
     jsUri,
     csp,
+    generation: current.generation,
   });
 }
 
@@ -330,12 +259,34 @@ function wirePanel(current: PanelSession): void {
     if (!raw || typeof raw !== "object") {
       return;
     }
-    const msg = raw as { type?: string; syncKey?: string };
+    const msg = raw as { type?: string; syncKey?: string; generation?: unknown };
+    const generationOk =
+      Number.isSafeInteger(msg.generation) &&
+      msg.generation === current.generation;
     if (msg.type === "ready") {
+      // A ready from a previous page instance (queued across an HTML
+      // replacement) must not flip the flag for the new page; a ready from
+      // a reloaded page replays the last render so nothing is lost.
+      if (typeof msg.generation === "number" && msg.generation !== current.generation) {
+        return;
+      }
+      const wasReady = current.webviewReady;
       current.webviewReady = true;
+      if (wasReady && current.lastRender) {
+        void current.panel.webview
+          .postMessage({ type: "render", ...current.lastRender })
+          .then(() => undefined, () => undefined);
+      }
       return;
     }
     if (msg.type === "open" && typeof msg.syncKey === "string") {
+      // Stale-generation click (previous source still visible while a
+      // repaint/load is in flight): dispatching with the NEW source
+      // semantics would open the wrong thing. The shipped webview always
+      // sends a numeric generation; anything else is dropped.
+      if (!generationOk) {
+        return;
+      }
       if (current.source.type === "status" && current.source.kind !== "localOnly") {
         void openSyncKeyComparison(msg.syncKey, current.context, current.source.kind);
         return;
@@ -344,6 +295,9 @@ function wirePanel(current: PanelSession): void {
       return;
     }
     if (msg.type === "refresh") {
+      if (!generationOk) {
+        return;
+      }
       return reloadCurrent(current);
     }
   });

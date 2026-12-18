@@ -5,6 +5,7 @@ const updateStatusBarMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/sidebar/index.js", () => ({
   refreshSidebar: refreshSidebarMock,
+  notifySidebarSettingsResetRefresh: vi.fn(),
 }));
 
 vi.mock("../src/statusbar.js", () => ({

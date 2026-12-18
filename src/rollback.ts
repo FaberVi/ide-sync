@@ -1,8 +1,12 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 import type * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
-import { clearDirectoryChildren } from "./remove-path-with-retry.js";
+import {
+  clearDirectoryChildren,
+  removePathWithRetry,
+} from "./remove-path-with-retry.js";
 
 const MAX_BACKUPS = 3;
 
@@ -49,15 +53,61 @@ export async function createBackup(
   const entries: BackupEntry[] = [];
 
   for (const absPath of filePaths) {
+    let st: Awaited<ReturnType<typeof fs.lstat>>;
     try {
-      await fs.access(absPath);
-      const relative = absPath.replace(/[/\\]/g, "--");
-      const backupPath = path.join(backupDir, relative);
-      await fs.copyFile(absPath, backupPath);
-      entries.push({ absolutePath: absPath, backupPath });
-    } catch {
-      // File doesn't exist yet, no backup needed
+      st = await fs.lstat(absPath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        // File doesn't exist yet, no backup needed
+        continue;
+      }
+      // Fail closed: overwriting a file we could not even inspect would
+      // leave a cancel with nothing to restore.
+      throw new Error(
+        `Backup aborted: cannot access ${absPath}: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
+    if (!st.isFile()) {
+      throw new Error(
+        `Backup aborted: ${absPath} is a directory, not a file; back it up as a directory instead`
+      );
+    }
+    // Injective backup name: hash prefix prevents flattening collisions
+    // (a--b/c vs a/b--c) from silently overwriting another file's backup.
+    const digest = createHash("sha256").update(absPath).digest("hex").slice(0, 12);
+    const leaf = path.basename(absPath).replace(/[^A-Za-z0-9._-]/g, "_");
+    const backupPath = path.join(backupDir, `${digest}-${leaf}`);
+    let copied = false;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3 && !copied; attempt++) {
+      try {
+        await fs.copyFile(absPath, backupPath);
+        copied = true;
+      } catch (err) {
+        lastErr = err;
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          // Vanished between lstat and copy (atomic-save editors): absent
+          // now, nothing to back up.
+          copied = true;
+          break;
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, 100 * (attempt + 1) * (attempt + 1))
+          );
+        }
+      }
+    }
+    if (!copied) {
+      // Fail closed: without this entry a later cancel cannot restore the
+      // file that is about to be overwritten.
+      throw new Error(
+        `Backup aborted: cannot copy ${absPath}: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+      );
+    }
+    entries.push({ absolutePath: absPath, backupPath });
   }
 
   return { backupDir, entries };
@@ -76,6 +126,7 @@ export async function backupSkillDirectories(
     return directoryRestores;
   }
   await fs.mkdir(backupDir, { recursive: true });
+  const failedDirs: string[] = [];
   for (const absDir of absDirs) {
     const resolved = path.resolve(absDir);
     try {
@@ -83,7 +134,17 @@ export async function backupSkillDirectories(
       if (!st.isDirectory()) {
         continue;
       }
-    } catch {
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        continue;
+      }
+      // Any other lstat failure (EPERM on a locked folder) means this tree
+      // would be wiped without a backup: record it as failed below.
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Skill-folder backup cannot inspect ${resolved}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      failedDirs.push(resolved);
       continue;
     }
     const dest = path.join(
@@ -91,9 +152,35 @@ export async function backupSkillDirectories(
       "skill-folders",
       path.resolve(absDir).replace(/[<>:"/\\|?*]/g, "--")
     );
-    await fs.mkdir(path.dirname(dest), { recursive: true });
-    await fs.cp(resolved, dest, { recursive: true });
+    let copied = false;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2 && !copied; attempt++) {
+      try {
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.cp(resolved, dest, { recursive: true });
+        copied = true;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+      }
+    }
+    if (!copied) {
+      // Per-directory isolation for the copies already taken, but the
+      // caller must learn this folder has NO backup before wiping it.
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Skill-folder backup failed for ${resolved} (no rollback entry): ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+      );
+      failedDirs.push(resolved);
+      continue;
+    }
     directoryRestores.push({ absolutePath: resolved, backupPath: dest });
+  }
+  if (failedDirs.length > 0) {
+    throw new Error(
+      `Skill folder backup failed for: ${failedDirs.join(", ")} (refusing to wipe folders without a rollback copy)`
+    );
   }
   return directoryRestores;
 }
@@ -105,13 +192,29 @@ export async function restoreSkillDirectories(
   const logger = getLogger();
   const restored: DirectoryRestore[] = [];
   for (const entry of restores) {
+    await fs.mkdir(entry.absolutePath, { recursive: true }).catch(() => undefined);
+    let clearFailed = false;
     try {
-      await fs.mkdir(entry.absolutePath, { recursive: true });
       await clearDirectoryChildren(entry.absolutePath, (child) =>
-        fs.rm(child, { recursive: true, force: true })
+        removePathWithRetry(child, { recursive: true })
       );
+    } catch (err) {
+      // Even after a partial clear failure, attempt the copy back: leaving
+      // the live folder emptied is strictly worse than a best-effort cp.
+      // But the entry must NOT count as restored: untouched children after
+      // the failing one survive the cp merge, so the tree is not the
+      // backup. The caller flags partial rollback and still runs
+      // file-level rollback/unlinks under this directory.
+      clearFailed = true;
+      logger.appendLine(
+        `[${new Date().toISOString()}] Skill-folder rollback clear failed for ${entry.absolutePath} (copy-back still attempted): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    try {
       await fs.cp(entry.backupPath, entry.absolutePath, { recursive: true });
-      restored.push(entry);
+      if (!clearFailed) {
+        restored.push(entry);
+      }
     } catch (err) {
       logger.appendLine(
         `[${new Date().toISOString()}] Skill-folder rollback failed for ${entry.absolutePath}: ${err instanceof Error ? err.message : String(err)}`
@@ -154,40 +257,96 @@ export async function ensureParentDirectory(absolutePath: string): Promise<void>
   }
 }
 
-export async function rollbackFromBackup(entries: BackupEntry[]): Promise<void> {
+/** Returns how many entries were restored; a shortfall means partial rollback. */
+export async function rollbackFromBackup(entries: BackupEntry[]): Promise<number> {
   const logger = getLogger();
+  let restored = 0;
+  let tmpFailed = 0;
   for (const entry of entries) {
+    let copied = false;
     try {
       await ensureParentDirectory(entry.absolutePath);
-      await fs.copyFile(entry.backupPath, entry.absolutePath);
+      // Restore via temp+rename: a failed restore must leave the
+      // destination untouched (neither new nor torn), never half-copied.
+      const tmpPath = `${entry.absolutePath}.tmp`;
+      await fs.copyFile(entry.backupPath, tmpPath);
+      try {
+        await fs.rename(tmpPath, entry.absolutePath);
+      } catch (renameErr) {
+        if (process.platform === "win32") {
+          // Locked destination: fall back to copy-over (still counted only
+          // on full success) and clean the temp best-effort.
+          await fs.copyFile(tmpPath, entry.absolutePath);
+          await fs.unlink(tmpPath).catch(() => undefined);
+        } else {
+          throw renameErr;
+        }
+      }
+      restored += 1;
+      copied = true;
     } catch (err) {
       logger.appendLine(
         `[${new Date().toISOString()}] Rollback failed for ${entry.absolutePath}: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-    await unlinkIfExists(`${entry.absolutePath}.tmp`);
+    // A leftover `.tmp` is not enumeration-excluded and could be published
+    // by the next push, so a failed temp unlink counts against THIS entry
+    // only when its copy succeeded (never netted against other entries).
+    if (copied && (await unlinkIfExists(`${entry.absolutePath}.tmp`)) === "failed") {
+      tmpFailed += 1;
+    }
   }
+  return Math.max(0, restored - tmpFailed);
+}
+
+export interface UnlinkCreatedFilesResult {
+  /** Files actually unlinked during this rollback. */
+  removed: number;
+  /** Files already absent (goal state, but not credited as restored). */
+  absent: number;
+  /** Files that could not be removed (logged per file). */
+  failed: number;
 }
 
 /** Remove files created in this run (no pre-existing backup) and leftover `.tmp` writes. */
-export async function unlinkCreatedFiles(paths: string[]): Promise<number> {
+export async function unlinkCreatedFiles(
+  paths: string[]
+): Promise<UnlinkCreatedFilesResult> {
   let removed = 0;
+  let absent = 0;
+  let failed = 0;
   for (const absPath of paths) {
-    const deleted = await unlinkIfExists(absPath);
-    await unlinkIfExists(`${absPath}.tmp`);
-    if (deleted) {
+    const outcome = await unlinkIfExists(absPath);
+    const tmpOutcome = await unlinkIfExists(`${absPath}.tmp`);
+    if (outcome === "removed") {
       removed += 1;
+    } else if (outcome === "absent") {
+      absent += 1;
+    } else {
+      failed += 1;
+    }
+    if (tmpOutcome === "failed") {
+      failed += 1;
     }
   }
-  return removed;
+  return { removed, absent, failed };
 }
 
-async function unlinkIfExists(absPath: string): Promise<boolean> {
+async function unlinkIfExists(
+  absPath: string
+): Promise<"removed" | "absent" | "failed"> {
   try {
     await fs.unlink(absPath);
-    return true;
-  } catch {
-    return false;
+    return "removed";
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") {
+      return "absent";
+    }
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Rollback unlink failed for ${absPath}: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return "failed";
   }
 }
 

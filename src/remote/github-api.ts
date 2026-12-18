@@ -67,11 +67,52 @@ export async function githubRequest<T>(
   }
 
   if (response.status === 401 || response.status === 403) {
+    // GitHub also returns 403 for rate limiting and for valid-but-
+    // unauthorized tokens (SSO/org enforcement, forbidden resources).
+    // Only 401 proves bad credentials. A 403 is RATE_LIMITED only with
+    // rate-limit evidence (headers or body wording); otherwise it is
+    // FORBIDDEN — never deletable as a dead credential.
+    let bodyMessage = "";
+    try {
+      const errorBody = (await response.json()) as { message?: string };
+      bodyMessage = typeof errorBody?.message === "string" ? errorBody.message : "";
+    } catch {
+      // Body unreadable: fall back to headers/status only.
+    }
+    const rateLimited =
+      response.status === 403 &&
+      ((retryAfterHeader !== null ||
+        response.headers.get("x-ratelimit-remaining") === "0") &&
+        /rate limit|secondary rate|abuse detection/i.test(bodyMessage) ||
+        /rate limit|secondary rate/i.test(bodyMessage));
+    if (response.status === 403 && rateLimited) {
+      return {
+        ok: false,
+        error: {
+          category: "RATE_LIMITED",
+          message: bodyMessage || "GitHub API rate limit exceeded",
+          statusCode: 403,
+          retryAfter: clampRetryAfterSeconds(
+            retryAfterHeader ? parseInt(retryAfterHeader, 10) : 60
+          ) ?? 60,
+        },
+      };
+    }
+    if (response.status === 403) {
+      return {
+        ok: false,
+        error: {
+          category: "FORBIDDEN",
+          message: bodyMessage || "Forbidden (403)",
+          statusCode: 403,
+        },
+      };
+    }
     return {
       ok: false,
       error: {
         category: "AUTH_FAILED",
-        message: `Authentication failed (${response.status})`,
+        message: bodyMessage || `Authentication failed (${response.status})`,
         statusCode: response.status,
       },
     };

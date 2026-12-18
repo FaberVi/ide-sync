@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
@@ -6,8 +6,14 @@ import { buildSyncTabState, renderSidebarShellHtml } from "../src/sidebar/html.j
 import * as cursorDiffers from "../src/cursor-differs.js";
 import * as diagnostics from "../src/diagnostics.js";
 import * as paths from "../src/paths.js";
+import { __setAppName, env } from "./__mocks__/vscode.js";
 
 describe("sidebar boot overlay", () => {
+  const previousAppName = env.appName;
+  afterEach(() => {
+    __setAppName(previousAppName);
+    vi.restoreAllMocks();
+  });
   it("covers the shell with a spinner and the loading label", () => {
     const html = renderSidebarShellHtml(
       {
@@ -29,6 +35,7 @@ describe("sidebar boot overlay", () => {
   });
 
   it("reports live enumerated file count on full hydration instead of stale sync-state count", async () => {
+    __setAppName("Cursor");
     vi.spyOn(diagnostics, "loadSyncState").mockResolvedValue({
       lastSyncTimestamp: "2026-10-14T09:09:03.285Z",
       lastSyncDirection: "push",
@@ -42,12 +49,17 @@ describe("sidebar boot overlay", () => {
     });
     vi.spyOn(diagnostics, "loadSyncHistory").mockResolvedValue([]);
     vi.spyOn(cursorDiffers, "computeCursorDiffers").mockResolvedValue(false);
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([
-      {
-        absolutePath: "/tmp/settings.json",
-        relativeSyncKey: "cursor-user/settings.json",
-      },
-    ]);
+    const enumerateSpy = vi
+      .spyOn(paths, "enumerateSyncFilesWithCompleteness")
+      .mockResolvedValue({
+        incompleteDirs: [],
+        entries: [
+          {
+            absolutePath: "/tmp/settings.json",
+            relativeSyncKey: "cursor-user/settings.json",
+          },
+        ],
+      });
 
     const state = await buildSyncTabState(
       {
@@ -58,11 +70,12 @@ describe("sidebar boot overlay", () => {
       { deferHeavyMetrics: false }
     );
 
+    expect(enumerateSpy).toHaveBeenCalledTimes(1);
     expect(state.fileCount).toBe(1);
-    vi.restoreAllMocks();
   });
 
   it("reports 0 when all previously synced files are gone on full hydration", async () => {
+    __setAppName("Cursor");
     vi.spyOn(diagnostics, "loadSyncState").mockResolvedValue({
       lastSyncTimestamp: "2026-10-14T09:09:03.285Z",
       lastSyncDirection: "push",
@@ -74,7 +87,12 @@ describe("sidebar boot overlay", () => {
     });
     vi.spyOn(diagnostics, "loadSyncHistory").mockResolvedValue([]);
     vi.spyOn(cursorDiffers, "computeCursorDiffers").mockResolvedValue(false);
-    vi.spyOn(paths, "enumerateSyncFiles").mockResolvedValue([]);
+    const enumerateSpy = vi
+      .spyOn(paths, "enumerateSyncFilesWithCompleteness")
+      .mockResolvedValue({
+        incompleteDirs: [],
+        entries: [],
+      });
 
     const state = await buildSyncTabState(
       {
@@ -85,7 +103,7 @@ describe("sidebar boot overlay", () => {
       { deferHeavyMetrics: false }
     );
 
+    expect(enumerateSpy).toHaveBeenCalledTimes(1);
     expect(state.fileCount).toBe(0);
-    vi.restoreAllMocks();
   });
 });

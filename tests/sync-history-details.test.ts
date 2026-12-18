@@ -17,6 +17,7 @@ import {
   sliceHistoryPage,
 } from "../src/sidebar/sync-tab.js";
 import { t } from "../src/sidebar/i18n.js";
+import { __setAppName, env } from "./__mocks__/vscode.js";
 import type { SyncTabState } from "../src/sidebar/sync-tab.js";
 import type { SyncHistoryEntry } from "../src/types.js";
 
@@ -57,10 +58,16 @@ describe("renderHistoryEntry", () => {
       files: [],
     };
     const html = renderHistoryEntry(entry);
-    expect(html).toContain(formatHistoryError("cancelled"));
+    // Anchor to the literal bundle strings, not the function under test.
+    expect(html).toContain("Cancelled");
     expect(html).not.toContain(">cancelled<");
-    expect(formatHistoryError("canceled")).toBe(t("historyErrorCancelled", undefined, "en"));
-    expect(formatHistoryError("pull required")).toBe(t("historyErrorPullRequired", undefined, "en"));
+    expect(formatHistoryError("cancelled")).toBe("Cancelled");
+    expect(formatHistoryError("canceled")).toBe("Cancelled");
+    expect(formatHistoryError("pull required")).toBe("Pull required");
+    expect(formatHistoryError(" Cancelled ")).toBe("Cancelled");
+    expect(formatHistoryError("CANCELLED")).toBe("Cancelled");
+    expect(formatHistoryError("boom")).toBe("boom");
+    expect(formatHistoryError(undefined)).toBe("Failed");
     expect(t("historyErrorCancelled", undefined, "it")).toBe("Annullato");
   });
 
@@ -90,9 +97,6 @@ function minimalSyncState(): SyncTabState {
     destinationKind: undefined,
     extensionVersion: "0.12.1",
     history: [],
-    chatsSyncEnabled: false,
-    localChatCount: 0,
-    remoteChatCount: undefined,
   };
 }
 
@@ -140,6 +144,10 @@ describe("sync history storage", () => {
 
   beforeEach(async () => {
     storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-hist-store-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(storageRoot, { recursive: true, force: true });
   });
 
   it("removeSyncHistoryEntry deletes by timestamp", async () => {
@@ -203,10 +211,6 @@ describe("renderSyncPane loading shell", () => {
       extensionVersion: "1.0.0",
       history: [],
       historyLoading: true,
-      chatsSyncEnabled: false,
-      localChatCount: 0,
-      remoteChatCount: undefined,
-      chatCountsLoading: true,
     };
     const html = renderSyncPane(state, 0);
     expect(html).toContain('status-card loading');
@@ -231,6 +235,25 @@ describe("renderSyncPane actions", () => {
     expect(actions).not.toContain("openCursorFolder");
     expect(html).toContain('class="shortcut-btn"');
     expect(html).toContain("Folders");
+  });
+
+  it("names the data-folder shortcut after the active host", () => {
+    const previousAppName = env.appName;
+    try {
+      __setAppName("Cursor");
+      expect(renderSyncPane(minimalSyncState(), 0)).toContain("Grok Build folder");
+      __setAppName("Devin");
+      const devinHtml = renderSyncPane(minimalSyncState(), 0);
+      expect(devinHtml).toContain("Devin Desktop folder");
+      expect(devinHtml).not.toContain("Grok Build folder");
+      __setAppName("Antigravity IDE");
+      const antigravityHtml = renderSyncPane(minimalSyncState(), 0);
+      expect(antigravityHtml).toContain("Antigravity IDE folder");
+      expect(antigravityHtml).not.toContain("Grok Build folder");
+      expect(antigravityHtml).not.toContain("{product}");
+    } finally {
+      __setAppName(previousAppName);
+    }
   });
 });
 
@@ -336,8 +359,9 @@ describe("dispatchSidebarMessage - history delete", () => {
     refreshSidebar = vi.spyOn(sidebar, "refreshSidebar").mockImplementation(() => {});
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     refreshSidebar.mockRestore();
+    await fs.rm(storageRoot, { recursive: true, force: true });
   });
 
   it("removes one entry after modal confirmation", async () => {
@@ -430,6 +454,35 @@ describe("dispatchSidebarMessage - history delete", () => {
     );
   });
 
+  it("does not clear history when clearAll confirmation is cancelled", async () => {
+    const { __setShowWarningMessageResult } = await import("./__mocks__/vscode.js");
+    __setShowWarningMessageResult("Cancel");
+    const entry: SyncHistoryEntry = {
+      timestamp: "2026-07-19T12:00:00.000Z",
+      direction: "pull",
+      trigger: "manual",
+      fileCount: 1,
+      success: true,
+    };
+    await fs.writeFile(
+      path.join(storageRoot, "sync-history.json"),
+      JSON.stringify([entry], null, 2),
+      "utf-8"
+    );
+    const ctx = {
+      globalStorageUri: { fsPath: storageRoot },
+      globalState: { get: () => undefined, update: async () => {} },
+      extensionUri: { fsPath: "/fake" },
+    } as any;
+
+    await dispatchSidebarMessage(ctx, mockWebview(), {
+      command: "history:clearAll",
+    });
+
+    const { loadSyncHistory } = await import("../src/diagnostics.js");
+    expect(await loadSyncHistory(ctx)).toHaveLength(1);
+  });
+
   it("does not remove when confirmation is cancelled", async () => {
     const { __setShowWarningMessageResult } = await import("./__mocks__/vscode.js");
     __setShowWarningMessageResult("Cancel");
@@ -503,12 +556,13 @@ describe("dispatchSidebarMessage - history:details", () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     __resetStatusPreviewPanelForTests();
     showQuickPick.mockRestore();
     showInformationMessage.mockRestore();
     showWarningMessage.mockRestore();
     vi.restoreAllMocks();
+    await fs.rm(storageRoot, { recursive: true, force: true });
   });
 
   function historyContext() {
@@ -516,7 +570,7 @@ describe("dispatchSidebarMessage - history:details", () => {
       globalStorageUri: { fsPath: storageRoot },
       globalState: { get: () => undefined, update: async () => {} },
       extensionUri: { fsPath: "/fake" },
-    } as import("vscode").ExtensionContext;
+    } as unknown as import("vscode").ExtensionContext;
   }
 
   it("opens the file-list panel for a matching history entry", async () => {
@@ -586,12 +640,21 @@ describe("dispatchSidebarMessage - history:details", () => {
 describe("dispatchSidebarMessage - status:preview", () => {
   it("ignores unknown preview kinds", async () => {
     const showQuickPick = vi.spyOn(vscode.window, "showQuickPick").mockResolvedValue(undefined);
-    await dispatchSidebarMessage(
-      { globalStorageUri: { fsPath: "/tmp" } } as any,
-      mockWebview(),
-      { command: "status:preview", previewKind: "nope" }
-    );
-    expect(showQuickPick).not.toHaveBeenCalled();
-    showQuickPick.mockRestore();
+    const createPanel = vi.spyOn(vscode.window, "createWebviewPanel");
+    const showWarning = vi.spyOn(vscode.window, "showWarningMessage");
+    try {
+      await dispatchSidebarMessage(
+        { globalStorageUri: { fsPath: "/tmp" } } as any,
+        mockWebview(),
+        { command: "status:preview", previewKind: "nope" }
+      );
+      expect(showQuickPick).not.toHaveBeenCalled();
+      expect(createPanel).not.toHaveBeenCalled();
+      expect(showWarning).not.toHaveBeenCalled();
+    } finally {
+      showQuickPick.mockRestore();
+      createPanel.mockRestore();
+      showWarning.mockRestore();
+    }
   });
 });

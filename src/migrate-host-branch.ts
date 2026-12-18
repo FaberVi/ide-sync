@@ -1,15 +1,17 @@
 import * as vscode from "vscode";
 import { getToken } from "./auth.js";
-import { getLogger, loadSyncState, saveSyncState } from "./diagnostics.js";
+import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { GitHubRepoClient } from "./github-repo.js";
 import {
   effectiveSyncBranch,
   hostSyncBranch,
-  otherHostSyncBranch,
+  normalizeMigratedFor,
+  otherHostSyncBranches,
   parseOwnerRepo,
   readDestinationSettings,
   repoIdentityId,
 } from "./remote/destination.js";
+import { detectSyncHost } from "./host-kind.js";
 import { t } from "./sidebar/i18n.js";
 import {
   ensureSyncClone,
@@ -37,7 +39,8 @@ type ShaResult = { ok: true; sha: string | undefined } | { ok: false; message: s
 export interface MainBranchMigrationDeps {
   savedBranch: string;
   hostBranch: string;
-  otherBranch: string;
+  /** Every other supported host branch; each gets an empty branch if missing. */
+  otherBranches: string[];
   repoId: string;
   migratedFor: string | undefined;
   getBranchSha: (branch: string) => Promise<ShaResult>;
@@ -46,6 +49,12 @@ export interface MainBranchMigrationDeps {
   setDefaultBranch: (branch: string) => Promise<StepResult>;
   readDefaultBranch: () => Promise<{ ok: true; branch: string } | { ok: false; message: string }>;
   deleteBranch: (branch: string) => Promise<StepResult>;
+  /**
+   * Optional ownership proof for rollback deletes: true only when the ref
+   * still points at the known empty placeholder commit (single .gitkeep
+   * tree entry). Absent dep = SHA-equality guard only (legacy tests).
+   */
+  isEmptyPlaceholderBranch?: (branch: string, sha: string) => Promise<boolean>;
   cloneExists: () => Promise<boolean>;
   assertAlignedWithMain: () => Promise<StepResult>;
   /** Used only after `main` is already gone. Refuses a clone that is not that SHA. */
@@ -66,14 +75,14 @@ function postponed(message: string, notify = false): MigrationResult {
 }
 
 /**
- * Move `main` onto the host branch, create the other IDE branch empty, then delete `main`.
+ * Move `main` onto the host branch, create every other IDE branch empty, then delete `main`.
  * A refusal before any write leaves `main` in place and lets sync continue.
  * If a later GitHub step fails, branches created in this attempt are removed and sync continues.
  */
 export async function runMainBranchMigration(
   deps: MainBranchMigrationDeps
 ): Promise<MigrationResult> {
-  if (deps.migratedFor === deps.repoId) {
+  if (normalizeMigratedFor(deps.migratedFor) === deps.repoId) {
     return { status: "skipped" };
   }
   if (deps.savedBranch !== "main") {
@@ -112,6 +121,29 @@ export async function runMainBranchMigration(
         return failed(matchesAgain.message);
       }
     }
+    // A previous attempt may have deleted main but failed before creating
+    // the other hosts' empty branches; create any missing ones now so the
+    // recovered state matches a completed migration. Empties left behind
+    // on later failure are the desired end state, so no rollback here.
+    for (const otherBranch of deps.otherBranches) {
+      const otherRef = await deps.getBranchSha(otherBranch);
+      if (!otherRef.ok) {
+        // Main is already gone: continuing on the saved missing branch
+        // could recreate it diverged, so fail hard instead of postponing.
+        return failed(otherRef.message);
+      }
+      if (!otherRef.sha) {
+        const empty = await deps.createEmptyBranch(otherBranch);
+        if (!empty.ok) {
+          // Lost-response create in the recovery loop: an empty leftover
+          // branch is the desired end state here, so adopt and continue.
+          const verify = await deps.getBranchSha(otherBranch);
+          if (!verify.ok || !verify.sha) {
+            return failed(empty.message);
+          }
+        }
+      }
+    }
     const recloned = await deps.reclone();
     if (!recloned.ok) {
       return failed(recloned.message);
@@ -122,16 +154,31 @@ export async function runMainBranchMigration(
   const mainSha = mainRef.sha;
   if (hostRef.sha && hostRef.sha !== mainSha) {
     return postponed(
-      `${KEPT}: ${deps.hostBranch} already exists and does not match main.`
+      `${KEPT}: ${deps.hostBranch} already exists and does not match main (at ${hostRef.sha}). Manual intervention is required: advancing main will diverge further from it.`,
+      true
     );
   }
 
-  const otherRef = await deps.getBranchSha(deps.otherBranch);
-  if (!otherRef.ok) {
-    return postponed(`${KEPT}: ${otherRef.message}`);
-  }
-  if (otherRef.sha && hostRef.sha !== mainSha) {
-    return postponed(`${KEPT}: ${deps.otherBranch} already exists and was not replaced.`);
+  for (const otherBranch of deps.otherBranches) {
+    const otherRef = await deps.getBranchSha(otherBranch);
+    if (!otherRef.ok) {
+      return postponed(`${KEPT}: ${otherRef.message}`);
+    }
+    if (otherRef.sha) {
+      // Decide on a FRESH host read, not the pre-confirm snapshot: the
+      // host branch may have been created at mainSha while the modal was
+      // open (proceed/adopt) or deleted since (manual-delete guidance).
+      const hostNow = await deps.getBranchSha(deps.hostBranch);
+      if (!hostNow.ok) {
+        return postponed(`${KEPT}: ${hostNow.message}`);
+      }
+      if (hostNow.sha !== mainSha) {
+        return postponed(
+          `${KEPT}: ${otherBranch} already exists and was not replaced. If it is a leftover empty branch from a failed migration, delete it on GitHub manually, then retry.`,
+          true
+        );
+      }
+    }
   }
 
   if (await deps.cloneExists()) {
@@ -147,86 +194,347 @@ export async function runMainBranchMigration(
   }
 
   let createdHost = false;
-  let createdOther = false;
+  // Host branch pre-existed at mainSha or was adopted after a lost-response
+  // create: rollback must never delete it, so a rollback here leaves it at
+  // mainSha and the Push must fail (not postpone) so the next attempt resumes.
+  let adoptedHost = Boolean(hostRef.sha && hostRef.sha === mainSha);
+  const createdOthers: string[] = [];
+  const createdOtherShas = new Map<string, string>();
   let defaultMoved = false;
+  const rollbackFailures: string[] = [];
+  // Leftover classification driving failed-vs-postponed: a created host
+  // branch left in place, or any branch now holding foreign content, must
+  // fail the Push so main cannot advance past it.
+  let hostLeftUndeleted = false;
+  let divergentLeftover = false;
+  const isKeeperFailure = (failure: string): boolean =>
+    failure.includes("changed since creation") ||
+    failure.includes("creation SHA unknown");
+  const rollbackNote = (): string => {
+    if (rollbackFailures.length === 0) {
+      return "";
+    }
+    if (defaultRestoreFailed) {
+      return ` Rollback stopped: ${rollbackFailures.join("; ")} — created branches were left in place because the default branch may have moved; check the repository on GitHub before retrying.`;
+    }
+    const keepers = rollbackFailures.filter(isKeeperFailure);
+    const deletable = rollbackFailures.filter((f) => !isKeeperFailure(f));
+    const parts: string[] = [];
+    if (deletable.length > 0) {
+      parts.push(
+        `Rollback incomplete: ${deletable.join("; ")} — delete leftover branch(es) on GitHub manually.`
+      );
+    }
+    if (keepers.length > 0) {
+      parts.push(
+        `Left in place for inspection (do not delete without verifying content): ${keepers.join("; ")}.`
+      );
+    }
+    return ` ${parts.join(" ")}`;
+  };
+  let defaultRestoreFailed = false;
+  const postponedOrFailed = (message: string): MigrationResult => {
+    const suffixParts: string[] = [];
+    if (defaultRestoreFailed) {
+      suffixParts.push(uncertainNote.trim());
+    }
+    if (adoptedHost && !createdHost) {
+      suffixParts.push(
+        `A pre-existing or adopted ${deps.hostBranch} branch was not deleted by rollback; retry the Push to resume the migration.`
+      );
+    }
+    if (hostLeftUndeleted) {
+      suffixParts.push(
+        `The ${deps.hostBranch} branch created by this attempt was left in place by rollback; retry the Push to resume the migration.`
+      );
+    }
+    if (divergentLeftover) {
+      suffixParts.push(
+        `A branch created by this attempt now holds content that is not ours and was left in place; inspect it on GitHub before retrying (do not delete it without verifying its content).`
+      );
+    }
+    if (suffixParts.length > 0) {
+      return failed(`${message} ${suffixParts.join(" ")}`);
+    }
+    return postponed(message, true);
+  };
+  const uncertainNote =
+    " Branches created by this attempt were left in place and the default branch may already have moved; check the repository on GitHub before retrying.";
   const rollbackCreated = async (): Promise<void> => {
     if (defaultMoved) {
-      await deps.setDefaultBranch("main");
+      const back = await deps.setDefaultBranch("main");
+      if (!back.ok) {
+        // Stop the rollback here: deleting branches while the host branch
+        // may still be the GitHub default is rejected for the host and
+        // destroys the others, wedging the migration. The caller-level
+        // classification turns this into a failed Push with no deletes.
+        rollbackFailures.push(`default branch restore: ${back.message}`);
+        defaultRestoreFailed = true;
+        return;
+      }
       defaultMoved = false;
     }
-    if (createdOther) {
-      await deps.deleteBranch(deps.otherBranch);
+    for (const otherBranch of [...createdOthers].reverse()) {
+      // Delete only when the branch still points at the SHA recorded right
+      // after creation: another host may have pushed real content onto its
+      // just-created empty branch in the meantime.
+      const recordedSha = createdOtherShas.get(otherBranch);
+      const still = await deps.getBranchSha(otherBranch);
+      if (!still.ok) {
+        rollbackFailures.push(`${otherBranch} re-read: ${still.message}`);
+        divergentLeftover = true;
+        continue;
+      }
+      if (!still.sha) {
+        continue;
+      }
+      if (recordedSha === undefined) {
+        // Ownership unprovable (post-create re-read failed): never delete
+        // a branch whose current content we cannot attribute to this
+        // attempt — another host may have pushed real content onto it.
+        rollbackFailures.push(
+          `${otherBranch} creation SHA unknown; left in place`
+        );
+        divergentLeftover = true;
+        continue;
+      }
+      if (still.sha !== recordedSha) {
+        rollbackFailures.push(
+          `${otherBranch} changed since creation; left in place`
+        );
+        divergentLeftover = true;
+        continue;
+      }
+      if (deps.isEmptyPlaceholderBranch) {
+        // SHA equality alone is not ownership proof: verify the ref still
+        // holds only the empty placeholder tree before deleting it.
+        const isPlaceholder = await deps
+          .isEmptyPlaceholderBranch(otherBranch, still.sha)
+          .catch(() => false);
+        if (!isPlaceholder) {
+          rollbackFailures.push(
+            `${otherBranch} changed since creation; left in place`
+          );
+          divergentLeftover = true;
+          continue;
+        }
+      }
+      const del = await deps.deleteBranch(otherBranch);
+      if (!del.ok) {
+        rollbackFailures.push(`${otherBranch}: ${del.message}`);
+      }
     }
     if (createdHost) {
       const still = await deps.getBranchSha(deps.hostBranch);
-      if (still.ok && still.sha === mainSha) {
-        await deps.deleteBranch(deps.hostBranch);
+      if (!still.ok) {
+        rollbackFailures.push(`${deps.hostBranch} re-read: ${still.message}`);
+        hostLeftUndeleted = true;
+      } else if (still.sha === mainSha) {
+        const del = await deps.deleteBranch(deps.hostBranch);
+        if (!del.ok) {
+          rollbackFailures.push(`${deps.hostBranch}: ${del.message}`);
+          hostLeftUndeleted = true;
+        }
+      } else if (still.sha) {
+        rollbackFailures.push(
+          `${deps.hostBranch} changed since creation; left in place`
+        );
+        hostLeftUndeleted = true;
+        divergentLeftover = true;
       }
+    }
+    if (rollbackFailures.length > 0) {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Migration rollback incomplete: ${rollbackFailures.join("; ")} (delete leftover branch(es) on GitHub manually)`
+      );
     }
   };
 
   if (!hostRef.sha) {
     const created = await deps.createBranch(deps.hostBranch, mainSha);
     if (!created.ok) {
-      return postponed(`${KEPT}: ${created.message}`, true);
+      // Lost response after the server created it: adopt and resume
+      // instead of letting this same Push advance main past the host SHA.
+      // createdHost stays false: ownership is unprovable (a concurrent
+      // same-host migration may have created it), so a later rollback in
+      // this attempt must never delete it.
+      const check = await deps.getBranchSha(deps.hostBranch);
+      if (!check.ok) {
+        // Verification itself failed: the branch may exist at mainSha while
+        // this Push advances main past it. Abort instead of postponing;
+        // the next attempt adopts a verified host branch.
+        return failed(
+          `${check.message} The ${deps.hostBranch} branch may already have been created; retry the Push to resume the migration.`
+        );
+      }
+      if (check.sha !== mainSha) {
+        if (check.sha) {
+          // A concurrent creator owns a different SHA: advancing main would
+          // race their migration. Only a verifiably absent branch postpones.
+          return failed(
+            `${KEPT}: ${created.message} The ${deps.hostBranch} branch was created concurrently at ${check.sha} (expected ${mainSha}); retry the Push to resume.`
+          );
+        }
+        return postponed(`${KEPT}: ${created.message}`, true);
+      }
+      adoptedHost = true;
+    } else {
+      createdHost = true;
     }
-    createdHost = true;
   }
 
-  if (!otherRef.sha) {
-    const empty = await deps.createEmptyBranch(deps.otherBranch);
-    if (!empty.ok) {
+  for (const otherBranch of deps.otherBranches) {
+    // Re-read inside the loop: the pre-confirm snapshot may be stale (the
+    // branch could have been created or deleted while the modal was open).
+    const fresh = await deps.getBranchSha(otherBranch);
+    if (!fresh.ok) {
       await rollbackCreated();
-      return postponed(`${KEPT}: ${empty.message}`, true);
+      return postponedOrFailed(`${KEPT}: ${fresh.message}${rollbackNote()}`);
     }
-    createdOther = true;
+    if (fresh.sha) {
+      continue;
+    }
+    const empty = await deps.createEmptyBranch(otherBranch);
+    if (!empty.ok) {
+      // The create may have succeeded server-side with a lost response,
+      // but existence alone does not prove ownership (a concurrent
+      // migration may have created it): leave it in place and say so.
+      const check = await deps.getBranchSha(otherBranch);
+      let manualNote = "";
+      if (check.ok && check.sha) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Migration: ${otherBranch} exists after a failed create; leaving it in place (it may be the just-created empty branch or a concurrent migration's branch)`
+        );
+        manualNote =
+          ` The ${otherBranch} branch may have been created by this attempt and left in place; if it is empty and blocks the next migration, delete it on GitHub manually, then retry.`;
+      }
+      await rollbackCreated();
+      return postponedOrFailed(
+        `${KEPT}: ${empty.message}${rollbackNote()}${manualNote}`
+      );
+    }
+    createdOthers.push(otherBranch);
+    // Bounded retry: eventual consistency right after create can hide the
+    // ref for a moment; declaring ownership unknown wedges the migration.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const recorded = await deps.getBranchSha(otherBranch);
+      if (recorded.ok && recorded.sha) {
+        createdOtherShas.set(otherBranch, recorded.sha);
+        break;
+      }
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
   }
 
   const hostAfter = await deps.getBranchSha(deps.hostBranch);
   if (!hostAfter.ok || hostAfter.sha !== mainSha) {
     await rollbackCreated();
-    return postponed(`${KEPT}: ${deps.hostBranch} does not point at the main commit.`, true);
+    const observed = hostAfter.ok
+      ? `observed ${hostAfter.sha ?? "missing"}`
+      : `re-read failed: ${hostAfter.message}`;
+    return postponedOrFailed(`${KEPT}: ${deps.hostBranch} does not point at the main commit (${observed}, expected ${mainSha}).${rollbackNote()}`);
   }
 
   if (await deps.cloneExists()) {
     const stillAligned = await deps.assertAlignedWithMain();
     if (!stillAligned.ok) {
       await rollbackCreated();
-      return postponed(stillAligned.message, true);
+      return postponedOrFailed(`${stillAligned.message}${rollbackNote()}`);
     }
   }
 
   const switched = await deps.setDefaultBranch(deps.hostBranch);
   if (!switched.ok) {
-    await rollbackCreated();
-    return postponed(`${KEPT}: ${switched.message}`, true);
+    const current = await deps.readDefaultBranch();
+    if (!current.ok) {
+      // Unknown outcome and cannot confirm: abort the Push rather than
+      // rolling back with defaultMoved still false (which would try to
+      // delete the possibly-default host branch before restoring main).
+      return failed(
+        `${switched.message}; verification read failed: ${current.message}${uncertainNote}`
+      );
+    }
+    if (current.branch !== deps.hostBranch) {
+      await rollbackCreated();
+      return postponedOrFailed(`${KEPT}: ${switched.message}${rollbackNote()}`);
+    }
+    // Lost response: GitHub did switch; fall through with defaultMoved
+    // set so a later rollback restores main before deleting branches.
   }
   defaultMoved = true;
   const currentDefault = await deps.readDefaultBranch();
   if (!currentDefault.ok || currentDefault.branch !== deps.hostBranch) {
     await rollbackCreated();
-    return postponed(`${KEPT}: GitHub default branch is not ${deps.hostBranch}.`, true);
+    return postponedOrFailed(`${KEPT}: GitHub default branch is not ${deps.hostBranch}.${rollbackNote()}`);
   }
 
   const stillMain = await deps.getBranchSha("main");
   const stillHost = await deps.getBranchSha(deps.hostBranch);
   if (!stillMain.ok || !stillHost.ok || stillMain.sha !== mainSha || stillHost.sha !== mainSha) {
     await rollbackCreated();
-    return postponed(`${KEPT}: main and ${deps.hostBranch} no longer match.`, true);
+    const fmt = (
+      r: { ok: true; sha: string | undefined } | { ok: false; message: string }
+    ): string => (r.ok ? (r.sha ?? "missing") : `read failed: ${r.message}`);
+    return postponedOrFailed(
+      `${KEPT}: main and ${deps.hostBranch} no longer match (main=${fmt(stillMain)}, ${deps.hostBranch}=${fmt(stillHost)}, expected ${mainSha}).${rollbackNote()}`
+    );
   }
 
   if (await deps.cloneExists()) {
     const alignedBeforeDelete = await deps.assertAlignedWithMain();
     if (!alignedBeforeDelete.ok) {
       await rollbackCreated();
-      return postponed(alignedBeforeDelete.message, true);
+      return postponedOrFailed(`${alignedBeforeDelete.message}${rollbackNote()}`);
     }
   }
 
+  // Final re-read immediately before the delete: the equality verified
+  // above predates alignment round-trips during which a concurrent
+  // same-host Push may have advanced main (its new commit would then be
+  // reachable only from main and lost by the delete).
+  const preDeleteMain = await deps.getBranchSha("main");
+  const preDeleteHost = await deps.getBranchSha(deps.hostBranch);
+  if (
+    !preDeleteMain.ok ||
+    !preDeleteHost.ok ||
+    preDeleteMain.sha !== mainSha ||
+    preDeleteHost.sha !== mainSha
+  ) {
+    await rollbackCreated();
+    const fmtM = preDeleteMain.ok
+      ? (preDeleteMain.sha ?? "missing")
+      : `read failed: ${preDeleteMain.message}`;
+    const fmtH = preDeleteHost.ok
+      ? (preDeleteHost.sha ?? "missing")
+      : `read failed: ${preDeleteHost.message}`;
+    return postponedOrFailed(
+      `${KEPT}: main or ${deps.hostBranch} moved during migration (main=${fmtM}, ${deps.hostBranch}=${fmtH}, expected ${mainSha}).${rollbackNote()}`
+    );
+  }
+
+  // Residual race (accepted): the verify-reads above and this delete are
+  // not atomic — another client could move `main` between the check and
+  // the DELETE. The GitHub API offers no compare-and-delete for branches,
+  // so the window cannot be closed; the re-reads immediately before this
+  // call keep it as small as the API allows.
   const deleted = await deps.deleteBranch("main");
   if (!deleted.ok) {
-    await rollbackCreated();
-    return postponed(`${KEPT}: ${deleted.message}`, true);
+    // Lost response after GitHub deleted main: verify before rolling back
+    // (restoring a missing main as default would fail and the rollback
+    // would then delete the just-migrated branches under a live Push).
+    const stillMain = await deps.getBranchSha("main");
+    if (!stillMain.ok) {
+      return failed(
+        `${deleted.message}; main re-read failed: ${stillMain.message}${uncertainNote}`
+      );
+    }
+    if (stillMain.sha) {
+      await rollbackCreated();
+      return postponedOrFailed(`${KEPT}: ${deleted.message}${rollbackNote()}`);
+    }
+    // Main is actually gone: fall through to reclone.
   }
 
   const recloned = await deps.reclone();
@@ -250,19 +558,20 @@ async function rememberMigration(
   repoId: string,
   hostBranch: string
 ): Promise<void> {
-  await context.globalState.update("mainBranchMigratedFor", repoId);
-  const state = await loadSyncState(context);
-  if (!state) {
-    return;
-  }
-  const destination = state.destination
-    ? { ...state.destination, branch: hostBranch }
-    : state.destination;
-  await saveSyncState(context, {
-    ...state,
-    mainBranchMigratedFor: repoId,
-    destination,
+  await mutateSyncState(context, (state) => {
+    if (!state) {
+      return undefined;
+    }
+    const destination = state.destination
+      ? { ...state.destination, branch: hostBranch }
+      : state.destination;
+    return {
+      ...state,
+      mainBranchMigratedFor: repoId,
+      destination,
+    };
   });
+  await context.globalState.update("mainBranchMigratedFor", repoId);
 }
 
 /** Drop the flag when the clone could not be rebuilt, so the next Push can try again. */
@@ -271,21 +580,22 @@ async function forgetMigration(
   repoId: string
 ): Promise<void> {
   const current = context.globalState?.get<string>("mainBranchMigratedFor");
-  if (current === repoId) {
+  if (current !== undefined && normalizeMigratedFor(current) === repoId) {
     await context.globalState.update("mainBranchMigratedFor", undefined);
   }
-  const state = await loadSyncState(context);
-  if (!state || state.mainBranchMigratedFor !== repoId) {
-    return;
-  }
   const savedBranch = readDestinationSettings().branch || "main";
-  const destination = state.destination
-    ? { ...state.destination, branch: savedBranch }
-    : state.destination;
-  await saveSyncState(context, {
-    ...state,
-    mainBranchMigratedFor: undefined,
-    destination,
+  await mutateSyncState(context, (state) => {
+    if (!state || normalizeMigratedFor(state.mainBranchMigratedFor) !== repoId) {
+      return undefined;
+    }
+    const destination = state.destination
+      ? { ...state.destination, branch: savedBranch }
+      : state.destination;
+    return {
+      ...state,
+      mainBranchMigratedFor: undefined,
+      destination,
+    };
   });
 }
 
@@ -293,6 +603,9 @@ async function forgetMigration(
 export async function migrateMainBranchIfNeeded(
   context: vscode.ExtensionContext
 ): Promise<MigrationResult> {
+  if (detectSyncHost(vscode.env.appName) === "unsupported") {
+    return { status: "skipped" };
+  }
   const settings = readDestinationSettings();
   const parsed = parseOwnerRepo(settings.repo);
   const token = await getToken(context);
@@ -323,7 +636,7 @@ export async function migrateMainBranchIfNeeded(
   const result = await runMainBranchMigration({
     savedBranch,
     hostBranch,
-    otherBranch: otherHostSyncBranch(hostBranch),
+    otherBranches: otherHostSyncBranches(hostBranch),
     repoId,
     migratedFor,
     getBranchSha: async (branch) => {
@@ -359,6 +672,13 @@ export async function migrateMainBranchIfNeeded(
     deleteBranch: async (branch) => {
       const deleted = await step(await client.deleteBranch(branch));
       return deleted.ok ? { ok: true } : deleted;
+    },
+    isEmptyPlaceholderBranch: async (_branch: string, sha: string) => {
+      const tree = await step(await client.getTreePaths(sha));
+      if (!tree.ok) {
+        return false;
+      }
+      return tree.data.length === 1 && tree.data[0] === ".gitkeep";
     },
     cloneExists: () => dirExists(clonePath),
     assertCloneMatchesSha: async (sha) => {
@@ -396,7 +716,10 @@ export async function migrateMainBranchIfNeeded(
     },
     confirm: async () => {
       const choice = await vscode.window.showWarningMessage(
-        t("migrateMainConfirm", { host: hostBranch, other: otherHostSyncBranch(hostBranch) }),
+        t("migrateMainConfirm", {
+          host: hostBranch,
+          other: otherHostSyncBranches(hostBranch).join(", "),
+        }),
         { modal: true },
         t("migrateMainProceed")
       );

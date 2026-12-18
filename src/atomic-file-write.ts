@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 
 const RETRYABLE_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
@@ -9,6 +10,19 @@ function sleep(ms: number): Promise<void> {
 function isRetryableRenameError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   return Boolean(code && RETRYABLE_RENAME_CODES.has(code));
+}
+
+async function syncParentDir(absPath: string): Promise<void> {
+  try {
+    const dirHandle = await fs.open(path.dirname(absPath), "r");
+    try {
+      await dirHandle.sync();
+    } finally {
+      await dirHandle.close();
+    }
+  } catch {
+    // Unsupported on this platform/filesystem (e.g. Windows dirs).
+  }
 }
 
 async function renameWithRetry(tmp: string, absPath: string): Promise<void> {
@@ -32,6 +46,7 @@ async function renameWithRetry(tmp: string, absPath: string): Promise<void> {
     try {
       await fs.copyFile(tmp, absPath);
       await fs.unlink(tmp);
+      await syncParentDir(absPath);
       return;
     } catch (fallbackErr) {
       throw lastErr ?? fallbackErr;
@@ -41,7 +56,7 @@ async function renameWithRetry(tmp: string, absPath: string): Promise<void> {
   throw lastErr;
 }
 
-export async function writeAtomicFile(
+async function writeAtomicFileOnce(
   absPath: string,
   content: Buffer,
   ensureParent: (absPath: string) => Promise<void>
@@ -49,5 +64,55 @@ export async function writeAtomicFile(
   await ensureParent(absPath);
   const tmp = `${absPath}.tmp`;
   await fs.writeFile(tmp, content);
+  // Flush before the rename: without fsync a crash/power loss can leave
+  // the renamed file empty or torn even though rename is atomic. Open
+  // read-write so the flush is a real data flush, not a silent no-op.
+  try {
+    const handle = await fs.open(tmp, "r+");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Best-effort durability: some filesystems reject sync here.
+  }
   await renameWithRetry(tmp, absPath);
+  // Flush the directory entry too (best-effort): on POSIX a rename is
+  // durable only once the parent directory is synced.
+  await syncParentDir(absPath);
+}
+
+/** Per-path serialization: concurrent writers to the same target share the
+ * fixed `.tmp` name, so their writes are chained instead of interleaving. */
+const pathWriteChains = new Map<string, Promise<void>>();
+
+export async function writeAtomicFile(
+  absPath: string,
+  content: Buffer,
+  ensureParent: (absPath: string) => Promise<void>
+): Promise<void> {
+  // Canonicalize once: chain key AND the actual write target use the
+  // resolved path, so relative/absolute spellings of one file serialize
+  // on one chain against one `.tmp` sibling.
+  const resolvedAbs = path.resolve(absPath);
+  const caseInsensitiveFs = process.platform === "win32" || process.platform === "darwin";
+  const chainKey = caseInsensitiveFs ? resolvedAbs.toLowerCase() : resolvedAbs;
+  const prev = pathWriteChains.get(chainKey) ?? Promise.resolve();
+  const run = prev.then(
+    () => writeAtomicFileOnce(resolvedAbs, content, ensureParent),
+    () => writeAtomicFileOnce(resolvedAbs, content, ensureParent)
+  );
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  pathWriteChains.set(chainKey, settled);
+  try {
+    await run;
+  } finally {
+    if (pathWriteChains.get(chainKey) === settled) {
+      pathWriteChains.delete(chainKey);
+    }
+  }
 }

@@ -22,6 +22,7 @@ import {
   beginSyncAbort,
   commitSyncFileJournal,
   endSyncAbort,
+  getSyncFileJournal,
   finishCancelledOperation,
   isAbortError,
   isSyncAborted,
@@ -35,8 +36,10 @@ import { migrateAndLogSkillArtifacts } from "./skill-artifacts-migrate.js";
 import { ensureExtensionsJsonOnDisk, syncExtensionsFromRemoteFiles } from "./extensions.js";
 import {
   applyCloneToCursor,
+  checksumsExcludingSkipped,
   cloneAbsForSyncKey,
   hashCursorSyncFiles,
+  hashCursorSyncFilesWithFailures,
   planCloneToCursor,
   pullConfirmCounts,
   type PullReplacePlan,
@@ -85,6 +88,8 @@ export type PullOptions = {
   /** Discard local clone commits and match origin, then copy into Cursor. */
   resetToRemote?: boolean;
   skipLock?: boolean;
+  /** Deletion keys staged by Sync Now; merged into pendingDeletions on save. */
+  extraPendingDeletions?: readonly string[];
 };
 
 export function isPullLocked(): boolean {
@@ -120,7 +125,13 @@ export async function executePull(
     progress.report({
       message: resetToRemote ? "Starting reset to remote…" : "Starting pull…",
     });
-    const success = await doPull(context, trigger, progress, resetToRemote);
+    const success = await doPull(
+      context,
+      trigger,
+      progress,
+      resetToRemote,
+      options?.extraPendingDeletions ?? []
+    );
     if (!success && isSyncAborted()) {
       await finishCancelledOperation(context, "pull", trigger);
       await clearPendingCloneReset(context);
@@ -189,11 +200,38 @@ export async function executeResetToRemote(
   return executePull(context, { trigger: "manual", resetToRemote: true });
 }
 
+/**
+ * Post-save cosmetics after the journal is disarmed: a failure here must
+ * be logged, never thrown into the rollback path of a completed pull.
+ */
+async function clearPendingResetAfterSuccess(
+  context: vscode.ExtensionContext
+): Promise<void> {
+  try {
+    await clearPendingCloneReset(context);
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Pull succeeded but pending-reset cleanup failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+function recordRemoteRelationSafely(): void {
+  try {
+    recordRemoteRelation({ relation: "equal" });
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Pull succeeded but remote-relation record failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 async function doPull(
   context: vscode.ExtensionContext,
   trigger: PullTrigger,
   progress: vscode.Progress<SyncProgressReport> & { percent?: number },
-  resetToRemote: boolean
+  resetToRemote: boolean,
+  extraPendingDeletions: readonly string[] = []
 ): Promise<boolean> {
   const logger = getLogger();
   logger.appendLine(
@@ -234,10 +272,11 @@ async function doPull(
 
   const preSha = (await currentHeadSha(clone.clonePath)) ?? "HEAD";
   await resetCloneWorktree(clone.clonePath);
+  const priorJournal = getSyncFileJournal();
   setSyncFileJournal({
-    backupEntries: [],
-    createdPaths: [],
-    previousSyncState: await loadSyncState(context),
+    backupEntries: priorJournal?.backupEntries ?? [],
+    createdPaths: priorJournal?.createdPaths ?? [],
+    previousSyncState: priorJournal?.previousSyncState ?? (await loadSyncState(context)),
     cloneReset: { clonePath: clone.clonePath, sha: preSha },
   });
 
@@ -259,10 +298,23 @@ async function doPull(
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
   );
+  const vacantCreatedPaths: string[] = [];
   await restoreVacantSkillFoldersFromClone({
     clonePath: clone.clonePath,
     basePath: clone.identity.basePath,
+    createdPaths: vacantCreatedPaths,
   });
+  // Journal the refill: cancelling at the confirm panel (or later) rolls
+  // back through rollbackSyncFileJournal, which must also undo files this
+  // restore wrote before any confirmation.
+  const journalAfterVacant = getSyncFileJournal();
+  if (journalAfterVacant && vacantCreatedPaths.length > 0) {
+    for (const absPath of vacantCreatedPaths) {
+      if (!journalAfterVacant.createdPaths.includes(absPath)) {
+        journalAfterVacant.createdPaths.push(absPath);
+      }
+    }
+  }
   const previousState = await loadSyncState(context);
   const previousChecksums = previousState?.localChecksums ?? {};
   const preserveLocalOnly = trigger === "syncNow" && !resetToRemote;
@@ -270,17 +322,22 @@ async function doPull(
     preserveLocalOnly,
     previousRemoteChecksums: previousChecksums,
   });
-  const localHashes = await hashCursorSyncFiles();
-  const localEntries = await enumerateActiveHostFiles();
+  const localHashes = plan.localHashes ?? (await hashCursorSyncFiles());
+  const localEntries = plan.localEntries ?? (await enumerateActiveHostFiles());
   const localKeys = localEntries.map((entry) => entry.relativeSyncKey);
-  const deletionKeys = resolveIntentionalDeletions({
+  const detectedDeletions = resolveIntentionalDeletions({
     resetToRemote,
     localChecksums: previousChecksums,
     pendingDeletions: previousState?.pendingDeletions,
     localHashes,
     localKeys,
     cloneChecksums: plan.remoteChecksums,
+    // Fallback enumerations above carry no completeness signal: treat
+    // them as incomplete rather than inferring deletions from absence.
+    enumerationComplete: plan.localEnumerationComplete ?? false,
+    absentPrefixes: plan.localAbsentPrefixes ?? [],
   });
+  const deletionKeys = [...new Set([...detectedDeletions, ...extraPendingDeletions])];
   if (deletionKeys.length > 0) {
     plan = omitIntentionalDeletions(plan, deletionKeys);
   }
@@ -328,23 +385,35 @@ async function doPull(
     await saveCompletedState(
       context,
       clone.identity,
-      plan.remoteChecksums,
+      checksumsExcludingSkipped(plan.remoteChecksums, {
+        linkedSkillPrefixes: [],
+        undeletedKeys: [],
+        skippedKeys: plan.skippedKeys ?? [],
+      }),
       "pull",
       resetToRemote ? [] : deletionKeys
     );
-    await clearPendingCloneReset(context);
-    recordRemoteRelation({ relation: "equal" });
+    markJournalStateWritten();
+    commitSyncFileJournal();
+    await clearPendingResetAfterSuccess(context);
+    recordRemoteRelationSafely();
     if (trigger === "manual" || trigger === "syncNow") {
       notifySyncQuiet("Pull complete: already in sync.");
     }
-    await addSyncHistoryEntry(context, {
-      timestamp: new Date().toISOString(),
-      direction: "pull",
-      trigger,
-      fileCount: 0,
-      success: true,
-      files: [],
-    });
+    try {
+      await addSyncHistoryEntry(context, {
+        timestamp: new Date().toISOString(),
+        direction: "pull",
+        trigger,
+        fileCount: 0,
+        success: true,
+        files: [],
+      });
+    } catch (err) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Pull (already in sync) completed but history recording failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     return true;
   }
 
@@ -406,6 +475,93 @@ async function doPull(
     ];
   }
 
+  // Revalidate local state after the (potentially long) confirmation
+  // panels: the IDE keeps writing settings while the user decides, and
+  // applying a stale plan would silently overwrite those edits. Loop
+  // (bounded) until local hashes are stable; if the write/delete/skillwipe
+  // sets or the conflict classification moved, abort and let the user
+  // re-run pull against the new reality.
+  {
+    const sameSet = (a: string[], b: string[]): boolean => {
+      const setA = new Set(a);
+      return setA.size === b.length && b.every((key) => setA.has(key));
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const freshEntries = await enumerateActiveHostFiles();
+      const { checksums: freshHashes } = await hashCursorSyncFilesWithFailures(
+        freshEntries
+      );
+      const plannedHashes = plan.localHashes ?? {};
+      let localChanged = false;
+      for (const key of new Set([
+        ...Object.keys(plannedHashes),
+        ...Object.keys(freshHashes),
+      ])) {
+        if (freshHashes[key] !== plannedHashes[key]) {
+          localChanged = true;
+          break;
+        }
+      }
+      if (!localChanged) {
+        break;
+      }
+      if (attempt === 2) {
+        throw new Error(
+          "Local files kept changing while the confirmation was open. Run pull again."
+        );
+      }
+      let replanned = await planCloneToCursor(
+        clone.clonePath,
+        clone.identity.basePath,
+        { preserveLocalOnly, previousRemoteChecksums: previousChecksums }
+      );
+      // Re-apply the same intentional-deletion omission and keep-local
+      // overlay the confirmed plan went through, so the comparison below
+      // measures only genuine plan drift, not the filtering itself.
+      if (deletionKeys.length > 0) {
+        replanned = omitIntentionalDeletions(replanned, deletionKeys);
+      }
+      if (keepLocalKeys.length > 0) {
+        replanned = overlayPlanWithResolutions(
+          replanned,
+          keepLocalKeys.map((relativeSyncKey) => ({
+            relativeSyncKey,
+            resolution: "keepLocal" as const,
+          }))
+        );
+      }
+      const sameWrites = sameSet(
+        replanned.filesToWrite.map((f) => f.syncKey),
+        plan.filesToWrite.map((f) => f.syncKey)
+      );
+      const sameDeletes = sameSet(replanned.keysToDelete, plan.keysToDelete);
+      const sameSkills =
+        sameSet(replanned.skillReplace, plan.skillReplace) &&
+        sameSet(replanned.skillDeleteLocalOnly, plan.skillDeleteLocalOnly);
+      let sameConflicts = true;
+      if (preserveLocalOnly && replanned.localHashes) {
+        const reclassified = classifyPullConflicts({
+          localChecksums: replanned.localHashes,
+          remoteChecksums: replanned.remoteChecksums,
+          baseChecksums: previousChecksums,
+        });
+        sameConflicts =
+          sameSet(
+            reclassified.conflicts.map((row) => row.relativeSyncKey),
+            classified.conflicts.map((row) => row.relativeSyncKey)
+          ) &&
+          sameSet(reclassified.autoKeepLocal, classified.autoKeepLocal) &&
+          sameSet(reclassified.autoKeepRemote, classified.autoKeepRemote);
+      }
+      if (!sameWrites || !sameDeletes || !sameSkills || !sameConflicts) {
+        throw new Error(
+          "Local files changed while the confirmation was open. Run pull again."
+        );
+      }
+      plan = replanned;
+    }
+  }
+
   throwIfAborted();
   progress.report({ message: "Writing Grok Build files…" });
   const applied = await applyCloneToCursor(context, plan);
@@ -415,32 +571,61 @@ async function doPull(
   const seenDirs = new Set(
     (journal?.directoryRestores ?? []).map((entry) => entry.absolutePath)
   );
-  setSyncFileJournal({
-    backupEntries: [
-      ...(journal?.backupEntries ?? []),
-      ...applied.backupEntries.filter((entry) => !seenBackups.has(entry.absolutePath)),
-    ],
-    createdPaths: [
-      ...(journal?.createdPaths ?? []),
-      ...applied.createdPaths.filter((absPath) => !seenCreated.has(absPath)),
-    ],
-    directoryRestores: [
-      ...(journal?.directoryRestores ?? []),
-      ...applied.directoryRestores.filter((entry) => !seenDirs.has(entry.absolutePath)),
-    ],
-    previousSyncState: journal?.previousSyncState,
-    cloneReset: journal?.cloneReset,
-  });
-
-  if (activeHostKind() === "cursor") {
-    await migrateAndLogSkillArtifacts();
+  // Mutate the existing journal instead of rebuilding it field by field,
+  // so fields like previousSyncStateWritten/directoryRestores survive.
+  if (journal) {
+    journal.backupEntries.push(
+      ...applied.backupEntries.filter((entry) => !seenBackups.has(entry.absolutePath))
+    );
+    journal.createdPaths.push(
+      ...applied.createdPaths.filter((absPath) => !seenCreated.has(absPath))
+    );
+    journal.directoryRestores = [
+      ...(journal.directoryRestores ?? []),
+      ...applied.directoryRestores.filter(
+        (entry) => !seenDirs.has(entry.absolutePath)
+      ),
+    ];
+  } else {
+    setSyncFileJournal({
+      backupEntries: applied.backupEntries,
+      createdPaths: applied.createdPaths,
+      directoryRestores: applied.directoryRestores,
+      previousSyncState: previousState,
+    });
   }
+
+  const migration =
+    activeHostKind() === "cursor" ? await migrateAndLogSkillArtifacts() : undefined;
   await applyExtensionsFromClone(context, clone.clonePath, clone.identity.basePath, logger);
 
   const checksums = checksumsWithoutDeletions(
-    applyKeepLocalChecksums(applied.checksums, previousChecksums, keepLocalKeys),
+    applyKeepLocalChecksums(applied.checksums, previousChecksums, [
+      ...keepLocalKeys,
+      ...applied.undeletedKeys,
+    ]),
     deletionKeys
   );
+  if (migration) {
+    // The artifact migration mutates skill files on disk AFTER apply:
+    // its promoted/removed/recovered keys must not keep the clone-side
+    // checksums from `applied`, or the saved state claims disk==remote
+    // where they differ. Drop them; the next sync re-plans honestly.
+    for (const rel of migration.removed) {
+      delete checksums[`dot-cursor/${rel}`];
+    }
+    for (const promoted of migration.promoted) {
+      delete checksums[`dot-cursor/${promoted.from}`];
+      delete checksums[`dot-cursor/${promoted.to}`];
+    }
+    for (const dir of migration.recoveredSkillDirs) {
+      for (const key of Object.keys(checksums)) {
+        if (key === `dot-cursor/${dir}` || key.startsWith(`dot-cursor/${dir}/`)) {
+          delete checksums[key];
+        }
+      }
+    }
+  }
   const next = await saveCompletedState(
     context,
     clone.identity,
@@ -449,29 +634,41 @@ async function doPull(
     resetToRemote ? [] : deletionKeys
   );
   markJournalStateWritten();
-  await clearPendingCloneReset(context);
-  recordRemoteRelation({ relation: "equal" });
+  // Disarm like push: state is saved, so post-save cosmetic steps must not
+  // roll back a completed pull.
+  commitSyncFileJournal();
+  await clearPendingResetAfterSuccess(context);
+  recordRemoteRelationSafely();
 
   const historyFiles = syncHistoryFromOperations({
     created: applied.createdKeys,
     updated: applied.updatedKeys,
     deleted: applied.removedKeys,
   });
-  await addSyncHistoryEntry(context, {
-    timestamp: next.lastSyncTimestamp,
-    direction: "pull",
-    trigger,
-    fileCount: historyFiles.fileCount,
-    totalFileCount: Math.max(Object.keys(applied.checksums).length, historyFiles.fileCount),
-    success: true,
-    files: historyFiles.files,
-    operations: historyFiles.operations,
-  });
-  sendEvent(context, "sync_completed", {
-    direction: "pull",
-    trigger,
-    file_count: historyFiles.fileCount,
-  });
+  try {
+    await addSyncHistoryEntry(context, {
+      timestamp: next.lastSyncTimestamp,
+      direction: "pull",
+      trigger,
+      fileCount: historyFiles.fileCount,
+      totalFileCount: Math.max(Object.keys(applied.checksums).length, historyFiles.fileCount),
+      success: true,
+      files: historyFiles.files,
+      operations: historyFiles.operations,
+    });
+    sendEvent(context, "sync_completed", {
+      direction: "pull",
+      trigger,
+      file_count: historyFiles.fileCount,
+    });
+  } catch (err) {
+    // State is saved and the journal disarmed: a history/telemetry
+    // failure must not report a completed pull as failed (and must
+    // never enter the rollback path with nothing to roll back).
+    logger.appendLine(
+      `[${new Date().toISOString()}] Pull completed but history recording failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
   if (trigger === "manual" || trigger === "syncNow") {
     notifySyncQuiet(`Pulled ${applied.writtenKeys.length} file(s).`);
   }

@@ -8,6 +8,27 @@ interface RepoResponse {
   default_branch: string;
 }
 
+/** Percent-encode one path segment (owner/repo/branch part). */
+function encodeSegment(value: string): string {
+  // encodeURIComponent leaves "." and ".." untouched, and WHATWG URL
+  // parsing (fetch) collapses %2E dot segments too, which would retarget
+  // the request to a different endpoint. Double-encoding the dot makes the
+  // segment inert: the server decodes once and finds no such ref instead
+  // of a retargeted path.
+  if (value === ".") {
+    return "%252E";
+  }
+  if (value === "..") {
+    return "%252E%252E";
+  }
+  return encodeURIComponent(value);
+}
+
+/** Branch names may contain `/` (feature/foo): encode each segment, keep structure. */
+function encodeBranchPath(branch: string): string {
+  return branch.split("/").map(encodeSegment).join("/");
+}
+
 export class GitHubRepoClient {
   constructor(
     private pat: string,
@@ -27,10 +48,14 @@ export class GitHubRepoClient {
     return this.repo;
   }
 
+  private repoBasePath(): string {
+    return `/repos/${encodeSegment(this.owner)}/${encodeSegment(this.repo)}`;
+  }
+
   async validateAccess(): Promise<ApiResult<boolean>> {
     const result = await githubRequest<RepoResponse>(
       "GET",
-      `/repos/${this.owner}/${this.repo}`,
+      this.repoBasePath(),
       this.pat
     );
     if (!result.ok) {
@@ -44,7 +69,17 @@ export class GitHubRepoClient {
     if (!result.ok) {
       return result;
     }
-    return { ok: true, data: result.data.login };
+    const login = result.data?.login;
+    if (typeof login !== "string" || login.trim().length === 0) {
+      return {
+        ok: false,
+        error: {
+          category: "UNKNOWN",
+          message: "GitHub /user response did not include a login",
+        },
+      };
+    }
+    return { ok: true, data: login };
   }
 
   async createRepository(options?: {
@@ -71,7 +106,7 @@ export class GitHubRepoClient {
 
     return githubRequest<RepoResponse>(
       "POST",
-      `/orgs/${this.owner}/repos`,
+      `/orgs/${encodeSegment(this.owner)}/repos`,
       this.pat,
       body
     );
@@ -80,7 +115,7 @@ export class GitHubRepoClient {
   async getRepository(): Promise<ApiResult<RepoResponse>> {
     return githubRequest<RepoResponse>(
       "GET",
-      `/repos/${this.owner}/${this.repo}`,
+      this.repoBasePath(),
       this.pat
     );
   }
@@ -88,7 +123,7 @@ export class GitHubRepoClient {
   async getBranchSha(branch: string): Promise<ApiResult<string | undefined>> {
     const result = await githubRequest<{ object?: { sha?: string } }>(
       "GET",
-      `/repos/${this.owner}/${this.repo}/git/ref/heads/${branch}`,
+      `${this.repoBasePath()}/git/ref/heads/${encodeBranchPath(branch)}`,
       this.pat
     );
     if (!result.ok) {
@@ -100,10 +135,26 @@ export class GitHubRepoClient {
     return { ok: true, data: result.data.object?.sha };
   }
 
+  /** Tree entry paths at a commit sha (flat, recursive). */
+  async getTreePaths(sha: string): Promise<ApiResult<string[]>> {
+    const result = await githubRequest<{ tree?: Array<{ path?: string }> }>(
+      "GET",
+      `${this.repoBasePath()}/git/trees/${encodeURIComponent(sha)}?recursive=1`,
+      this.pat
+    );
+    if (!result.ok) {
+      return result;
+    }
+    const paths = (result.data.tree ?? [])
+      .map((entry) => entry.path)
+      .filter((p): p is string => typeof p === "string");
+    return { ok: true, data: paths };
+  }
+
   async createBranch(branch: string, sha: string): Promise<ApiResult<boolean>> {
     const created = await githubRequest<unknown>(
       "POST",
-      `/repos/${this.owner}/${this.repo}/git/refs`,
+      `${this.repoBasePath()}/git/refs`,
       this.pat,
       { ref: `refs/heads/${branch}`, sha }
     );
@@ -122,7 +173,7 @@ export class GitHubRepoClient {
     };
     const tree = await githubRequest<{ sha: string }>(
       "POST",
-      `/repos/${this.owner}/${this.repo}/git/trees`,
+      `${this.repoBasePath()}/git/trees`,
       this.pat,
       placeholderTreeBody()
     );
@@ -131,7 +182,7 @@ export class GitHubRepoClient {
     }
     const commit = await githubRequest<{ sha: string }>(
       "POST",
-      `/repos/${this.owner}/${this.repo}/git/commits`,
+      `${this.repoBasePath()}/git/commits`,
       this.pat,
       {
         message: "Start empty IDE Sync branch",
@@ -154,7 +205,7 @@ export class GitHubRepoClient {
   async setDefaultBranch(branch: string): Promise<ApiResult<string>> {
     const result = await githubRequest<RepoResponse>(
       "PATCH",
-      `/repos/${this.owner}/${this.repo}`,
+      this.repoBasePath(),
       this.pat,
       { default_branch: branch }
     );
@@ -167,7 +218,7 @@ export class GitHubRepoClient {
   async deleteBranch(branch: string): Promise<ApiResult<boolean>> {
     const result = await githubRequest<undefined>(
       "DELETE",
-      `/repos/${this.owner}/${this.repo}/git/refs/heads/${branch}`,
+      `${this.repoBasePath()}/git/refs/heads/${encodeBranchPath(branch)}`,
       this.pat
     );
     if (!result.ok) {

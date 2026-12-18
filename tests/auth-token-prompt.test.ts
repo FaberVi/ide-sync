@@ -27,15 +27,23 @@ const rejected = {
   },
 };
 
-function context(token: string | undefined): vscode.ExtensionContext {
-  return {
+function makeContext(initial: string | undefined) {
+  const cell = { value: initial };
+  const store = vi.fn(async (_key: string, value: string) => {
+    cell.value = value;
+  });
+  const deleteSecret = vi.fn(async () => {
+    cell.value = undefined;
+  });
+  const ctx = {
     secrets: {
-      get: async () => token,
-      store: async () => {},
-      delete: async () => {},
+      get: async () => cell.value,
+      store,
+      delete: deleteSecret,
     },
     globalStorageUri: { fsPath: "/tmp/cursor-sync-auth" },
   } as unknown as vscode.ExtensionContext;
+  return { context: ctx, store, deleteSecret, cell };
 }
 
 describe("validateStoredToken", () => {
@@ -53,16 +61,23 @@ describe("validateStoredToken", () => {
     );
     const showInput = vi.spyOn(vscode.window, "showInputBox").mockResolvedValue(undefined);
 
-    const ok = await validateStoredToken(context("stored-token"));
+    const harness = makeContext("stored-token");
+    const ok = await validateStoredToken(harness.context);
 
     expect(ok).toBe(false);
+    // Cancelled entry: the stored credential is untouched (no store, no delete).
+    expect(harness.store).not.toHaveBeenCalled();
+    expect(harness.deleteSecret).not.toHaveBeenCalled();
+    expect(harness.cell.value).toBe("stored-token");
     expect(showError).toHaveBeenCalledTimes(1);
     expect(showError).toHaveBeenCalledWith(
       "Stored GitHub token cannot access the configured repository. Reconfigure it (repo scope required).",
       "Reconfigure token"
     );
     expect(showInput).toHaveBeenCalledTimes(1);
-    expect(validateAccess).toHaveBeenCalledTimes(2);
+    // Cancelled entry: no revalidation of the old token (it is neither
+    // rejected-and-deleted nor re-asked within this flow).
+    expect(validateAccess).toHaveBeenCalledTimes(1);
   });
 
   it("marks the account unconfigured when reconfigure is dismissed", async () => {
@@ -75,11 +90,53 @@ describe("validateStoredToken", () => {
       return undefined;
     });
 
-    const ok = await validateStoredToken(context("stored-token"));
+    const ok = await validateStoredToken(makeContext("stored-token").context);
 
     expect(ok).toBe(false);
     expect(executed).toContain("setContext");
     expect(validateAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the token and stays silent on a rate-limited 403", async () => {
+    __setMockGlobalConfig({ "destination.repo": "owner/repo" });
+    validateAccess.mockResolvedValue({
+      ok: false,
+      error: {
+        category: "RATE_LIMITED" as const,
+        message: "GitHub API rate limit exceeded",
+        statusCode: 403,
+      },
+    });
+    const showError = vi.spyOn(vscode.window, "showErrorMessage");
+    const harness = makeContext("stored-token");
+
+    const ok = await validateStoredToken(harness.context);
+
+    expect(ok).toBe(true);
+    expect(showError).not.toHaveBeenCalled();
+    expect(harness.deleteSecret).not.toHaveBeenCalled();
+    expect(harness.cell.value).toBe("stored-token");
+  });
+
+  it("keeps the token on a forbidden 403 without deleting it", async () => {
+    __setMockGlobalConfig({ "destination.repo": "owner/repo" });
+    validateAccess.mockResolvedValue({
+      ok: false,
+      error: {
+        category: "FORBIDDEN" as const,
+        message: "Resource not accessible by integration",
+        statusCode: 403,
+      },
+    });
+    const showError = vi.spyOn(vscode.window, "showErrorMessage");
+    const harness = makeContext("stored-token");
+
+    const ok = await validateStoredToken(harness.context);
+
+    expect(ok).toBe(true);
+    expect(showError).not.toHaveBeenCalled();
+    expect(harness.deleteSecret).not.toHaveBeenCalled();
+    expect(harness.cell.value).toBe("stored-token");
   });
 
   it.each([
@@ -95,7 +152,7 @@ describe("validateStoredToken", () => {
       return undefined;
     });
 
-    const ok = await validateStoredToken(context("stored-token"));
+    const ok = await validateStoredToken(makeContext("stored-token").context);
 
     expect(ok).toBe(true);
     expect(showError).not.toHaveBeenCalled();

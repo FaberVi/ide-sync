@@ -5,8 +5,107 @@ import * as path from "node:path";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
+const linkGate = vi.hoisted(() => ({
+  injectOnce: false,
+  epermOnce: false,
+  failWxFor: "",
+  failUnlinkFor: "",
+}));
+const abortGate = vi.hoisted(() => ({ calls: 0, failAfter: -1 }));
+const readFailGate = vi.hoisted(() => ({ failSuffix: "" as string }));
+vi.mock("../src/sync-copy.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/sync-copy.js")>();
+  return {
+    ...actual,
+    readCloneBuffer: async (
+      absPath: Parameters<typeof actual.readCloneBuffer>[0],
+      syncKey: Parameters<typeof actual.readCloneBuffer>[1],
+      manifest: Parameters<typeof actual.readCloneBuffer>[2]
+    ) => {
+      if (readFailGate.failSuffix && syncKey.endsWith(readFailGate.failSuffix)) {
+        throw new Error("clone file locked");
+      }
+      return actual.readCloneBuffer(absPath, syncKey, manifest);
+    },
+  };
+});
+vi.mock("../src/sync-abort.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/sync-abort.js")>();
+  return {
+    ...actual,
+    throwIfAborted: () => {
+      abortGate.calls += 1;
+      if (abortGate.failAfter >= 0 && abortGate.calls > abortGate.failAfter) {
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      }
+      actual.throwIfAborted();
+    },
+  };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    link: async (
+      src: Parameters<typeof actual.link>[0],
+      dest: Parameters<typeof actual.link>[1]
+    ) => {
+      if (linkGate.epermOnce) {
+        linkGate.epermOnce = false;
+        if (linkGate.injectOnce) {
+          linkGate.injectOnce = false;
+          await actual.writeFile(dest, "mine\n", "utf8");
+        }
+        throw Object.assign(new Error("EPERM: operation not permitted, link"), {
+          code: "EPERM",
+        });
+      }
+      if (linkGate.injectOnce) {
+        linkGate.injectOnce = false;
+        await actual.writeFile(dest, "mine\n", "utf8");
+      }
+      return actual.link(src, dest);
+    },
+    writeFile: async (
+      file: Parameters<typeof actual.writeFile>[0],
+      data: Parameters<typeof actual.writeFile>[1],
+      options?: Parameters<typeof actual.writeFile>[2]
+    ) => {
+      const flag =
+        options && typeof options === "object" ? (options as { flag?: unknown }).flag : undefined;
+      if (
+        flag === "wx" &&
+        linkGate.failWxFor &&
+        String(file).endsWith(linkGate.failWxFor)
+      ) {
+        linkGate.failWxFor = "";
+        await actual.writeFile(file, "partial", "utf8");
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), {
+          code: "ENOSPC",
+        });
+      }
+      return actual.writeFile(file, data, options);
+    },
+    unlink: async (file: Parameters<typeof actual.unlink>[0]) => {
+      if (linkGate.failUnlinkFor && String(file).endsWith(linkGate.failUnlinkFor)) {
+        linkGate.failUnlinkFor = "";
+        throw Object.assign(new Error("EPERM: operation not permitted, unlink"), {
+          code: "EPERM",
+        });
+      }
+      return actual.unlink(file);
+    },
+  };
+});
+
 import { restoreVacantSkillFoldersFromClone } from "../src/restore-vacant-skill-folders.js";
 import { isVacantSkillDirectory } from "../src/sync-skill-folders.js";
+import { unlinkCreatedFiles } from "../src/rollback.js";
+import {
+  commitSyncFileJournal,
+  rollbackSyncFileJournal,
+  setSyncFileJournal,
+} from "../src/sync-abort.js";
 import * as paths from "../src/paths.js";
 import { __setAppName } from "./__mocks__/vscode.js";
 
@@ -15,6 +114,11 @@ describe("restoreVacantSkillFoldersFromClone", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    linkGate.injectOnce = false;
+    linkGate.epermOnce = false;
+    linkGate.failWxFor = "";
+    linkGate.failUnlinkFor = "";
+    commitSyncFileJournal();
     if (tmp) {
       await fs.rm(tmp, { recursive: true, force: true });
       tmp = "";
@@ -56,6 +160,305 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     );
     await expect(fs.access(path.join(dotCursor, "skills", "gone", "SKILL.md"))).rejects.toThrow();
     expect(await isVacantSkillDirectory(vacant)).toBe(false);
+  });
+
+  it("reports created paths so a cancelled pull can undo the refill", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "fhub-skill-forge");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "fhub-skill-forge");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# forge\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+
+    const createdPaths: string[] = [];
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+      createdPaths,
+    });
+    expect(restored).toEqual(["dot-cursor/skills/fhub-skill-forge/SKILL.md"]);
+    expect(createdPaths).toEqual([path.join(vacant, "SKILL.md")]);
+
+    // Journal rollback path used when the user cancels the pull confirm.
+    await unlinkCreatedFiles(createdPaths);
+    expect(await isVacantSkillDirectory(vacant)).toBe(true);
+  });
+
+  it("rolls back a partial refill when a subfolder of the vacant skill is junctioned", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const outside = path.join(tmp, "outside");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(outside, { recursive: true });
+    await fs.symlink(outside, path.join(vacant, "linked"), "junction");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(path.join(present, "linked"), { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    await fs.writeFile(path.join(present, "linked", "evil.md"), "evil\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+    });
+    // SKILL.md sorts before linked/evil.md, so it lands first — then the
+    // junction skip must roll the whole folder back to vacant. Keeping
+    // the partial refill would make the next push mirror-delete the
+    // clone's linked/evil.md as a "local deletion".
+    expect(restored).toEqual([]);
+    await expect(fs.access(path.join(vacant, "SKILL.md"))).rejects.toThrow();
+    await expect(fs.access(path.join(outside, "evil.md"))).rejects.toThrow();
+  });
+
+  it("does not overwrite a file that appears during refill (EEXIST skip)", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    linkGate.injectOnce = true;
+
+    const createdPaths: string[] = [];
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+      createdPaths,
+    });
+    expect(restored).toEqual([]);
+    expect(createdPaths).toEqual([]);
+    expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("falls back to an exclusive wx write when hard links are not permitted", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    linkGate.epermOnce = true;
+
+    const createdPaths: string[] = [];
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+      createdPaths,
+    });
+    expect(restored).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    expect(createdPaths).toEqual([path.join(vacant, "SKILL.md")]);
+    expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# clone\n");
+  });
+
+  it("wx fallback loses to a file that appears first and un-creates its journal ownership", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    // link fails EPERM after the destination appears: the wx write then
+    // hits EEXIST and must not claim ownership of the foreign file.
+    linkGate.epermOnce = true;
+    linkGate.injectOnce = true;
+
+    const createdPaths: string[] = [];
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+      createdPaths,
+    });
+    expect(restored).toEqual([]);
+    expect(createdPaths).toEqual([]);
+    expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("keeps journal ownership when unlinking a failed wx partial file fails", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    const journal = { backupEntries: [], createdPaths: [] as string[] };
+    setSyncFileJournal(journal);
+    linkGate.epermOnce = true;
+    linkGate.failWxFor = "SKILL.md";
+    linkGate.failUnlinkFor = "SKILL.md";
+
+    await expect(
+      restoreVacantSkillFoldersFromClone({ clonePath: clone, basePath })
+    ).rejects.toThrow(/ENOSPC/);
+    // The partial file could not be unlinked: the journal retains
+    // ownership so a later rollback can retry the removal.
+    expect(journal.createdPaths).toEqual(
+      expect.arrayContaining([path.join(vacant, "SKILL.md")])
+    );
+    await rollbackSyncFileJournal();
+    await expect(fs.access(path.join(vacant, "SKILL.md"))).rejects.toThrow();
+  });
+
+  it("does not refill denylisted sensitive files from the clone", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    await fs.writeFile(path.join(present, ".env"), "SECRET=1\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+    });
+    expect(restored).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    await expect(fs.access(path.join(vacant, ".env"))).rejects.toThrow();
+    expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# foo\n");
+  });
+
+  it("journals partial refill when aborted mid-loop so rollback undoes it", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "a.md"), "a\n");
+    await fs.writeFile(path.join(present, "b.md"), "b\n");
+    await fs.writeFile(path.join(present, "c.md"), "c\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    setSyncFileJournal({ backupEntries: [], createdPaths: [] });
+    abortGate.calls = 0;
+    abortGate.failAfter = 1;
+
+    await expect(
+      restoreVacantSkillFoldersFromClone({ clonePath: clone, basePath })
+    ).rejects.toThrow();
+    abortGate.failAfter = -1;
+    expect(await fs.readFile(path.join(vacant, "a.md"), "utf8")).toBe("a\n");
+    await expect(fs.access(path.join(vacant, "b.md"))).rejects.toThrow();
+
+    await rollbackSyncFileJournal();
+    await expect(fs.access(path.join(vacant, "a.md"))).rejects.toThrow();
+  });
+
+  it("rolls the folder back to vacant when a later clone read fails", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "a.md"), "a\n");
+    await fs.writeFile(path.join(present, "b.md"), "b\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    readFailGate.failSuffix = "b.md";
+    try {
+      const restored = await restoreVacantSkillFoldersFromClone({
+        clonePath: clone,
+        basePath,
+      });
+      expect(restored).toEqual([]);
+    } finally {
+      readFailGate.failSuffix = "";
+    }
+    // a.md was written before the failure: it must be rolled back so the
+    // folder is vacant again and the next refill retries the whole folder.
+    await expect(fs.access(path.join(vacant, "a.md"))).rejects.toThrow();
+    expect(await isVacantSkillDirectory(vacant)).toBe(true);
+  });
+
+  it("reaps only stale foreign restore temps, keeping young ones", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    const now = Date.now();
+    const young = path.join(vacant, `SKILL.md.restore-tmp-999999-${now}`);
+    const oldTemp = path.join(vacant, `SKILL.md.restore-tmp-999999-${now - 120_000}`);
+    await fs.writeFile(young, "young");
+    await fs.writeFile(oldTemp, "old");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    await restoreVacantSkillFoldersFromClone({ clonePath: clone, basePath });
+    await expect(fs.access(young)).resolves.toBeUndefined();
+    await expect(fs.access(oldTemp)).rejects.toThrow();
+    expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# foo\n");
   });
 });
 

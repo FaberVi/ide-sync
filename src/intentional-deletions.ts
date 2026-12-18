@@ -16,13 +16,33 @@ export function detectIntentionalDeletions(input: {
   localHashes: Record<string, string>;
   localKeys?: readonly string[];
   cloneChecksums: Record<string, string>;
+  /**
+   * Only an explicitly complete enumeration may infer deletions from
+   * absence. Anything else (false, or a caller that never said) limits
+   * inference to explicit pending deletions recorded by a push.
+   */
+  enumerationComplete?: boolean;
+  /**
+   * Scope prefixes whose local root was ABSENT during enumeration: their
+   * files are "not enumerated", not "deleted by the user". Base-checksum
+   * candidates under these prefixes never infer deletions (explicit
+   * pending deletions still do).
+   */
+  absentPrefixes?: readonly string[];
 }): string[] {
   const pending = input.pendingDeletions ?? [];
   const present = new Set(input.localKeys ?? []);
-  const candidates = new Set<string>([
-    ...Object.keys(input.localChecksums),
-    ...pending,
-  ]);
+  const absentPrefixes = input.absentPrefixes ?? [];
+  const isAbsentScoped = (key: string): boolean =>
+    absentPrefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}/`));
+  const candidates = new Set<string>(
+    input.enumerationComplete === true
+      ? [
+          ...Object.keys(input.localChecksums).filter((key) => !isAbsentScoped(key)),
+          ...pending,
+        ]
+      : pending
+  );
   const selected: string[] = [];
   for (const key of candidates) {
     if (isExcludedDeletionKey(key)) {
@@ -79,7 +99,9 @@ export function expandDeletions(
   deletionKeys: readonly string[],
   prefixes: readonly string[]
 ): string[] {
-  const out = new Set(deletionKeys);
+  // Seeds pass the same exclusion filter as clone keys: a stale pending
+  // entry naming an excluded key must not come back as a deletion.
+  const out = new Set(deletionKeys.filter((key) => !isExcludedDeletionKey(key)));
   for (const key of cloneKeys) {
     if (isExcludedDeletionKey(key)) {
       continue;
@@ -98,6 +120,8 @@ export function resolveIntentionalDeletions(input: {
   localHashes: Record<string, string>;
   localKeys: readonly string[];
   cloneChecksums: Record<string, string>;
+  enumerationComplete?: boolean;
+  absentPrefixes?: readonly string[];
 }): string[] {
   if (input.resetToRemote) {
     return [];
@@ -118,7 +142,11 @@ export function omitIntentionalDeletions(
   return {
     ...plan,
     filesToWrite: plan.filesToWrite.filter((file) => !omit.has(file.syncKey)),
+    keysToDelete: plan.keysToDelete.filter((key) => !omit.has(key)),
     skillReplace: plan.skillReplace.filter(
+      (prefix) => !keys.some((key) => keyUnderSkillPrefix(key, prefix))
+    ),
+    skillDeleteLocalOnly: plan.skillDeleteLocalOnly.filter(
       (prefix) => !keys.some((key) => keyUnderSkillPrefix(key, prefix))
     ),
   };

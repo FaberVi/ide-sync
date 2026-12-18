@@ -16,7 +16,7 @@ export interface Manifest {
   sourceMachineId: string;
   sourceOS: "win32" | "darwin" | "linux";
   /** Absent on backups written before IDE Sync. Those folders belong to Cursor. */
-  host?: "cursor" | "devin";
+  host?: "cursor" | "devin" | "antigravity";
   files: Record<string, ManifestFileEntry>;
 }
 
@@ -72,11 +72,13 @@ export interface ApiError {
 
 export type FailureCategory =
   | "AUTH_FAILED"
+  | "FORBIDDEN"
   | "RATE_LIMITED"
   | "NETWORK_ERROR"
   | "CONFLICT"
   | "FILE_SYSTEM_ERROR"
   | "CANCELLED"
+  | "REPO_CREATE_DECLINED"
   | "UNKNOWN";
 
 export interface GistFile {
@@ -132,6 +134,8 @@ export interface SyncHistoryEntry {
   totalFileCount?: number;
   success: boolean;
   error?: string;
+  /** Set when the run was cancelled/aborted rather than failed. */
+  outcome?: "cancelled";
   /** Sync keys involved in this operation (absent on older history entries). */
   files?: string[];
   /**
