@@ -100,6 +100,12 @@ function headingFor(source: PanelSource): string {
 }
 
 function historyCountLabel(entry: SyncHistoryEntry, fileCount: number): string {
+  // Host-tagged entries (3.2.1+) record written files as both fileCount and
+  // totalFileCount, so the ratio is redundant — and deletions can make the
+  // listed operations outnumber it. Match the Sync tab row: plain count.
+  if (entry.host) {
+    return t("historyFiles", { n: fileCount });
+  }
   return typeof entry.totalFileCount === "number" && entry.totalFileCount > 0
     ? t("historyFilesCountRatio", { changed: fileCount, total: entry.totalFileCount })
     : t("historyFiles", { n: fileCount });

@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.2.1
+
+### Added
+- A completed Push stores its host, the number of files that Push wrote, and short goal labels (settings, skills, VSIX, and the other synced categories) on the existing Sync tab history row. The row still opens the file list.
+
+### Fixed
+- Devin and Antigravity enumeration now honors the perimeter exemption for internal links: a symlink or junction whose resolved target is published through another synced tree (including a dangling installer junction into `~/.agents/skills`) is skipped instead of making every push incomplete. Links that escape the synced trees, resolve through an outward intermediate junction, land in denied subtrees, loop, or cannot be verified still fail closed.
+- The sidebar files-tracked count matches the files the next Push would write. It includes private VSIX packages that packing would add, skill files a vacant folder would refill from the clone, and on Grok Build the skill files skill-forge migration would merge, and it leaves out snapshot artifacts migration would drop. Refreshing the sidebar does not pack, refill, or migrate. On Antigravity, `~/.gemini` contributes only its root `AGENTS.md` and `GEMINI.md`, and a config copy that is the same file on disk is counted once.
+- Skill-forge promotion does not write outside `skills/`. A workspace whose derived name escapes that folder (`..-workspace`, or a Windows name whose trailing dots or spaces collapse) or whose target is a symlink or junction is not promoted. Hard-linked snapshot files are not copied into the skill, and the sidebar prediction follows the same rules without writing.
+- A synced tree root or scoped file that is itself a symlink or junction (`~/.agents/skills`, `~/.devin/rules`, `.skill-lock.json`, `config.json`) can no longer attest to its own publication: only trees and files the enumeration actually walks count as published, so those arrangements fail closed again instead of silently dropping the whole subtree from the sync set and mirror-deleting its remote copies.
+- Skill-forge migration never destroys unmerged content. When the merge is refused or a junction blocks part of it, the workspace and its snapshot dirs stay in place (logged) instead of being deleted with the only copies. Orphan snapshot relocation strips symlinks and hard-linked files first: a relocated symlink would make every push fail closed, and a relocated hard-linked file would publish content the hard-link protection keeps out of skills.
+- Same-file detection for the Antigravity `AGENTS.md`/`GEMINI.md` pair now uses the inode identity, so hard-linked copies count once as documented (realpath alone cannot detect hard links).
+- The sidebar count no longer double-counts a vacant skill that migration would fill first, and vacant-refill prediction skips keys the enumeration would exclude.
+
 ## v3.2.0
 
 ### Added

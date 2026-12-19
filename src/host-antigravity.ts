@@ -1,3 +1,4 @@
+import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { stripSyncKeyPrefix } from "./sync-prefixes.js";
@@ -229,7 +230,7 @@ export async function enumerateAntigravityEntriesWithCompleteness(
       scopeBases[scope] = base;
     }
   }
-  return enumerateScopedEntriesWithCompleteness({
+  const result = await enumerateScopedEntriesWithCompleteness({
     patterns: options.patterns,
     mcpEnabled: options.mcpEnabled,
     maxBytes: options.maxBytes,
@@ -241,10 +242,106 @@ export async function enumerateAntigravityEntriesWithCompleteness(
     isExcluded: isAntigravitySyncExcluded,
     denySegments: SCOPED_BASE_DENY_SEGMENTS,
     excludeGlobs: options.excludeGlobs ?? [],
+    // geminiroot is root AGENTS.md / GEMINI.md only. A tree under that scope
+    // (including config/) belongs to dot-gemini/, never dot-gemini-root/.
     // Custom agents are markdown definitions; other files under agents/ are local assets.
-    includeTreeFile: (scope, child, rel) =>
-      !(scope === "geminiconfig" && child === "agents" && !rel.toLowerCase().endsWith(".md")),
+    includeTreeFile: (scope, child, rel) => {
+      if (scope === "geminiroot") {
+        return false;
+      }
+      return !(
+        scope === "geminiconfig" &&
+        child === "agents" &&
+        !rel.toLowerCase().endsWith(".md")
+      );
+    },
   });
+  const entries = await dedupeAgentsGeminiByRealpath(
+    result.entries.filter((entry) => isGeminiRootFileKey(entry.relativeSyncKey))
+  );
+  return { ...result, entries };
+}
+
+const GEMINI_ROOT_FILES = new Set(["AGENTS.md", "GEMINI.md"]);
+
+/** dot-gemini-root publishes only the two root instruction files. */
+function isGeminiRootFileKey(syncKey: string): boolean {
+  if (!syncKey.startsWith("dot-gemini-root/")) {
+    return true;
+  }
+  return GEMINI_ROOT_FILES.has(syncKey.slice("dot-gemini-root/".length));
+}
+
+function isAgentsOrGeminiPairKey(syncKey: string): boolean {
+  return (
+    syncKey === "dot-gemini/AGENTS.md" ||
+    syncKey === "dot-gemini/GEMINI.md" ||
+    syncKey === "dot-gemini-root/AGENTS.md" ||
+    syncKey === "dot-gemini-root/GEMINI.md"
+  );
+}
+
+function realpathIdentity(real: string): string {
+  const resolved = path.resolve(real);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Content identity for same-file detection. `fs.realpath` canonicalizes
+ * symlinks and junctions but does NOT detect hard links: two hard-linked
+ * paths resolve to themselves. The inode pair (dev+ino, which Node exposes
+ * on Windows too) is the only reliable hard-link identity, so it is the
+ * primary key and realpath is the fallback when stat or a meaningful ino
+ * is unavailable.
+ */
+async function sameFileIdentity(abs: string): Promise<string | undefined> {
+  try {
+    const st = await fs.stat(abs);
+    if (typeof st.ino === "number" && st.ino > 0) {
+      return `ino:${st.dev}:${st.ino}`;
+    }
+  } catch {
+    // Fall through to the realpath identity below.
+  }
+  try {
+    return `real:${realpathIdentity(await fs.realpath(abs))}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Config and root copies that are the same inode (hard link, or a junction
+ * the walk already followed) count as one sync key. Distinct files stay two.
+ */
+async function dedupeAgentsGeminiByRealpath(
+  entries: SyncFileEntry[]
+): Promise<SyncFileEntry[]> {
+  const seen = new Map<string, string>();
+  const drop = new Set<string>();
+  const ordered = [...entries].sort((a, b) =>
+    a.relativeSyncKey.localeCompare(b.relativeSyncKey)
+  );
+  for (const entry of ordered) {
+    if (!isAgentsOrGeminiPairKey(entry.relativeSyncKey)) {
+      continue;
+    }
+    const identity0 = await sameFileIdentity(entry.absolutePath);
+    if (!identity0) {
+      continue;
+    }
+    const identity = `${entry.relativeSyncKey.endsWith("/GEMINI.md") ? "gemini" : "agents"}:${identity0}`;
+    const previous = seen.get(identity);
+    if (previous && previous !== entry.relativeSyncKey) {
+      drop.add(entry.relativeSyncKey);
+    } else {
+      seen.set(identity, entry.relativeSyncKey);
+    }
+  }
+  if (drop.size === 0) {
+    return entries;
+  }
+  return entries.filter((entry) => !drop.has(entry.relativeSyncKey));
 }
 
 /** Skill containers Antigravity IDE actually reads (App scope; CLI-only dirs excluded). */

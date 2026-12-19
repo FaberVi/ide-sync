@@ -4,7 +4,7 @@ import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { activeHostScopeRoots } from "./host-profile.js";
 import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
-import { resolveSyncRoots, type SyncRoots } from "./paths.js";
+import { isExcludedSyncKey, resolveSyncRoots, type SyncRoots } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
 import {
   indexCloneSyncFiles,
@@ -351,6 +351,89 @@ export async function restoreVacantSkillFoldersFromClone(options: {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Restored ${restored.length} file(s) into empty skill folders from the clone`
     );
+  }
+  return restored.sort();
+}
+
+/**
+ * Sync keys {@link restoreVacantSkillFoldersFromClone} would copy into empty
+ * local skill directories. Reads the clone and does not write.
+ */
+export async function listVacantSkillRestoreKeys(options: {
+  clonePath: string;
+  basePath: string;
+  roots?: SyncRoots;
+}): Promise<string[]> {
+  const roots = options.roots ?? resolveSyncRoots();
+  let index: Awaited<ReturnType<typeof indexCloneSyncFiles>>;
+  try {
+    index = await indexCloneSyncFiles(options.clonePath, options.basePath);
+  } catch {
+    return [];
+  }
+  let manifest: Awaited<ReturnType<typeof readCloneManifest>>;
+  try {
+    manifest = await readCloneManifest(options.clonePath, options.basePath);
+  } catch {
+    return [];
+  }
+  const byPrefix = new Map<string, string[]>();
+  for (const key of new Set([...index.nested.keys(), ...index.dashed.keys()])) {
+    if (!cloneKeyInSyncSet(key)) {
+      continue;
+    }
+    const prefix = skillFolderPrefix(key);
+    if (!prefix) {
+      continue;
+    }
+    const keys = byPrefix.get(prefix) ?? [];
+    keys.push(key);
+    byPrefix.set(prefix, keys);
+  }
+  const scopeRoots = [roots.cursorUser, roots.dotCursor, ...activeHostScopeRoots()];
+  const restored: string[] = [];
+  for (const [prefix, keys] of byPrefix) {
+    const skillDir = skillFolderAbsolutePath(prefix, roots);
+    if (!skillDir || !isSafeSkillFolderPath(skillDir, roots)) {
+      continue;
+    }
+    const containing = findContainingRoot(skillDir, scopeRoots) ?? path.dirname(skillDir);
+    if (await pathCrossesLink(skillDir, containing)) {
+      continue;
+    }
+    if (!(await isVacantSkillDirectory(skillDir))) {
+      continue;
+    }
+    const folderKeys: string[] = [];
+    let aborted = false;
+    for (const key of keys.sort()) {
+      if (!keyUnderSkillPrefix(key, prefix)) {
+        continue;
+      }
+      const cloneAbs = resolveCloneAbs(index, key);
+      const localAbs = syncKeyToAbsolutePath(key, roots);
+      if (!cloneAbs || !localAbs) {
+        continue;
+      }
+      if (await pathCrossesLink(localAbs, containing)) {
+        continue;
+      }
+      try {
+        await readCloneBuffer(cloneAbs, key, manifest);
+      } catch {
+        aborted = true;
+        break;
+      }
+      // The refill copies verbatim, but the following enumeration drops
+      // excluded keys (artifact segments, denylist, MCP gating, user globs):
+      // counting them would overstate what the next push writes.
+      if (!isExcludedSyncKey(key)) {
+        folderKeys.push(key);
+      }
+    }
+    if (!aborted) {
+      restored.push(...folderKeys);
+    }
   }
   return restored.sort();
 }

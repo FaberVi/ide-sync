@@ -2,7 +2,18 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { minimatch } from "minimatch";
 import { pathCrossesLink } from "./path-link-guard.js";
+import {
+  collectPublishedSyncTargets,
+  linkedTargetIsPublished,
+} from "./scoped-sync-link-targets.js";
+import { parseScopedPath, pathStaysInside } from "./scoped-sync-patterns.js";
 import type { SyncFileEntry } from "./types.js";
+
+export {
+  parseScopedPath,
+  pathStaysInside,
+  type ScopedPathEntry,
+} from "./scoped-sync-patterns.js";
 
 const MAX_SYNC_VSIX_BYTES = 50 * 1024 * 1024;
 
@@ -23,30 +34,6 @@ export const SCOPED_BASE_DENY_SEGMENTS = new Set([
 ]);
 
 const SENSITIVE_FILE_NAME = /(?:^|[-_.])(?:token|secret|credentials?)(?:[-_.]|$)/i;
-
-type ScopedTree = { kind: "tree"; scope: string; child: string };
-type ScopedFile = { kind: "file"; scope: string; relativeFile: string };
-type ScopedEntry = ScopedTree | ScopedFile;
-
-export type ScopedPathEntry = ScopedEntry;
-
-export function pathStaysInside(base: string, candidate: string): boolean {
-  const root = path.resolve(base);
-  const target = path.resolve(candidate);
-  const relative = path.relative(root, target);
-  if (relative === "") {
-    return false;
-  }
-  return (
-    relative !== ".." &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
-}
-
-function hasDotSegment(relative: string): boolean {
-  return relative.split("/").some((part) => part === "" || part === "." || part === "..");
-}
 
 export function isSensitiveSyncFileName(fileName: string): boolean {
   if (/\.restore-tmp-\d+-\d+(\.tmp)?$/.test(fileName)) {
@@ -90,36 +77,11 @@ export function isSensitiveSyncFileName(fileName: string): boolean {
   );
 }
 
-export function parseScopedPath(
-  entry: string,
-  scopes: ReadonlySet<string>
-): ScopedEntry | undefined {
-  const colon = entry.indexOf(":");
-  if (colon <= 0) {
-    return undefined;
-  }
-  const scope = entry.slice(0, colon);
-  const pattern = entry.slice(colon + 1);
-  if (!scopes.has(scope) || !pattern || hasDotSegment(pattern.replace(/\/\*\*$/, ""))) {
-    return undefined;
-  }
-  if (pattern.endsWith("/**")) {
-    const child = pattern.slice(0, -3);
-    if (!child || child.endsWith("/")) {
-      return undefined;
-    }
-    return { kind: "tree", scope, child };
-  }
-  if (pattern.includes("*")) {
-    return undefined;
-  }
-  return { kind: "file", scope, relativeFile: pattern };
-}
-
 async function listFiles(
   dir: string,
   denySegments: ReadonlySet<string>,
-  incompleteDirs: string[]
+  incompleteDirs: string[],
+  isPublishedLinkTarget: (linkedPath: string) => Promise<boolean>
 ): Promise<string[]> {
   const results: string[] = [];
   let entries: import("node:fs").Dirent[];
@@ -143,11 +105,13 @@ async function listFiles(
     }
     const full = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) {
-      incompleteDirs.push(full);
+      if (!(await isPublishedLinkTarget(full))) {
+        incompleteDirs.push(full);
+      }
       continue;
     }
     if (entry.isDirectory()) {
-      const nested = await listFiles(full, denySegments, incompleteDirs);
+      const nested = await listFiles(full, denySegments, incompleteDirs, isPublishedLinkTarget);
       for (const file of nested) {
         results.push(file);
       }
@@ -159,13 +123,13 @@ async function listFiles(
         if (st.isFile()) {
           results.push(full);
         } else if (st.isDirectory()) {
-          const nested = await listFiles(full, denySegments, incompleteDirs);
+          const nested = await listFiles(full, denySegments, incompleteDirs, isPublishedLinkTarget);
           for (const file of nested) {
             results.push(file);
           }
-        } else {
-          // Symlink (race replacement) or any other special file: record
-          // incomplete instead of silently dropping the entry.
+        } else if (!st.isSymbolicLink() || !(await isPublishedLinkTarget(full))) {
+          // A symlink race replacement is safe to drop only when its target
+          // is published through another sync path; special files never are.
           incompleteDirs.push(full);
         }
       } catch (err) {
@@ -226,6 +190,9 @@ export async function enumerateScopedEntriesWithCompleteness(
   const checkedScopes = new Set<string>();
   const absentScopes = new Set<string>();
   const reportedMissingScopes = new Set<string>();
+  const publishedTargets = await collectPublishedSyncTargets(patterns, config);
+  const isPublishedLinkTarget = (linkedPath: string): Promise<boolean> =>
+    linkedTargetIsPublished(linkedPath, publishedTargets, config);
 
   for (const raw of patterns) {
     const scoped = parseScopedPath(raw, config.scopes);
@@ -278,11 +245,13 @@ export async function enumerateScopedEntriesWithCompleteness(
         continue;
       }
       if (await pathCrossesLink(absolutePath, base)) {
-        incompleteDirs.push(absolutePath);
+        if (!(await isPublishedLinkTarget(absolutePath))) {
+          incompleteDirs.push(absolutePath);
+        }
         continue;
       }
       const relativeSyncKey = `${prefix}/${scoped.relativeFile}`;
-      await pushFile(entries, seen, absolutePath, relativeSyncKey, scoped.relativeFile, config, incompleteDirs, oversizedPaths);
+      await pushFile(entries, seen, absolutePath, relativeSyncKey, scoped.relativeFile, config, incompleteDirs, oversizedPaths, isPublishedLinkTarget);
       continue;
     }
     const childAbs = path.resolve(base, ...scoped.child.split("/"));
@@ -294,10 +263,12 @@ export async function enumerateScopedEntriesWithCompleteness(
     // child here is simply an empty tree.)
     // A junctioned tree root must not publish outside files under forged keys.
     if (await pathCrossesLink(childAbs, base)) {
-      incompleteDirs.push(childAbs);
+      if (!(await isPublishedLinkTarget(childAbs))) {
+        incompleteDirs.push(childAbs);
+      }
       continue;
     }
-    const files = await listFiles(childAbs, config.denySegments, incompleteDirs);
+    const files = await listFiles(childAbs, config.denySegments, incompleteDirs, isPublishedLinkTarget);
     for (const absolutePath of files) {
       const rel = path.relative(childAbs, absolutePath).split(path.sep).join("/");
       if (config.includeTreeFile && !config.includeTreeFile(scoped.scope, scoped.child, rel)) {
@@ -315,7 +286,8 @@ export async function enumerateScopedEntriesWithCompleteness(
         keyRel,
         config,
         incompleteDirs,
-        oversizedPaths
+        oversizedPaths,
+        isPublishedLinkTarget
       );
     }
   }
@@ -336,7 +308,8 @@ async function pushFile(
   denyRelative: string,
   config: Pick<ScopedEnumConfig, "isExcluded" | "maxBytes" | "excludeGlobs">,
   incompleteDirs: string[],
-  oversizedPaths: string[]
+  oversizedPaths: string[],
+  isPublishedLinkTarget: (linkedPath: string) => Promise<boolean>
 ): Promise<void> {
   if (seen.has(relativeSyncKey) || config.isExcluded(denyRelative)) {
     return;
@@ -356,7 +329,13 @@ async function pushFile(
   }
   // One lstat drives symlink rejection, file check and size: a stat()
   // follow-up would re-open a check-then-publish TOCTOU on swapped links.
-  if (lst.isSymbolicLink() || !lst.isFile()) {
+  if (lst.isSymbolicLink()) {
+    if (!(await isPublishedLinkTarget(absolutePath))) {
+      incompleteDirs.push(absolutePath);
+    }
+    return;
+  }
+  if (!lst.isFile()) {
     incompleteDirs.push(absolutePath);
     return;
   }

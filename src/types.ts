@@ -114,6 +114,26 @@ export interface ResolvedConflict {
   resolution: ConflictResolution;
 }
 
+/** Categories a Push published, stored on the history row and translated in the sidebar. */
+export const PUSH_GOAL_IDS = [
+  "settings",
+  "keybindings",
+  "snippets",
+  "extensions",
+  "vsix",
+  "hooks",
+  "skills",
+  "agents",
+  "rules",
+  "mcp",
+  "agentsMd",
+  "geminiMd",
+  "dotAgents",
+  "config",
+] as const;
+
+export type PushGoalId = (typeof PUSH_GOAL_IDS)[number];
+
 export type SyncHistoryAction = "created" | "updated" | "deleted";
 
 export interface SyncHistoryOperation {
@@ -125,7 +145,10 @@ export interface SyncHistoryEntry {
   timestamp: string;
   direction: "push" | "pull";
   trigger: "manual" | "scheduled" | "syncNow";
-  /** Files uploaded (push) or written (pull) in this operation. */
+  /**
+   * On a Push recorded with `host`, the files that Push wrote
+   * (`writtenKeys`). Pulls and older entries store the operation count.
+   */
   fileCount: number;
   /**
    * Total tracked sync files in the remote/manifest after (or for) this op.
@@ -143,4 +166,10 @@ export interface SyncHistoryEntry {
    * which only have `files`.
    */
   operations?: SyncHistoryOperation[];
+  /** Host that ran the Push. Absent on pulls and on entries written before 3.2.0. */
+  host?: "cursor" | "devin" | "antigravity";
+  /** User-facing host name captured when the Push completed. */
+  hostLabel?: string;
+  /** Categories present in the files that Push wrote. */
+  goals?: PushGoalId[];
 }

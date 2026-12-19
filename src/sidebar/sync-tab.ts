@@ -1,8 +1,8 @@
-import type { SyncHistoryEntry } from "../types.js";
+import type { PushGoalId, SyncHistoryEntry } from "../types.js";
 import { formatUnsyncedBulkCount } from "../unsynced-bulk.js";
 import { activeHostKind } from "../host-profile.js";
 import { productNameForHostKind } from "../product-display.js";
-import { formatRelativeTime, t } from "./i18n.js";
+import { formatRelativeTime, t, type MessageKey } from "./i18n.js";
 
 /** Visible sync-history rows per page in the sidebar. */
 export const HISTORY_PAGE_SIZE = 5;
@@ -139,9 +139,13 @@ export function formatHistoryFileDetail(entry: {
   totalFileCount?: number;
   success: boolean;
   error?: string;
+  host?: SyncHistoryEntry["host"];
 }): string {
   if (!entry.success) {
     return escapeHtml(formatHistoryError(entry.error));
+  }
+  if (entry.host) {
+    return escapeHtml(t("historyFiles", { n: entry.fileCount }));
   }
   if (
     typeof entry.totalFileCount === "number" &&
@@ -157,6 +161,60 @@ export function formatHistoryFileDetail(entry: {
   return escapeHtml(t("historyFiles", { n: entry.fileCount }));
 }
 
+const GOAL_MESSAGE: Record<PushGoalId, MessageKey> = {
+  settings: "goalSettings",
+  keybindings: "goalKeybindings",
+  snippets: "goalSnippets",
+  extensions: "goalExtensions",
+  vsix: "goalVsix",
+  hooks: "goalHooks",
+  skills: "goalSkills",
+  agents: "goalAgents",
+  rules: "goalRules",
+  mcp: "goalMcp",
+  agentsMd: "goalAgentsMd",
+  geminiMd: "goalGeminiMd",
+  dotAgents: "goalDotAgents",
+  config: "goalConfig",
+};
+
+/** Local `YYYY-MM-DD HH:mm` for a history row. */
+export function formatHistoryDateTime(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return isoString;
+  }
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function historyHostLabel(entry: SyncHistoryEntry): string | undefined {
+  const stored = entry.hostLabel?.trim();
+  if (stored) {
+    return stored;
+  }
+  if (entry.host) {
+    return productNameForHostKind(entry.host);
+  }
+  return undefined;
+}
+
+function renderHistoryGoals(goals: readonly PushGoalId[] | undefined): string {
+  if (!goals || goals.length === 0) {
+    return "";
+  }
+  const chips = goals
+    .filter((goal): goal is PushGoalId => goal in GOAL_MESSAGE)
+    .map(
+      (goal) =>
+        `<span class="history-goal">${escapeHtml(t(GOAL_MESSAGE[goal]))}</span>`
+    );
+  if (chips.length === 0) {
+    return "";
+  }
+  return `<span class="history-goals">${chips.join("")}</span>`;
+}
+
 export function renderHistoryEntry(entry: SyncHistoryEntry): string {
   const icon = entry.direction === "push" ? "arrow-up" : "arrow-down";
   const dirLabel = entry.direction === "push" ? t("push") : t("pull");
@@ -164,11 +222,23 @@ export function renderHistoryEntry(entry: SyncHistoryEntry): string {
   const statusClass = entry.success ? "success" : "failure";
   const statusDot = `<span class="status-dot ${statusClass}"></span>`;
   const time = relativeTime(entry.timestamp);
+  const when = formatHistoryDateTime(entry.timestamp);
   const detail = formatHistoryFileDetail(entry);
   const hasFiles = Array.isArray(entry.files) && entry.files.length > 0;
   const title = hasFiles ? t("historyShowFiles") : t("historyNoFiles");
+  const hostLabel = historyHostLabel(entry);
+  const goalsHtml = renderHistoryGoals(entry.goals);
+  const meta =
+    hostLabel || goalsHtml
+      ? `<div class="history-entry-meta">${
+          hostLabel
+            ? `<span class="history-host">${escapeHtml(hostLabel)}</span>`
+            : ""
+        }${goalsHtml}</div>`
+      : "";
 
   return `<div class="history-entry" role="button" tabindex="0" data-command="history:details" data-timestamp="${escapeHtml(entry.timestamp)}" title="${escapeHtml(title)}">
+    <div class="history-entry-main">
     <div class="history-entry-left">
       ${statusDot}
       <span class="codicon codicon-${icon}"></span>
@@ -177,12 +247,14 @@ export function renderHistoryEntry(entry: SyncHistoryEntry): string {
     </div>
     <div class="history-entry-right">
       <span class="history-detail">${detail}</span>
-      <span class="history-time">${time}</span>
+      <span class="history-time" title="${escapeHtml(time)}">${escapeHtml(when)}</span>
       <button type="button" class="history-delete-btn" data-command="history:delete" data-timestamp="${escapeHtml(entry.timestamp)}" title="${escapeHtml(t("historyDeleteHint"))}" aria-label="${escapeHtml(t("historyDeleteHint"))}">
         ${HISTORY_DELETE_ICON}
       </button>
       <span class="codicon codicon-chevron-right history-chevron" aria-hidden="true"></span>
     </div>
+    </div>
+    ${meta}
   </div>`;
 }
 

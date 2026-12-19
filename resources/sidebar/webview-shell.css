@@ -591,16 +591,53 @@ body {
 }
 .history-entry {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   padding: 8px 10px;
   border-radius: 6px;
   font-size: 12px;
-  gap: 8px;
+  gap: 6px;
   background: #0f0e0c;
   border: 1px solid transparent;
   transition: all 0.15s ease;
   cursor: pointer;
+}
+.history-entry-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.history-entry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding-left: 22px;
+}
+.history-host {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(237, 236, 236, 0.72);
+}
+.history-goals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.history-goal {
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  color: rgba(167, 243, 208, 0.9);
+  background: rgba(16, 185, 129, 0.08);
 }
 .history-entry:hover {
   background: #22201a;

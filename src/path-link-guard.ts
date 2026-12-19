@@ -5,6 +5,19 @@ function escapesRoot(relative: string): boolean {
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 }
 
+export function normalizeForContainment(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export function targetInsideOrEqual(target: string, root: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative === "" ||
+    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
 /**
  * The first root in `roots` that contains `absTarget` (strictly below it),
  * or undefined when no root contains it.
@@ -49,4 +62,75 @@ export async function pathCrossesLink(absTarget: string, absRoot: string): Promi
     }
   }
   return false;
+}
+
+async function resolveLinkChainPath(linkedPath: string): Promise<string | undefined> {
+  let current = path.resolve(linkedPath);
+  for (let hop = 0; hop < 40; hop += 1) {
+    let rawTarget: string;
+    try {
+      rawTarget = await fs.readlink(current);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "EINVAL" || code === "ENOENT" || code === "ENOTDIR") {
+        return current;
+      }
+      return undefined;
+    }
+    current = path.resolve(path.dirname(current), rawTarget);
+  }
+  return undefined;
+}
+
+async function resolveExistingAncestorInner(
+  p: string,
+  depth: number
+): Promise<string | undefined> {
+  if (depth > 40) {
+    return undefined;
+  }
+  let current = path.resolve(p);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      const real = await fs.realpath(current);
+      return rest.length ? path.join(real, ...rest.reverse()) : real;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return undefined;
+      }
+      const chainTarget = await resolveLinkChainPath(current);
+      if (!chainTarget) {
+        return undefined;
+      }
+      if (chainTarget !== current) {
+        const suffix = [...rest].reverse();
+        return resolveExistingAncestorInner(path.join(chainTarget, ...suffix), depth + 1);
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return undefined;
+      }
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+export async function resolveExistingAncestor(p: string): Promise<string | undefined> {
+  return resolveExistingAncestorInner(p, 0);
+}
+
+export async function resolveLinkTargetPath(linkedPath: string): Promise<string | undefined> {
+  try {
+    return await fs.realpath(linkedPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") {
+      return undefined;
+    }
+    const chainTarget = await resolveLinkChainPath(linkedPath);
+    return chainTarget ? resolveExistingAncestor(chainTarget) : undefined;
+  }
 }

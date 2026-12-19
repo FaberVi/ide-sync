@@ -17,7 +17,13 @@ import {
   resolveAntigravityLayout,
   resolveDevinLayout,
 } from "./host-profile.js";
-import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
+import {
+  findContainingRoot,
+  normalizeForContainment,
+  pathCrossesLink,
+  resolveLinkTargetPath,
+  targetInsideOrEqual,
+} from "./path-link-guard.js";
 import {
   SYNC_KEY_PREFIXES,
   hasMalformedSyncKeySegment,
@@ -445,46 +451,6 @@ export async function findLinkedSkillPathsDetailed(
 }
 
 /**
- * Fail-closed guard: refuse the whole sync operation when skill content is
- * reachable through links. A partial sync around linked folders would corrupt
- * the three-way state, publish external content, or delete remote skills, so
- * the operation stops with an actionable message instead.
- */
-function normalizeForContainment(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-function targetInsideRoot(target: string, root: string): boolean {
-  const relative = path.relative(root, target);
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  );
-}
-
-/**
- * Final target path of a link chain, following readlink hops without
- * requiring the target to exist. Returns undefined on resolution loops.
- * Relative link targets resolve against the link's parent directory.
- */
-async function resolveLinkChainPath(linkedPath: string): Promise<string | undefined> {
-  let current = path.resolve(linkedPath);
-  for (let hop = 0; hop < 40; hop += 1) {
-    let rawTarget: string;
-    try {
-      rawTarget = await fs.readlink(current);
-    } catch {
-      // EINVAL/ENOENT: the chain ends here, at an existing real entry or at
-      // a not-yet-created target path. Either way this is the final path.
-      return current;
-    }
-    current = path.resolve(path.dirname(current), rawTarget);
-  }
-  return undefined;
-}
-
-/**
  * True when the linked path resolves to a target inside one of the sync
  * scope roots. A link's safety depends on where it points, not on whether
  * the target exists yet: installers create junctions before populating
@@ -493,42 +459,13 @@ async function resolveLinkChainPath(linkedPath: string): Promise<string | undefi
  * symlinks resolve; dangling ones classify by their final chain path.
  * Loops and unresolvable chains are never internal.
  */
-/**
- * Resolve the nearest existing ancestor of `p` with realpath and re-append
- * the missing remainder, so intermediate junctions in a dangling target
- * path are classified by their real destination, not their textual one.
- */
-async function resolveExistingAncestor(p: string): Promise<string> {
-  let current = path.resolve(p);
-  const rest: string[] = [];
-  for (;;) {
-    try {
-      const real = await fs.realpath(current);
-      return rest.length ? path.join(real, ...rest.reverse()) : real;
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return p;
-      }
-      rest.push(path.basename(current));
-      current = parent;
-    }
-  }
-}
-
 async function linkTargetIsInternal(linkedPath: string, rootsReal: string[]): Promise<boolean> {
-  let target: string | undefined;
-  try {
-    target = await fs.realpath(linkedPath);
-  } catch {
-    const chainTarget = await resolveLinkChainPath(linkedPath);
-    target = chainTarget ? await resolveExistingAncestor(chainTarget) : undefined;
-  }
+  const target = await resolveLinkTargetPath(linkedPath);
   if (!target) {
     return false;
   }
   const normalized = normalizeForContainment(target);
-  return rootsReal.some((root) => targetInsideRoot(normalized, root));
+  return rootsReal.some((root) => targetInsideOrEqual(normalized, root));
 }
 
 /**

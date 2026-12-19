@@ -4,13 +4,23 @@
 
 Sync the IDE you are running. **Grok Build** syncs user settings and the matching files under `~/.cursor`. **Devin Desktop** syncs the same kinds of files from its User folder and agent directories. **Antigravity IDE** syncs its User folder plus the agent customization files under `~/.gemini/config` and the cross-vendor `~/.agents` skills. All three use a **private GitHub repository** and a local `git` clone, with manual push/pull and optional scheduled sync, each on its own branch. Conversations are not synced.
 
+## Supported hosts (3.2)
+
+| Host | Git branch | Repo folder | What syncs |
+|------|------------|-------------|------------|
+| **Grok Build** | `grok-build` | `cursor-sync` | `Cursor/User` (settings, keybindings, snippets, extensions, VSIX, hooks, agents, skills) and the matching files under `~/.cursor` |
+| **Devin Desktop** | `devin` | `devin-sync` | Devin User folder, agent config/hooks/skills, `~/.devin` rules, Windsurf-legacy user files, and `~/.agents` |
+| **Antigravity IDE** | `antigravity` | `antigravity-sync` | `Antigravity IDE/User`, `~/.gemini/config`, root `AGENTS.md`/`GEMINI.md` under `~/.gemini`, and `~/.agents` (post-2.0 layout only) |
+
+Each host writes only its own branch and folder. A repository manifest from another host (or with no `host`) is refused instead of mixing trees. Visual Studio Code is not a supported host.
+
 **Highlights (3.2):** Antigravity IDE host (branch `antigravity`, folder `antigravity-sync`); sync-safety fixes (a kept-local skill is never wiped by a mirror pull, cancelled pulls leave no refilled skill folders behind, and sync state never advances past files that were skipped); telemetry no longer leaves the machine.
 
 **Highlights (3.0):** public name **IDE Sync**; Devin Desktop host; `ideSync.*` settings with `cursorSync.*` aliases; bulk-folder warning before sync; fixed sync set (no chat backup).
 
 **Highlights (2.2.x):** sync review panel, local deletion replay, Windows lock recovery, live files tracked count, Italian UI.
 
-Current version: **3.2.0**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build, Devin Desktop, or Antigravity IDE** (`engines.vscode` floor is VS Code 1.107, which Antigravity IDE 1.107 satisfies; Grok Build and Devin are newer), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository). Visual Studio Code is not a supported host.
+Current version: **3.2.1**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build, Devin Desktop, or Antigravity IDE** (`engines.vscode` floor is VS Code 1.107, which Antigravity IDE 1.107 satisfies; Grok Build and Devin are newer), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository).
 
 ## Build and Install
 
@@ -18,7 +28,7 @@ Current version: **3.2.0**. Development happens on the **`dev`** branch; **`main
 
 - [Node.js](https://nodejs.org/) 20+ and [pnpm](https://pnpm.io/)
 - [Git](https://git-scm.com/download/win) on PATH (Git for Windows on Windows)
-- **Grok Build** with the `cursor` CLI on your `PATH` (install command name is unchanged), or Devin Desktop / Antigravity IDE (Install from VSIX)
+- One supported host: **Grok Build** (the `cursor` CLI name is unchanged), **Devin Desktop**, or **Antigravity IDE**
 
 ### 1. Install dependencies
 
@@ -40,29 +50,37 @@ This runs the production build (`esbuild`) and packages with `@vscode/vsce`. Out
 ide-sync-<version>.vsix
 ```
 
-For example: `ide-sync-3.2.0.vsix` in the repository root.
+For example: `ide-sync-3.2.1.vsix` in the repository root.
 
 On macOS or Linux you can also run `./package-vsix.sh`.
 
 ### 3. Install the extension
 
+Install the same `ide-sync-3.2.1.vsix` on every host.
+
 **Grok Build**:
 
 ```bash
-cursor --install-extension ./ide-sync-3.2.0.vsix --force
+cursor --install-extension ./ide-sync-3.2.1.vsix --force
 ```
 
-Replace `3.2.0` with the version from `package.json`. Use `--force` to upgrade an existing install. Install the same VSIX from **Devin Desktop** or **Antigravity IDE** (Extensions: Install from VSIX). Plain VS Code is not a supported host.
+Replace `3.2.1` with the version from `package.json`. Use `--force` to upgrade an existing install.
 
 **Windows (PowerShell)**:
 
 ```powershell
-cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.2.0.vsix" --force
+cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.2.1.vsix" --force
 ```
+
+**Devin Desktop** and **Antigravity IDE**: Command Palette → **Extensions: Install from VSIX…** and pick that file.
+
+Antigravity IDE's extension gallery is Open VSX. Until 3.2.1 is published there, do **not** install `fabervi.cursor-sync` from the Antigravity Extensions view: Open VSX still serves 3.1.0 (`engines.vscode` `^1.128.0`), which Antigravity IDE 1.107 rejects. The 3.2.1 VSIX is the supported install path.
+
+Plain VS Code is not a supported host.
 
 ### 4. Reload the window
 
-Run **Developer: Reload Window** from the Command Palette so Grok Build loads the new build.
+Run **Developer: Reload Window** from the Command Palette in the host you installed into.
 
 ### Development workflow
 
@@ -91,6 +109,19 @@ The sync set is fixed: `settings.json`, `keybindings.json`, `snippets/**`, `exte
 ### Grok Build user data (`~/.cursor`)
 
 Skill-creator / skill-forge eval artifacts (`skill-snapshot/`, `skill-*-backup/`, and `iteration-*` / `eval-*` / `outputs` under eval workspaces) are **never** synced. On activate and after push/pull, IDE Sync can merge missing files from snapshots into live skills, relocate orphan snapshots, and publish recovered skills without a full settings push.
+
+### Devin Desktop
+
+| What | On disk |
+|------|---------|
+| User config | `%APPDATA%\Devin\User\` (Windows), `~/Library/Application Support/Devin/User/` (macOS), `~/.config/Devin/User/` (Linux) |
+| Agent config | `%APPDATA%\devin\` (Windows), `~/.config/devin/` (macOS / Linux) |
+| User data | `~/.devin/` |
+| Windsurf legacy | `~/.codeium/windsurf/` |
+| Cross-vendor skills | `~/.agents/` |
+| Extensions manifest | `~/.devin/extensions/extensions.json` (read only, to pack private VSIX packages like the other hosts) |
+
+The Devin sync set is fixed: `settings.json`, `keybindings.json`, `snippets/**`, `extensions.json`, and `vsix/**` from the User folder (clone prefix `devin-ide/`); `skills/**`, `agents/**`, `hooks.v1.json`, `hooks/**`, and `config.json` from the agent folder (prefix `devin-agent/`); `rules/**` from `~/.devin` (prefix `dot-devin/`); Windsurf-legacy `skills/**`, `rules/**`, `global_workflows/**`, and the user-written `memories/global_rules.md` (prefix `codeium-legacy/`); and `skills/**` plus `.skill-lock.json` from `~/.agents` (prefix `dot-agents/`). MCP-gated files are `mcp_config.json` in the agent folder and both `mcp_config.json` and `windsurf/mcp_config.json` under `~/.codeium`. Inside the agent `config.json`, the machine-local `shell` section is excluded from the synced copy. Cascade `*.pb` memories stay local (machine- and project-bound encrypted blobs). `~/.devin/plans` and `~/.devin/skills` are not published: plans are ephemeral, and Devin reads global skills from the agent folder and `~/.agents`, not from `~/.devin/skills`.
 
 ### Antigravity IDE
 
@@ -122,7 +153,7 @@ Use a [classic PAT](https://github.com/settings/tokens) with **`repo`** scope, o
 2. Paste your token (stored in VS Code SecretStorage). The PAT is passed to git only as `http.extraHeader`; it is never written into the remote URL or `.git/config`.
 3. Choose the repository from the list. **Create repository** still asks for `owner/name` and can create it (private or public).
 
-The local clone lives under extension global storage (`sync-repo`), sparse-checked out to `ideSync.destination.path`. Grok Build defaults to `cursor-sync` (`{path}/cursor-user/…`, `{path}/dot-cursor/…`). Devin defaults to `devin-sync` when path is unset (`devin-ide/`, `devin-agent/`, `dot-devin/`, `codeium-legacy/`, `dot-agents/`). Antigravity IDE defaults to `antigravity-sync` when path is unset (`antigravity-user/`, `dot-gemini/`, `dot-gemini-root/`, `dot-agents/`). An existing saved path always wins over these defaults. Devin publishes settings, keybindings, snippets, extensions, VSIX packages, `hooks.v1.json` and hook scripts, the agent `config.json`, agents, skills, global rules (`~/.devin/rules`), Windsurf legacy skills, the user-written `global_rules.md`, rules, and global workflows, and the cross-vendor `~/.agents` skills with their `.skill-lock.json`. Legacy `cursorSync.*` keys still work as aliases. The synced `vsix/` folder is managed for vsix-installed extension ids: when a new version is packed, superseded versions of the same id are pruned and the push mirror removes them, so do not keep manual copies named `<extension-id>-<version>.vsix` there.
+The local clone lives under extension global storage (`sync-repo`), sparse-checked out to `ideSync.destination.path`. Grok Build defaults to `cursor-sync` (`{path}/cursor-user/…`, `{path}/dot-cursor/…`). Devin defaults to `devin-sync` when path is unset (`devin-ide/`, `devin-agent/`, `dot-devin/`, `codeium-legacy/`, `dot-agents/`). Antigravity IDE defaults to `antigravity-sync` when path is unset (`antigravity-user/`, `dot-gemini/`, `dot-gemini-root/`, `dot-agents/`). An existing saved path always wins over these defaults. Legacy `cursorSync.*` keys still work as aliases. The synced `vsix/` folder is managed for vsix-installed extension ids: when a new version is packed, superseded versions of the same id are pruned and the push mirror removes them, so do not keep manual copies named `<extension-id>-<version>.vsix` there.
 
 ### 3. Push and pull
 
@@ -133,7 +164,7 @@ The local clone lives under extension global storage (`sync-repo`), sparse-check
 - **Sync Now** uses the same decision table as the scheduler: pull if origin is ahead or a never-synced machine already has nested clone files; otherwise push. If origin is ahead and this machine deleted synced files, those deletions are committed in the local clone and replayed onto origin before remote files are copied in, then pushed. A Sync Now pull is git-like: it updates tracked files and **keeps local-only** synced files (skills, MCP, settings, extras in a tracked skill). Files removed on this machine after a previous sync stay deleted (listed in the review tab when origin is ahead). If both sides changed the same file, an **editor tab** (`IDE Sync: Conflicts`) lets you keep local or remote per file. Fast-forward only — no content merge, except replaying a local deletion commit when origin is also ahead. **Reset to remote** still mirrors the clone, including files you deleted locally.
 - When origin is ahead, the Sync tab shows a banner, the status bar shows remote updates, and a toast appears once until you pull or histories match again.
 - Scheduled sync **never** shows the pull replace modal or the conflict tab: if a pull would be required it skips and records history `"pull required"`.
-- **Stop Sync** aborts the in-flight run, restores local Grok Build files that run changed, and can `git reset --hard` the clone to the SHA captured before copy.
+- **Stop Sync** aborts the in-flight run, restores local files that run changed on the active host, and can `git reset --hard` the clone to the SHA captured before copy.
 
 Gist destination, one-shot Gist export/import, and the old Gist Mirror destination were removed in 2.0. Leftover `destination.type = gist` settings show a warning to connect a repository; there is no automatic Gist content migration.
 
@@ -160,10 +191,10 @@ The **IDE Sync** activity bar view has two tabs:
 
 ### Sync
 
-- Status card (relative last sync, direction, **files tracked** from the live file scan after hydration — not a stale checksum count from an old sync). On first open the tab shows **Loading…** until sync metadata is hydrated — not a false “never synced” state.
+- Status card (relative last sync, direction, **files tracked** — the files the next Push would write, including private VSIX packages, vacant skill files refilled from the clone, and on Grok Build the skill-forge files that would be merged, predicted without changing disk — not a stale checksum count from an old sync). On first open the tab shows **Loading…** until sync metadata is hydrated — not a false “never synced” state.
 - View title: **refresh sync status** only (localized in Italian when `cursorSync.ui.language` is `it`).
-- **Sync Now**, then Push, Pull, and Reset to remote. Open clone and Grok Build folder sit in a separate Folders row; they only reveal a directory
-- Sync history: click a row to open its file list in the file panel (the same one used for commit and status files). Click a file there to open it in the editor. Delete one entry (trash icon) or **Clear** all via the control next to the History title (both ask for modal confirmation)
+- **Sync Now**, then Push, Pull, and Reset to remote. Open clone and the active host’s data folder sit in a separate Folders row; they only reveal a directory
+- Sync history, on the Sync tab: each row shows the date and time. A Push row also shows the host name (Grok Build, Devin Desktop, or Antigravity IDE), the number of files that Push wrote, and goal labels for what it published. Click a row to open its file list in the file panel (the same one used for commit and status files). Click a file there to open it in the editor. Delete one entry (trash icon) or **Clear** all via the control next to the History title (both ask for modal confirmation)
 - Live progress with elapsed time and absolute percent on pull/push; large repo pushes upload Git trees in chunks to avoid GitHub timeouts
 
 ### Settings

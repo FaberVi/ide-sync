@@ -12,7 +12,7 @@ import { renderSyncPane } from "./sync-tab.js";
 import { renderSettingsPane, readSettingsValues } from "./settings-tab.js";
 import { t, webviewI18nPayload } from "./i18n.js";
 import { escapeHtml } from "./sync-tab.js";
-import { enumerateActiveHostFiles } from "../host-profile.js";
+import { countFilesAsNextPushWould } from "../sync-file-count.js";
 import { findUnsyncedBulkDirs } from "../unsynced-bulk.js";
 import { getSyncClonePath, readRepoIdentity } from "../sync-clone.js";
 import {
@@ -70,8 +70,15 @@ export async function buildSyncTabState(
   if (!deferHeavyMetrics) {
     if (syncState) {
       try {
-        const localEntries = await enumerateActiveHostFiles();
-        fileCount = localEntries.length;
+        const identity = readRepoIdentity();
+        fileCount = await countFilesAsNextPushWould(
+          identity
+            ? {
+                clonePath: getSyncClonePath(context),
+                basePath: identity.basePath,
+              }
+            : {}
+        );
       } catch {
         // Keep syncState checksum count fallback
       }

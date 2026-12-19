@@ -269,6 +269,45 @@ describe("migrateSkillSyncArtifacts", () => {
     ).toBe("# bogus\n");
   });
 
+  it("strips symlinks and hard-linked files when relocating orphan snapshots", async () => {
+    const bogus = path.join(skillsRoot, "skill-snapshot");
+    await fs.mkdir(bogus, { recursive: true });
+    await fs.writeFile(path.join(bogus, "SKILL.md"), "# bogus\n");
+    const outside = path.join(tmpDir, "outside-secret.txt");
+    await fs.writeFile(outside, "secret-material");
+    await fs.link(outside, path.join(bogus, "notes.md"));
+    const outsideDir = path.join(tmpDir, "outside-dir");
+    await fs.mkdir(outsideDir);
+    try {
+      await fs.symlink(outsideDir, path.join(bogus, "linked-dir"), "junction");
+    } catch {
+      // Junction creation needs no privilege on Windows; skip if it fails.
+    }
+
+    const { migrateSkillSyncArtifacts, predictSkillForgeSyncDelta } = await import(
+      "../src/skill-artifacts-migrate.js"
+    );
+    const predicted = await predictSkillForgeSyncDelta(tmpDir);
+    expect(
+      predicted.added.some((file) => file.relativePath.endsWith("/notes.md"))
+    ).toBe(false);
+
+    const result = await migrateSkillSyncArtifacts(tmpDir);
+
+    const recoveredDir = path.join(
+      skillsRoot,
+      ...result.recoveredSkillDirs[0]!.split("/").slice(1)
+    );
+    expect(await fs.readFile(path.join(recoveredDir, "SKILL.md"), "utf-8")).toBe(
+      "# bogus\n"
+    );
+    // The hard link is stripped so its content is never published through
+    // the recovered tree; the original outside copy is untouched.
+    await expect(fs.access(path.join(recoveredDir, "notes.md"))).rejects.toThrow();
+    expect(await fs.readFile(outside, "utf-8")).toBe("secret-material");
+    await expect(fs.access(path.join(recoveredDir, "linked-dir"))).rejects.toThrow();
+  });
+
   it("merges then removes nested skill-snapshot under real skills", async () => {
     const skillDir = path.join(skillsRoot, "django-vue-bootstrap");
     await fs.mkdir(path.join(skillDir, "skill-snapshot", "scripts"), {
@@ -302,6 +341,123 @@ describe("migrateSkillSyncArtifacts", () => {
     expect(
       await fs.readFile(path.join(skillDir, "scripts", "extra.py"), "utf-8")
     ).toBe("x\n");
+  });
+
+  it("does not promote a workspace name that escapes skills/", async () => {
+    const workspace = path.join(skillsRoot, "..-workspace", "skill-snapshot");
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, "SKILL.md"), "# escaped\n");
+    await fs.writeFile(path.join(workspace, "mcp.json"), "{}\n");
+    await fs.mkdir(path.join(skillsRoot, "keep"), { recursive: true });
+    await fs.writeFile(path.join(skillsRoot, "keep", "SKILL.md"), "# keep\n");
+
+    const { migrateSkillSyncArtifacts, predictSkillForgeSyncDelta } = await import(
+      "../src/skill-artifacts-migrate.js"
+    );
+    const predicted = await predictSkillForgeSyncDelta(tmpDir);
+    expect(predicted.added.some((file) => file.relativePath.split("/").includes(".."))).toBe(
+      false
+    );
+
+    await migrateSkillSyncArtifacts(tmpDir);
+
+    await expect(fs.access(path.join(tmpDir, "SKILL.md"))).rejects.toThrow();
+    await expect(fs.access(path.join(tmpDir, "mcp.json"))).rejects.toThrow();
+    await expect(fs.access(path.join(skillsRoot, "SKILL.md"))).rejects.toThrow();
+    expect(await fs.readFile(path.join(skillsRoot, "keep", "SKILL.md"), "utf-8")).toBe(
+      "# keep\n"
+    );
+    // The workspace cannot be promoted anywhere, so its content is the only
+    // copy: deletion would destroy it. It must survive untouched.
+    expect(
+      await fs.readFile(path.join(skillsRoot, "..-workspace", "skill-snapshot", "SKILL.md"), "utf-8")
+    ).toBe("# escaped\n");
+    expect(
+      await fs.readFile(path.join(skillsRoot, "..-workspace", "skill-snapshot", "mcp.json"), "utf-8")
+    ).toBe("{}\n");
+  });
+
+  it("does not copy a hard-linked snapshot file into the skill", async () => {
+    const outside = path.join(tmpDir, "outside-secret.txt");
+    await fs.writeFile(outside, "secret-material");
+    const snapshot = path.join(skillsRoot, "demo-workspace", "skill-snapshot");
+    await fs.mkdir(snapshot, { recursive: true });
+    await fs.writeFile(path.join(snapshot, "SKILL.md"), "# demo\n");
+    await fs.link(outside, path.join(snapshot, "notes.md"));
+
+    const { migrateSkillSyncArtifacts, predictSkillForgeSyncDelta } = await import(
+      "../src/skill-artifacts-migrate.js"
+    );
+    const predicted = await predictSkillForgeSyncDelta(tmpDir);
+    expect(predicted.added.map((file) => file.relativePath)).toEqual([
+      "skills/demo/SKILL.md",
+    ]);
+
+    await migrateSkillSyncArtifacts(tmpDir);
+
+    expect(await fs.readFile(path.join(skillsRoot, "demo", "SKILL.md"), "utf-8")).toBe(
+      "# demo\n"
+    );
+    await expect(fs.access(path.join(skillsRoot, "demo", "notes.md"))).rejects.toThrow();
+    expect(await fs.readFile(outside, "utf-8")).toBe("secret-material");
+  });
+
+  it("does not write through a junction at the derived skill path", async () => {
+    const outside = path.join(tmpDir, "outside-dir");
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(skillsRoot, "linked"), "junction");
+    const snapshot = path.join(skillsRoot, "linked-workspace", "skill-snapshot");
+    await fs.mkdir(snapshot, { recursive: true });
+    await fs.writeFile(path.join(snapshot, "SKILL.md"), "# via-junction\n");
+
+    const { migrateSkillSyncArtifacts, predictSkillForgeSyncDelta } = await import(
+      "../src/skill-artifacts-migrate.js"
+    );
+    const predicted = await predictSkillForgeSyncDelta(tmpDir);
+    expect(predicted.added.some((file) => file.relativePath.startsWith("skills/linked/"))).toBe(
+      false
+    );
+    expect(predicted.removedRelativePrefixes).not.toContain("skills/linked-workspace");
+
+    await migrateSkillSyncArtifacts(tmpDir);
+
+    await expect(fs.access(path.join(outside, "SKILL.md"))).rejects.toThrow();
+    await expect(fs.access(path.join(skillsRoot, "linked", "SKILL.md"))).rejects.toThrow();
+    // The merge was refused, so the snapshot is the only copy: it must survive.
+    expect(
+      await fs.readFile(path.join(snapshot, "SKILL.md"), "utf-8")
+    ).toBe("# via-junction\n");
+  });
+
+  it("does not write snapshot files through a junction inside the skill", async () => {
+    const outside = path.join(tmpDir, "outside-scripts");
+    await fs.mkdir(outside);
+    const skillDir = path.join(skillsRoot, "real");
+    await fs.mkdir(path.join(skillDir, "skill-snapshot", "scripts"), { recursive: true });
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), "# real\n");
+    await fs.writeFile(path.join(skillDir, "skill-snapshot", "scripts", "extra.py"), "pwn\n");
+    await fs.symlink(outside, path.join(skillDir, "scripts"), "junction");
+
+    const { migrateSkillSyncArtifacts, predictSkillForgeSyncDelta } = await import(
+      "../src/skill-artifacts-migrate.js"
+    );
+    const predicted = await predictSkillForgeSyncDelta(tmpDir);
+    expect(
+      predicted.added.some((file) => file.relativePath === "skills/real/scripts/extra.py")
+    ).toBe(false);
+
+    await migrateSkillSyncArtifacts(tmpDir);
+
+    await expect(fs.access(path.join(outside, "extra.py"))).rejects.toThrow();
+    expect(await fs.readFile(path.join(skillDir, "SKILL.md"), "utf-8")).toBe("# real\n");
+    // The copy was junction-blocked, so the snapshot holds the only extra.py:
+    // it must survive instead of being stripped with the artifact dirs.
+    expect(
+      await fs.readFile(
+        path.join(skillDir, "skill-snapshot", "scripts", "extra.py"),
+        "utf-8"
+      )
+    ).toBe("pwn\n");
   });
 
   it("is a no-op when skills directory is clean", async () => {

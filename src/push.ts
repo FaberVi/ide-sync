@@ -61,6 +61,8 @@ import {
   writeExtensionsFile,
 } from "./extensions.js";
 import { migrateAndLogSkillArtifacts } from "./skill-artifacts-migrate.js";
+import { pushGoalsFromSyncKeys } from "./push-history-goals.js";
+import { productNameForHostKind } from "./product-display.js";
 import {
   cloneAbsForSyncKey,
   copyCursorToClone,
@@ -298,16 +300,25 @@ async function doPush(
     updated: copied.writtenKeys.filter((key) => !createdOnPush.has(key)),
     deleted: copied.deletedKeys,
   });
+  const pushedFileCount = copied.writtenKeys.length;
+  const hostKind = activeHostKind();
+  const historyHost =
+    hostKind === "cursor" || hostKind === "devin" || hostKind === "antigravity"
+      ? hostKind
+      : undefined;
   try {
     await addSyncHistoryEntry(context, {
       timestamp: next.lastSyncTimestamp,
       direction: "push",
       trigger,
-      fileCount: historyFiles.fileCount,
-      totalFileCount: Math.max(Object.keys(copied.checksums).length, historyFiles.fileCount),
+      fileCount: pushedFileCount,
+      totalFileCount: pushedFileCount,
       success: true,
       files: historyFiles.files,
       operations: historyFiles.operations,
+      host: historyHost,
+      hostLabel: historyHost ? productNameForHostKind(historyHost) : undefined,
+      goals: pushGoalsFromSyncKeys(copied.writtenKeys),
     });
   } catch (err) {
     // State is saved and cloneReset cleared: a history failure must not

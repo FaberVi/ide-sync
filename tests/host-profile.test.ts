@@ -13,6 +13,7 @@ import {
   enumerateActiveHostWithCompleteness,
   enumerateAntigravityEntries,
   enumerateDevinEntries,
+  enumerateDevinEntriesWithCompleteness,
   extensionListSyncKey,
   installedExtensionsManifestPath,
   isAntigravitySyncExcluded,
@@ -28,6 +29,7 @@ import {
   type AntigravityLayout,
   type DevinLayout,
 } from "../src/host-profile.js";
+import { enumerateAntigravityEntriesWithCompleteness } from "../src/host-antigravity.js";
 import {
   applyCloneToCursor,
   copyCursorToClone,
@@ -267,6 +269,276 @@ describe("Devin enumeration", () => {
     ]);
   });
 
+  it("skips a legacy skill junction whose target is enumerated through dot-agents", async () => {
+    const target = path.join(layout.dotAgents, "skills", "unity-cli");
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "SKILL.md"), "skill");
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    await fs.symlink(
+      target,
+      path.join(legacySkills, "unity-cli"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toEqual([]);
+    expect(result.entries.map((entry) => entry.relativeSyncKey)).toEqual([
+      "dot-agents/skills/unity-cli/SKILL.md",
+    ]);
+  });
+
+  it("matches internal targets when the dot-agents root itself is a junction", async () => {
+    const realDotAgents = path.join(root, "real-dotagents");
+    const target = path.join(realDotAgents, "skills", "unity-cli");
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "SKILL.md"), "skill");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await fs.symlink(realDotAgents, layout.dotAgents, linkType);
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    await fs.symlink(
+      path.join(layout.dotAgents, "skills", "unity-cli"),
+      path.join(legacySkills, "unity-cli"),
+      linkType
+    );
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toEqual([]);
+    expect(result.entries.map((entry) => entry.relativeSyncKey)).toEqual([
+      "dot-agents/skills/unity-cli/SKILL.md",
+    ]);
+  });
+
+  it("skips a dangling legacy skill junction aimed inside dot-agents", async () => {
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    await fs.symlink(
+      path.join(layout.dotAgents, "skills", "unity-cli"),
+      path.join(legacySkills, "unity-cli"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toEqual([]);
+    expect(result.entries).toEqual([]);
+  });
+
+  it("still marks a legacy skill junction outside the sync trees incomplete", async () => {
+    const outside = path.join(root, "outside-skill");
+    await fs.mkdir(outside, { recursive: true });
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    const link = path.join(legacySkills, "unity-cli");
+    await fs.symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(link);
+    expect(result.entries).toEqual([]);
+  });
+
+  it("marks a symlinked tree root aimed outside the sync trees incomplete", async () => {
+    const outside = path.join(root, "outside-skills");
+    await fs.mkdir(path.join(outside, "unity-cli"), { recursive: true });
+    await fs.writeFile(path.join(outside, "unity-cli", "SKILL.md"), "skill");
+    await fs.mkdir(layout.dotAgents, { recursive: true });
+    await fs.symlink(
+      outside,
+      path.join(layout.dotAgents, "skills"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(path.join(layout.dotAgents, "skills"));
+    expect(result.entries).toEqual([]);
+  });
+
+  it("marks a symlinked tree root aimed inside a scope root but outside published trees incomplete", async () => {
+    const unpublished = path.join(layout.dotAgents, "skills-archive");
+    await fs.mkdir(path.join(unpublished, "unity-cli"), { recursive: true });
+    await fs.writeFile(path.join(unpublished, "unity-cli", "SKILL.md"), "skill");
+    await fs.mkdir(layout.dotAgents, { recursive: true });
+    await fs.symlink(
+      unpublished,
+      path.join(layout.dotAgents, "skills"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(path.join(layout.dotAgents, "skills"));
+    expect(result.entries).toEqual([]);
+  });
+
+  it("accepts a symlinked tree root whose target a walked tree already publishes", async () => {
+    const agentSkills = path.join(layout.agentDir, "skills");
+    await fs.mkdir(path.join(agentSkills, "unity-cli"), { recursive: true });
+    await fs.writeFile(path.join(agentSkills, "unity-cli", "SKILL.md"), "skill");
+    await fs.mkdir(layout.dotAgents, { recursive: true });
+    await fs.symlink(
+      agentSkills,
+      path.join(layout.dotAgents, "skills"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["agent:skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toEqual([]);
+    expect(result.entries.map((entry) => entry.relativeSyncKey)).toEqual([
+      "devin-agent/skills/unity-cli/SKILL.md",
+    ]);
+  });
+
+  it("marks a symlinked scoped file pattern incomplete instead of self-attesting", async () => {
+    const outside = path.join(root, "outside-lock.json");
+    await fs.writeFile(outside, "lock");
+    await fs.mkdir(layout.dotAgents, { recursive: true });
+    try {
+      await fs.symlink(outside, path.join(layout.dotAgents, ".skill-lock.json"), "file");
+    } catch {
+      // File symlinks need a privilege Windows may not grant; junctions
+      // cannot point at files, so this case is skippable there.
+      return;
+    }
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["dotagents:.skill-lock.json"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(path.join(layout.dotAgents, ".skill-lock.json"));
+    expect(result.entries).toEqual([]);
+  });
+
+  it("classifies a dangling target through its real intermediate junction", async () => {
+    const outside = path.join(root, "outside-redirect");
+    await fs.mkdir(outside, { recursive: true });
+    const redirect = path.join(layout.dotAgents, "skills", "redirect");
+    await fs.mkdir(path.dirname(redirect), { recursive: true });
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await fs.symlink(outside, redirect, linkType);
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    const link = path.join(legacySkills, "unity-cli");
+    await fs.symlink(path.join(redirect, "missing-skill"), link, linkType);
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(link);
+    expect(result.entries).toEqual([]);
+  });
+
+  it("classifies a target through a dangling intermediate junction too", async () => {
+    const missingOutside = path.join(root, "missing-outside-redirect");
+    const redirect = path.join(layout.dotAgents, "skills", "dangling-redirect");
+    await fs.mkdir(path.dirname(redirect), { recursive: true });
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await fs.symlink(missingOutside, redirect, linkType);
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    const link = path.join(legacySkills, "unity-cli");
+    await fs.symlink(path.join(redirect, "missing-skill"), link, linkType);
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(link);
+    expect(result.entries).toEqual([]);
+  });
+
+  it("marks a looping link chain incomplete", async () => {
+    const loopA = path.join(layout.dotAgents, "skills", "loop-a");
+    const loopB = path.join(layout.dotAgents, "skills", "loop-b");
+    await fs.mkdir(path.dirname(loopA), { recursive: true });
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await fs.symlink(loopB, loopA, linkType);
+    await fs.symlink(loopA, loopB, linkType);
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    const link = path.join(legacySkills, "unity-cli");
+    await fs.symlink(loopA, link, linkType);
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(link);
+    expect(result.entries).toEqual([]);
+  });
+
+  it("does not treat a denied subtree inside a sync tree as published", async () => {
+    const deniedTarget = path.join(layout.dotAgents, "skills", "node_modules", "pkg");
+    await fs.mkdir(deniedTarget, { recursive: true });
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    const link = path.join(legacySkills, "unity-cli");
+    await fs.symlink(deniedTarget, link, process.platform === "win32" ? "junction" : "dir");
+
+    const result = await enumerateDevinEntriesWithCompleteness({
+      layout,
+      patterns: ["codeium:windsurf/skills/**", "dotagents:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(link);
+    expect(result.entries).toEqual([]);
+  });
+
   it("gates the windsurf mcp_config on the MCP toggle but not one inside a skill", async () => {
     const windsurfMcp = path.join(layout.codeium, "windsurf", "mcp_config.json");
     const agentMcp = path.join(layout.agentDir, "mcp_config.json");
@@ -447,6 +719,60 @@ describe("Antigravity enumeration", () => {
     ]);
   });
 
+  it("keeps two AGENTS.md keys for distinct files and one when they are the same file", async () => {
+    const distinct = await enumerateAntigravityEntries({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(
+      distinct
+        .map((entry) => entry.relativeSyncKey)
+        .filter((key) => key.endsWith("/AGENTS.md"))
+        .sort()
+    ).toEqual(["dot-gemini-root/AGENTS.md", "dot-gemini/AGENTS.md"]);
+
+    const configAgents = path.join(layout.geminiConfig, "AGENTS.md");
+    const rootAgents = path.join(layout.geminiRoot, "AGENTS.md");
+    await fs.rm(rootAgents);
+    // Hard link, not symlink: realpath does not canonicalize hard-linked
+    // paths, so only the dev+ino identity can collapse the pair. A symlinked
+    // root file would never reach the dedupe (the link exemption drops it).
+    await fs.link(configAgents, rootAgents);
+    const sameFile = await enumerateAntigravityEntries({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(
+      sameFile
+        .map((entry) => entry.relativeSyncKey)
+        .filter((key) => key.endsWith("/AGENTS.md"))
+    ).toHaveLength(1);
+  });
+
+  it("does not publish ~/.gemini/config files under dot-gemini-root", async () => {
+    const entries = await enumerateAntigravityEntries({
+      layout,
+      patterns: [
+        ...DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+        "geminiroot:config/AGENTS.md",
+        "geminiroot:config/**",
+      ],
+      mcpEnabled: false,
+      maxBytes: 1024 * 1024,
+    });
+    const keys = entries.map((entry) => entry.relativeSyncKey);
+    expect(keys).not.toContain("dot-gemini-root/config/AGENTS.md");
+    expect(keys.filter((key) => key.startsWith("dot-gemini-root/")).sort()).toEqual([
+      "dot-gemini-root/AGENTS.md",
+      "dot-gemini-root/GEMINI.md",
+    ]);
+    expect(keys).toContain("dot-gemini/AGENTS.md");
+  });
+
   it("drops the MCP file when mcpEnabled is false", async () => {
     const entries = await enumerateAntigravityEntries({
       layout,
@@ -456,6 +782,31 @@ describe("Antigravity enumeration", () => {
     });
     expect(entries.some((e) => e.relativeSyncKey === "dot-gemini/mcp_config.json")).toBe(false);
     expect(entries.some((e) => e.relativeSyncKey === "dot-gemini/config.json")).toBe(true);
+  });
+
+  it("applies tree file filters before treating a link target as published", async () => {
+    const skillsDir = path.join(layout.geminiConfig, "skills");
+    const markdownLink = path.join(skillsDir, "linked-reviewer.md");
+    const assetLink = path.join(skillsDir, "linked-data.json");
+    try {
+      await fs.symlink(path.join(layout.geminiConfig, "agents", "reviewer.md"), markdownLink, "file");
+      await fs.symlink(path.join(layout.geminiConfig, "agents", "data.json"), assetLink, "file");
+    } catch {
+      return;
+    }
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+
+    expect(result.incompleteDirs).toContain(assetLink);
+    expect(result.incompleteDirs).not.toContain(markdownLink);
+    expect(result.entries.map((entry) => entry.relativeSyncKey)).not.toContain(
+      "dot-gemini/skills/linked-reviewer.md"
+    );
   });
 
   it("blocks denylisted antigravity keys and accepts clean ones", () => {
@@ -630,6 +981,41 @@ describe("Devin save and restore", () => {
     if (root) {
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("copies around a legacy skill junction whose target syncs through dot-agents", async () => {
+    const layout = resolveDevinLayout();
+    const target = path.join(layout.dotAgents, "skills", "unity-cli");
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "SKILL.md"), "# unity skill\n");
+    const legacySkills = path.join(layout.codeium, "windsurf", "skills");
+    await fs.mkdir(legacySkills, { recursive: true });
+    await fs.symlink(
+      target,
+      path.join(legacySkills, "unity-cli"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    const clone = path.join(root, "clone");
+    const duplicateKey = "codeium-legacy/windsurf/skills/unity-cli/SKILL.md";
+    const duplicateCloneFile = path.join(clone, "devin-sync", ...duplicateKey.split("/"));
+    await fs.mkdir(path.dirname(duplicateCloneFile), { recursive: true });
+    await fs.writeFile(duplicateCloneFile, "stale duplicate");
+    const result = await copyCursorToClone({
+      clonePath: clone,
+      basePath: "devin-sync",
+      profileName: "default",
+    });
+
+    expect(result.writtenKeys).toEqual(["dot-agents/skills/unity-cli/SKILL.md"]);
+    expect(result.deletedKeys).toContain(duplicateKey);
+    await expect(fs.access(duplicateCloneFile)).rejects.toThrow();
+    expect(
+      await fs.readFile(
+        path.join(clone, "devin-sync", "dot-agents", "skills", "unity-cli", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("# unity skill\n");
   });
 
   it("copies settings, hooks, agents, skills, and extensions, then writes them back", async () => {

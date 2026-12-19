@@ -85,6 +85,111 @@ export async function syncPrivateExtensionPackages(
 }
 
 /**
+ * Relative `vsix/…` paths that would exist and stay under the 50MB cap
+ * after {@link syncPrivateExtensionPackages}, without writing or deleting.
+ * A packable install whose existing archive is already valid, newer than
+ * its sources, and over the cap is omitted: pack would leave it in place
+ * and enumeration would skip it.
+ */
+export async function predictCountablePrivateVsixRelatives(
+  packageRoot: string,
+  extensionsRoot: string
+): Promise<string[]> {
+  const installs = await readPrivateInstalls(extensionsRoot);
+  const vsixDir = path.join(packageRoot, "vsix");
+  let names: string[] = [];
+  try {
+    names = await fs.readdir(vsixDir);
+  } catch {
+    names = [];
+  }
+  const present = new Set<string>();
+  const removed = new Set<string>();
+  for (const install of installs) {
+    const relative = privateExtensionPackageKey(install.id, install.version);
+    const destination = path.join(packageRoot, ...relative.split("/"));
+    if (await privateVsixWouldBeCounted(install, destination)) {
+      present.add(relative);
+    } else {
+      removed.add(relative);
+    }
+  }
+  const expected = new Set(
+    installs.map((install) =>
+      path.basename(privateExtensionPackageKey(install.id, install.version))
+    )
+  );
+  for (const name of names) {
+    if (!name.endsWith(".vsix") || expected.has(name)) {
+      continue;
+    }
+    for (const install of installs) {
+      const prefix = `${install.id}-`;
+      if (!name.startsWith(prefix)) {
+        continue;
+      }
+      const remainder = name.slice(prefix.length);
+      if (!/^\d+\.\d+\.\d+/.test(remainder)) {
+        continue;
+      }
+      removed.add(`vsix/${name}`);
+      break;
+    }
+  }
+  for (const name of names) {
+    if (!name.endsWith(".vsix")) {
+      continue;
+    }
+    const relative = `vsix/${name}`;
+    if (removed.has(relative) || present.has(relative)) {
+      continue;
+    }
+    try {
+      const st = await fs.lstat(path.join(vsixDir, name));
+      if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_PRIVATE_VSIX_BYTES) {
+        continue;
+      }
+      present.add(relative);
+    } catch {
+      // Vanished between listing and stat: pack would not publish it.
+    }
+  }
+  return [...present].sort();
+}
+
+/** True when pack would leave a countable archive for this install. */
+async function privateVsixWouldBeCounted(
+  install: PrivateInstall,
+  destination: string
+): Promise<boolean> {
+  const listed: ListedFile[] = [];
+  let withinLimit = false;
+  try {
+    withinLimit = await listExtensionFiles(install.folder, "extension", listed, { total: 0 });
+  } catch {
+    return false;
+  }
+  if (!withinLimit || listed.length === 0 || listed.length > 0xfffc) {
+    return false;
+  }
+  const newest = listed.reduce((max, file) => Math.max(max, file.mtimeMs), 0);
+  try {
+    const existing = await fs.stat(destination);
+    if (
+      existing.isFile() &&
+      existing.mtimeMs >= newest &&
+      existing.size > 0 &&
+      (await looksLikeValidZipArchive(destination))
+    ) {
+      return existing.size <= MAX_PRIVATE_VSIX_BYTES;
+    }
+  } catch {
+    // Missing archive: pack would write one from sources already under the cap.
+  }
+  return true;
+}
+
+/**
  * Deletes `.vsix` files of superseded versions of an installed extension id.
  * Only ids in `installs` are considered: packages of uninstalled extensions
  * are left alone. The remainder after the `<id>-` prefix must start with a

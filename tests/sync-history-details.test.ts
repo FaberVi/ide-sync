@@ -84,6 +84,34 @@ describe("renderHistoryEntry", () => {
     const html = renderHistoryEntry(entry);
     expect(html).toContain("2 / 579 files");
   });
+
+  it("shows host, written file count, goals, and a date on a Push row", () => {
+    const entry: SyncHistoryEntry = {
+      timestamp: "2026-07-19T10:00:00.000Z",
+      direction: "push",
+      trigger: "manual",
+      fileCount: 4,
+      totalFileCount: 4,
+      success: true,
+      files: ["cursor-user/settings.json", "dot-cursor/skills/demo/SKILL.md"],
+      host: "cursor",
+      hostLabel: "Grok Build",
+      goals: ["settings", "skills"],
+    };
+    const html = renderHistoryEntry(entry);
+    expect(html).toContain("Grok Build");
+    expect(html).toContain("history-host");
+    expect(html).toContain("history-goal");
+    expect(html).toContain("Settings");
+    expect(html).toContain("Skills");
+    expect(html).toContain("4 files");
+    expect(html).not.toContain("4 / 4 files");
+    expect(html).toContain("history-time");
+    expect(html).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    expect(html).toContain('data-command="history:details"');
+    expect(t("goalSettings", undefined, "it")).toBe("Impostazioni");
+    expect(t("goalSkills", undefined, "it")).toBe("Skill");
+  });
 });
 
 function minimalSyncState(): SyncTabState {
