@@ -21,7 +21,7 @@ import {
   relationToOrigin,
   removeSyncClone,
 } from "./sync-clone.js";
-import { gitRevParse } from "./git-cli.js";
+import { gitRevParse, runGit } from "./git-cli.js";
 import * as fs from "node:fs/promises";
 
 export type MigrationStatus = "skipped" | "done" | "cancelled" | "failed";
@@ -35,6 +35,44 @@ export interface MigrationResult {
 
 type StepResult = { ok: true } | { ok: false; message: string };
 type ShaResult = { ok: true; sha: string | undefined } | { ok: false; message: string };
+
+/**
+ * `moveMain` is the destructive legacy migration (main is copied onto the host
+ * branch and then deleted). `adoptHost` only creates empty placeholder
+ * branches and reclones — main is already gone, so nothing remote is deleted.
+ * Non-interactive callers auto-accept `adoptHost` and auto-decline `moveMain`.
+ */
+export type MigrationConfirmKind = "moveMain" | "adoptHost";
+
+/**
+ * Modal text for the migration confirmation. `missingOthers` must be the
+ * branches the migration will actually create empty — never branches that
+ * already exist with content — and every placeholder is interpolated here,
+ * so the modal never shows a literal `{host}`.
+ */
+export function migrationConfirmModalText(
+  kind: MigrationConfirmKind,
+  missingOthers: string[],
+  hostBranch: string
+): { message: string; proceed: string } {
+  const messageKey =
+    kind === "moveMain"
+      ? missingOthers.length > 0
+        ? "migrateMainConfirm"
+        : "migrateMainConfirmNoCreate"
+      : missingOthers.length > 0
+        ? "migrateAdoptConfirm"
+        : "migrateAdoptConfirmNoCreate";
+  return {
+    message: t(messageKey, {
+      host: hostBranch,
+      other: missingOthers.join(", "),
+    }),
+    proceed: t(kind === "moveMain" ? "migrateMainProceed" : "migrateAdoptProceed", {
+      host: hostBranch,
+    }),
+  };
+}
 
 export interface MainBranchMigrationDeps {
   savedBranch: string;
@@ -59,7 +97,13 @@ export interface MainBranchMigrationDeps {
   assertAlignedWithMain: () => Promise<StepResult>;
   /** Used only after `main` is already gone. Refuses a clone that is not that SHA. */
   assertCloneMatchesSha: (sha: string) => Promise<StepResult>;
-  confirm: () => Promise<boolean>;
+  /**
+   * `missingOthers` is the snapshot of which other host branches are missing
+   * right before the modal — the only ones the migration will create empty —
+   * so the confirmation can describe exactly what happens instead of naming
+   * branches that already exist with content.
+   */
+  confirm: (kind: MigrationConfirmKind, missingOthers: string[]) => Promise<boolean>;
   reclone: () => Promise<StepResult>;
 }
 
@@ -93,30 +137,90 @@ export async function runMainBranchMigration(
   if (!mainRef.ok) {
     return postponed(`${KEPT}: ${mainRef.message}`);
   }
-  const hostRef = await deps.getBranchSha(deps.hostBranch);
+  let hostRef = await deps.getBranchSha(deps.hostBranch);
   if (!hostRef.ok) {
     return postponed(`${KEPT}: ${hostRef.message}`);
   }
 
   if (!mainRef.sha) {
     if (!hostRef.sha) {
-      return postponed(
-        `${KEPT}: main is missing and ${deps.hostBranch} does not exist yet.`
+      // main is gone and this host has no branch: either a fresh repository or
+      // a host kind that joined after the migration completed (its placeholder
+      // was never created). Create the host branch empty and adopt it below —
+      // postponing here lets the sync continue on the saved branch, which
+      // recreates main seeded from the clone's default branch.
+      const created = await deps.createEmptyBranch(deps.hostBranch);
+      if (!created.ok) {
+        // Lost response after the server created it: adopt and continue.
+        // An empty leftover branch is the desired end state here.
+        const verify = await deps.getBranchSha(deps.hostBranch);
+        if (!verify.ok || !verify.sha) {
+          // Main is already gone: continuing on the saved missing branch
+          // could recreate it diverged, so fail hard instead of postponing.
+          return failed(
+            `main is already gone and the ${deps.hostBranch} branch could not be created: ${created.message}`
+          );
+        }
+      }
+      // Bounded retry: eventual consistency right after create can hide the
+      // ref for a moment (same pattern as the other-branch recovery loop).
+      let createdSha: string | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const reread = await deps.getBranchSha(deps.hostBranch);
+        if (!reread.ok) {
+          return failed(reread.message);
+        }
+        if (reread.sha) {
+          createdSha = reread.sha;
+          break;
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        }
+      }
+      if (!createdSha) {
+        return failed(
+          `main is already gone and the ${deps.hostBranch} branch is missing right after its creation.`
+        );
+      }
+      hostRef = { ok: true, sha: createdSha };
+    }
+    const hostSha = hostRef.ok ? hostRef.sha : undefined;
+    if (!hostSha) {
+      // Unreachable in practice: the join path above either re-read a SHA or
+      // failed hard, and an existing host branch has a SHA by construction.
+      return failed(
+        `main is already gone and the ${deps.hostBranch} branch has no commit.`
       );
     }
     if (await deps.cloneExists()) {
-      const matches = await deps.assertCloneMatchesSha(hostRef.sha);
+      const matches = await deps.assertCloneMatchesSha(hostSha);
       if (!matches.ok) {
         // Continuing would push the saved branch and can recreate `main`.
         return failed(matches.message);
       }
     }
-    const accepted = await deps.confirm();
+    // Snapshot which other host branches are missing so the confirmation can
+    // name exactly what will be created — listing branches that already exist
+    // would tell the user a creation that never happens.
+    const missingAdoptOthers: string[] = [];
+    for (const otherBranch of deps.otherBranches) {
+      const otherRef = await deps.getBranchSha(otherBranch);
+      if (!otherRef.ok) {
+        // Main is already gone: continuing on the saved missing branch
+        // could recreate it diverged, so fail hard instead of postponing.
+        return failed(otherRef.message);
+      }
+      if (!otherRef.sha) {
+        missingAdoptOthers.push(otherBranch);
+      }
+    }
+    const accepted = await deps.confirm("adoptHost", missingAdoptOthers);
     if (!accepted) {
       return { status: "cancelled" };
     }
     if (await deps.cloneExists()) {
-      const matchesAgain = await deps.assertCloneMatchesSha(hostRef.sha);
+      const matchesAgain = await deps.assertCloneMatchesSha(hostSha);
       if (!matchesAgain.ok) {
         return failed(matchesAgain.message);
       }
@@ -159,6 +263,7 @@ export async function runMainBranchMigration(
     );
   }
 
+  const missingOthers: string[] = [];
   for (const otherBranch of deps.otherBranches) {
     const otherRef = await deps.getBranchSha(otherBranch);
     if (!otherRef.ok) {
@@ -178,6 +283,10 @@ export async function runMainBranchMigration(
           true
         );
       }
+    } else {
+      // Only missing branches are created empty after the confirm: the
+      // message must name exactly these, not branches that already exist.
+      missingOthers.push(otherBranch);
     }
   }
 
@@ -188,7 +297,7 @@ export async function runMainBranchMigration(
     }
   }
 
-  const accepted = await deps.confirm();
+  const accepted = await deps.confirm("moveMain", missingOthers);
   if (!accepted) {
     return { status: "cancelled" };
   }
@@ -544,6 +653,20 @@ export async function runMainBranchMigration(
   return { status: "done" };
 }
 
+/**
+ * Exported for tests. True when every commit in the clone HEAD is reachable
+ * from some remote-tracking branch — the reclone then destroys nothing
+ * unpublished. Local-only commits (an in-flight staged deletion, work never
+ * pushed) make it false.
+ */
+export async function cloneHasOnlyPublishedCommits(clonePath: string): Promise<boolean> {
+  const unpublished = await runGit({
+    args: ["rev-list", "--count", "HEAD", "--not", "--remotes"],
+    cwd: clonePath,
+  });
+  return unpublished.stdout.trim() === "0";
+}
+
 async function dirExists(target: string): Promise<boolean> {
   try {
     const stat = await fs.stat(target);
@@ -599,10 +722,19 @@ async function forgetMigration(
   });
 }
 
-/** Push and Sync Now only. Scheduled sync never calls this. */
+/**
+ * Runs before every sync direction decision. Interactive callers (manual Push,
+ * Sync Now) confirm destructive moves with a modal; non-interactive callers
+ * (scheduled sync) auto-accept the non-destructive adoption path and
+ * auto-decline moving main, which is reported as a postponement so the sync
+ * continues on the saved branch — correct for a genuinely unmigrated legacy
+ * repository, where main is still the right branch.
+ */
 export async function migrateMainBranchIfNeeded(
-  context: vscode.ExtensionContext
+  context: vscode.ExtensionContext,
+  options?: { interactive?: boolean }
 ): Promise<MigrationResult> {
+  const interactive = options?.interactive ?? true;
   if (detectSyncHost(vscode.env.appName) === "unsupported") {
     return { status: "skipped" };
   }
@@ -686,10 +818,27 @@ export async function migrateMainBranchIfNeeded(
         await fetchOrigin(clonePath, token);
         const head = await gitRevParse(clonePath, "HEAD");
         const dirty = await gitStatusPorcelain(clonePath);
-        if (head !== sha || dirty.length > 0) {
-          return { ok: false, message: t("migrateCloneNotHost", { branch: hostBranch }) };
+        if (head === sha) {
+          if (dirty.length > 0) {
+            return { ok: false, message: t("migrateCloneNotHost", { branch: hostBranch }) };
+          }
+          return { ok: true };
         }
-        return { ok: true };
+        // The adoption reclone destroys the clone, so an exact match is not
+        // the real requirement: the clone is disposable when every commit in
+        // it is already published on some remote branch. A clone seeded from
+        // another host's default branch before the migration could run (the
+        // missing-branch checkout fallback) holds no unpushed work and must
+        // not wedge the adoption; local-only commits — an in-flight staged
+        // deletion or work never pushed — still fail closed. Worktree dirt is
+        // not protected here: the extension only ever copies machine files
+        // into the clone, so dirty bytes are machine mirrors or checkout
+        // artifacts (the CRLF conversion a sparse cone clone reports right
+        // after checkout), never the sole copy of anything.
+        if (await cloneHasOnlyPublishedCommits(clonePath)) {
+          return { ok: true };
+        }
+        return { ok: false, message: t("migrateCloneNotHost", { branch: hostBranch }) };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return {
@@ -714,16 +863,17 @@ export async function migrateMainBranchIfNeeded(
         return { ok: false, message: t("migrateNotAligned") + ` ${message}` };
       }
     },
-    confirm: async () => {
-      const choice = await vscode.window.showWarningMessage(
-        t("migrateMainConfirm", {
-          host: hostBranch,
-          other: otherHostSyncBranches(hostBranch).join(", "),
-        }),
-        { modal: true },
-        t("migrateMainProceed")
-      );
-      return choice === t("migrateMainProceed");
+    confirm: async (kind, missingOthers) => {
+      if (!interactive) {
+        // A scheduled sync must not block on a modal. The adoption path is
+        // non-destructive (main is already gone; only empty placeholder
+        // branches are created) and proceeds on its own, while moving and
+        // deleting main always waits for an interactive sync.
+        return kind === "adoptHost";
+      }
+      const { message, proceed } = migrationConfirmModalText(kind, missingOthers, hostBranch);
+      const choice = await vscode.window.showWarningMessage(message, { modal: true }, proceed);
+      return choice === proceed;
     },
     reclone: async () => {
       try {
@@ -743,13 +893,22 @@ export async function migrateMainBranchIfNeeded(
     },
   });
 
+  if (!interactive && result.status === "cancelled") {
+    // Non-interactive runs never show the modal: a cancellation here is the
+    // automatic decline of the destructive move-main path, not a user choice.
+    // It must not block the sync — continuing on main is still correct for a
+    // genuinely unmigrated legacy repository, and the migration completes at
+    // the next interactive sync.
+    return { status: "skipped", message: "branch migration waits for an interactive sync" };
+  }
+
   if (result.message && (result.status === "failed" || result.status === "skipped")) {
     logger.appendLine(`[${new Date().toISOString()}] Branch migration: ${result.message}`);
   }
-  if (result.notify && result.message) {
+  if (interactive && result.notify && result.message) {
     vscode.window.showWarningMessage(result.message);
   }
-  if (result.status === "failed" && result.message) {
+  if (interactive && result.status === "failed" && result.message) {
     vscode.window.showErrorMessage(result.message);
   }
   if (result.status === "done") {

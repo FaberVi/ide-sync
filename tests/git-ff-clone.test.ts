@@ -525,3 +525,75 @@ describe("git fast-forward clone", () => {
     expect(message).toMatch(/Force-push is not available/);
   });
 });
+
+describe("cloneHasOnlyPublishedCommits", () => {
+  let tmp = "";
+
+  const previousGitEnv = {
+    global: process.env["GIT_CONFIG_GLOBAL"],
+    nosystem: process.env["GIT_CONFIG_NOSYSTEM"],
+  };
+  let gitConfigDir = "";
+  beforeAll(async () => {
+    gitConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-gitconfig-"));
+    const globalConfig = path.join(gitConfigDir, "gitconfig");
+    await fs.writeFile(globalConfig, "");
+    process.env["GIT_CONFIG_GLOBAL"] = globalConfig;
+    process.env["GIT_CONFIG_NOSYSTEM"] = "1";
+  });
+
+  afterAll(async () => {
+    if (previousGitEnv.global === undefined) {
+      delete process.env["GIT_CONFIG_GLOBAL"];
+    } else {
+      process.env["GIT_CONFIG_GLOBAL"] = previousGitEnv.global;
+    }
+    if (previousGitEnv.nosystem === undefined) {
+      delete process.env["GIT_CONFIG_NOSYSTEM"];
+    } else {
+      process.env["GIT_CONFIG_NOSYSTEM"] = previousGitEnv.nosystem;
+    }
+    if (gitConfigDir) {
+      await fs.rm(gitConfigDir, { recursive: true, force: true });
+    }
+  });
+
+  afterEach(async () => {
+    if (tmp) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      tmp = "";
+    }
+  });
+
+  it.skipIf(!gitAvailable())(
+    "is true for a fallback clone whose commits are all published, false with a local-only commit",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      const { cloneHasOnlyPublishedCommits } = await import("../src/migrate-host-branch.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-published-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+
+      // Seed a bare origin with content on grok-build — the migration-era
+      // layout where the default branch is another host's branch.
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "grok", "grok content");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+
+      // The wedge fixture: a clone created after `main` disappeared, whose
+      // checkout -B fallback seeded local `main` from the default branch —
+      // every commit published, nothing of its own.
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      await runGit({ args: ["checkout", "-B", "main"], cwd: clone });
+      await runGit({ args: ["fetch", "origin"], cwd: clone });
+
+      expect(await cloneHasOnlyPublishedCommits(clone)).toBe(true);
+
+      await commitFile(runGit, clone, "local.txt", "in-flight", "staged deletion in flight");
+      expect(await cloneHasOnlyPublishedCommits(clone)).toBe(false);
+    }
+  );
+});

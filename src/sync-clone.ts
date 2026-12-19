@@ -476,15 +476,23 @@ async function initEmptyClone(
   await configureCloneLocal(clonePath);
 }
 
-async function cloneNonEmpty(
+/** Exported for tests. */
+export async function cloneNonEmpty(
   clonePath: string,
   identity: RepoIdentity,
   pat: string
 ): Promise<void> {
   const parent = path.dirname(clonePath);
   await fs.mkdir(parent, { recursive: true });
+  // core.autocrlf=false must apply to the clone's own initial checkout: the
+  // persistent config is only written afterwards by configureCloneLocal, so a
+  // machine with global autocrlf=true would otherwise materialize root files
+  // (README.md) as CRLF and leave them permanently "modified" — which then
+  // blocks the branch checkout below when the target branch touches them.
   await runGit({
     args: [
+      "-c",
+      "core.autocrlf=false",
       "clone",
       "--filter=blob:none",
       "--sparse",

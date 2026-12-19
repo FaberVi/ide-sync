@@ -195,9 +195,15 @@ async function doPush(
 
   await assertNoLinkedSkillPaths();
 
-  if (trigger === "manual") {
+  // Sync Now already ran the migration interactively before deciding the
+  // action; every other trigger checks it here. Scheduled pushes run it
+  // non-interactively so a host branch missing on an already-migrated
+  // repository is created and adopted instead of recreating main.
+  if (trigger !== "syncNow") {
     const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
-    const migration = await migrateMainBranchIfNeeded(context);
+    const migration = await migrateMainBranchIfNeeded(context, {
+      interactive: trigger === "manual",
+    });
     if (migration.status === "cancelled" || migration.status === "failed") {
       return false;
     }

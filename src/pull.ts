@@ -240,6 +240,18 @@ async function doPull(
 
   await assertNoLinkedSkillPaths();
 
+  // Sync Now already ran the migration interactively; a bare Pull (or Reset
+  // to Remote) checks it here. Mirroring from the wrong branch must never
+  // start while this host still resolves to the legacy saved branch on an
+  // already-migrated repository.
+  if (trigger !== "syncNow") {
+    const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
+    const migration = await migrateMainBranchIfNeeded(context, { interactive: true });
+    if (migration.status === "cancelled" || migration.status === "failed") {
+      return false;
+    }
+  }
+
   const prepared = await prepareRepoSync(context, "pull", trigger, progress);
   if (!prepared) {
     return false;

@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.2.2
+
+### Fixed
+- A host joining a repository whose migration already completed (or a fresh repository) no longer recreates `main`: when `main` and the host branch are both missing, the migration now creates the host branch as an empty placeholder and adopts it instead of postponing while the sync pushed ahead on the saved branch. Previously the clone silently seeded the recreated `main` from the default branch of another host, so Antigravity content landed on `main` — mixed with a stale copy of the Grok Build tree — and the migration could never complete afterwards because the other hosts' branches already held real content.
+- Scheduled syncs now run the branch migration too, before deciding the sync action. Non-interactive runs adopt a missing host branch on their own (a non-destructive operation: `main` is already gone and only empty placeholder branches are created) but always wait for an interactive sync before moving and deleting `main`, which keeps legacy repositories on `main` until then. A failed migration skips the tick instead of syncing on the wrong branch.
+- Pull and Reset to Remote run the same migration check as Push, so a mirror pull cannot start from the wrong branch while the host still resolves to the legacy saved branch on an already-migrated repository.
+- The adoption confirmation no longer claims it will move and delete `main` when `main` is already gone: it now describes switching to the host branch and creating the empty placeholders.
+- The adoption no longer wedges on the very clone arrangement the missing-branch fallback creates. The clone check required the clone to sit exactly at the host branch tip, but activation-time operations can build the clone before the migration ever runs — with `main` gone, the checkout fallback seeds it from the default branch of another host, so the check could never pass and every scheduled sync was skipped forever. The clone is now accepted when every commit in it is already published on some remote branch (the reclone then destroys nothing unpublished), while local-only commits — an in-flight staged deletion or work never pushed — still fail closed.
+- The reclone no longer dies on the line-ending artifact a fresh clone is born with on Windows. The clone's initial checkout ran before the extension could write `core.autocrlf false` into the clone config, so on a machine with global `core.autocrlf=true` the root files (e.g. `README.md`) materialized as CRLF and stayed permanently "modified"; the host branch checkout then aborted with "Your local changes … would be overwritten by checkout" whenever the target branch touches those files — and since the migration always reclones, the adoption could never complete. The clone command now carries `-c core.autocrlf=false`, so the initial checkout is already clean.
+- The migration confirmation no longer claims it will create empty branches for hosts that already have theirs. The modal named every other IDE branch regardless, so joining a repository where the other hosts were already migrated announced a creation that never happens; it now names exactly the missing branches, and when none are missing it says the existing branches are not touched. The confirmation button also interpolates the host branch again instead of showing a literal `{host}`.
+
 ## v3.2.1
 
 ### Added

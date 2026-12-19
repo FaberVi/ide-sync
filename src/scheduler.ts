@@ -206,6 +206,23 @@ async function scheduledTickInner(
 
   beginSyncAbort();
   try {
+    // Branch migration precedes the action decision: the pull/push/none
+    // outcome is only meaningful once this host is on its own branch.
+    // Non-interactive — adoption of a missing host branch completes on its
+    // own, while moving main waits for an interactive sync.
+    const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
+    const migration = await migrateMainBranchIfNeeded(context, { interactive: false });
+    if (migration.status === "failed") {
+      if (lastScheduledErrorReason !== migration.message) {
+        lastScheduledErrorReason = migration.message ?? "migration_failed";
+        logger.appendLine(
+          `[${new Date().toISOString()}] Scheduled sync skipped: branch migration failed: ${migration.message ?? "unknown"}`
+        );
+        sendEvent(context, "scheduled_sync_skipped", { reason: "migration_failed" });
+      }
+      return;
+    }
+
     const result = await scheduledSyncActionResolver.determineSyncAction(context);
 
     switch (result.action) {

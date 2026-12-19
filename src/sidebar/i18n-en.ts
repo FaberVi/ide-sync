@@ -80,7 +80,14 @@ export const EN: Record<MessageKey, string> = {
     "The next Push or Sync Now moves this IDE onto {branch}. Until then, pull and scheduled sync stay on the saved branch. The folder already in the repository stays where it is.",
   migrateMainConfirm:
     "IDE Sync will copy main onto {host}, create empty branch(es) for {other}, delete main, and clone again on this computer. This cannot be undone.",
+  migrateMainConfirmNoCreate:
+    "IDE Sync will copy main onto {host}, delete main, and clone again on this computer. The other IDE branches already exist and are not touched. This cannot be undone.",
   migrateMainProceed: "Move and delete main",
+  migrateAdoptConfirm:
+    "IDE Sync will switch this computer to the {host} branch, create empty branch(es) for {other}, and clone again on this computer. main is already gone; nothing is deleted from GitHub.",
+  migrateAdoptConfirmNoCreate:
+    "IDE Sync will switch this computer to the {host} branch and clone again on this computer. The other IDE branches already exist and are not touched. main is already gone; nothing is deleted from GitHub.",
+  migrateAdoptProceed: "Switch to {host}",
   migrateNotAligned:
     "The local clone is not an exact copy of origin/main, so the branch move waits. main was not changed. Sync continues on the saved branch.",
   migrateCloneNotHost:

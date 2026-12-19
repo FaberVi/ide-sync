@@ -100,6 +100,12 @@ vi.mock("../src/pull.js", () => ({
   isPullLocked: isPullLockedMock,
 }));
 
+// Branch migration is unit-tested in migrate-host-branch.test.ts: here it is
+// a no-op so ticks reach the action resolver without real token/network work.
+vi.mock("../src/migrate-host-branch.js", () => ({
+  migrateMainBranchIfNeeded: vi.fn().mockResolvedValue({ status: "skipped" }),
+}));
+
 function mockContext(): import("vscode").ExtensionContext {
   return {
     globalStorageUri: { fsPath: "/tmp/cursor-sync-test" },
@@ -217,6 +223,48 @@ describe("scheduler", () => {
 
     stopScheduler();
     pushSpy.mockRestore();
+  });
+
+  it("skips the tick when the branch migration fails", async () => {
+    const vscode = await import("vscode");
+    vi.spyOn(vscode.workspace, "getConfiguration").mockReturnValue({
+      get: (key: string) => {
+        if (key === "schedule.enabled") return true;
+        if (key === "schedule.interval") return 5;
+        if (key === "schedule.intervalUnit") return "seconds";
+        return undefined;
+      },
+      has: () => true,
+      inspect: (key: string) =>
+        key === "schedule.interval" ? { globalValue: 5 } : undefined,
+      update: async () => {},
+    } as ReturnType<typeof vscode.workspace.getConfiguration>);
+
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const pushModule = await import("../src/push.js");
+    const pushSpy = vi.spyOn(pushModule, "executePush").mockResolvedValue(true);
+    const migrationModule = await import("../src/migrate-host-branch.js");
+    const migrateSpy = vi.mocked(migrationModule.migrateMainBranchIfNeeded);
+    migrateSpy.mockResolvedValue({ status: "failed", message: "clone differs" });
+
+    const { startScheduler, stopScheduler, scheduledSyncActionResolver } =
+      await import("../src/scheduler.js");
+    const resolveSpy = vi
+      .spyOn(scheduledSyncActionResolver, "determineSyncAction")
+      .mockResolvedValue({ action: "push" });
+
+    startScheduler(mockContext());
+    try {
+      // A failed migration is fail-closed: neither the action resolver nor
+      // the push may run while the host still resolves to the legacy branch.
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(migrateSpy).toHaveBeenCalledWith(expect.anything(), { interactive: false });
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(pushSpy).not.toHaveBeenCalled();
+    } finally {
+      stopScheduler();
+      migrateSpy.mockResolvedValue({ status: "skipped" });
+    }
   });
 
   it("stops timer on stopScheduler", async () => {

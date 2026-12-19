@@ -4,6 +4,7 @@ vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import { collectRepoFullNames, placeholderTreeBody } from "../src/github-repo.js";
 import {
+  migrationConfirmModalText,
   runMainBranchMigration,
   type MainBranchMigrationDeps,
 } from "../src/migrate-host-branch.js";
@@ -84,6 +85,38 @@ describe("host branch", () => {
     expect(effectiveSyncBranch(settings, undefined, "Grok Build")).toBe("main");
     expect(effectiveSyncBranch(settings, "acme/backup", "Grok Build")).toBe("grok-build");
     expect(effectiveSyncBranch(settings, "acme/backup", "Devin Desktop")).toBe("devin");
+  });
+});
+
+describe("migration confirm modal text", () => {
+  it("interpolates the host branch into the adoption proceed label", () => {
+    const { proceed } = migrationConfirmModalText("adoptHost", [], "antigravity");
+    expect(proceed).toBe("Switch to antigravity");
+    expect(proceed).not.toContain("{host}");
+  });
+
+  it("claims no creation when the other host branches already exist", () => {
+    const { message } = migrationConfirmModalText("adoptHost", [], "antigravity");
+    expect(message).toContain("already exist");
+    expect(message).not.toContain("create empty branch");
+    expect(message).not.toContain("{");
+  });
+
+  it("names only the missing branches it will create", () => {
+    const { message } = migrationConfirmModalText("adoptHost", ["grok-build"], "antigravity");
+    expect(message).toContain("grok-build");
+    expect(message).not.toContain("devin");
+    expect(message).not.toContain("{");
+  });
+
+  it("interpolates every placeholder on the move-main path too", () => {
+    const withCreates = migrationConfirmModalText("moveMain", ["devin"], "grok-build");
+    expect(withCreates.message).toContain("devin");
+    expect(withCreates.message).not.toContain("{");
+    const withoutCreates = migrationConfirmModalText("moveMain", [], "grok-build");
+    expect(withoutCreates.message).toContain("already exist");
+    expect(withoutCreates.message).not.toContain("create empty branch");
+    expect(withoutCreates.message).not.toContain("{");
   });
 });
 
@@ -677,12 +710,150 @@ describe("main branch migration", () => {
     expect(deps.calls).toContain("empty:antigravity");
   });
 
-  it("continues the sync when main and the host branch are both missing", async () => {
+  it("creates and adopts the host branch when main and the host branch are both missing", async () => {
+    // A host kind joining after the migration completed (or a fresh
+    // repository): the host branch is created empty and adopted instead of
+    // letting the sync continue on the saved branch, which would recreate
+    // main seeded from the clone's default branch.
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({ ok: true, sha: undefined }),
+    });
+    const shas = new Map<string, string>();
+    deps.getBranchSha = async (branch) => {
+      deps.calls.push(`get:${branch}`);
+      return { ok: true, sha: shas.get(branch) };
+    };
+    deps.createEmptyBranch = async (branch) => {
+      deps.calls.push(`empty:${branch}`);
+      shas.set(branch, `empty-${branch}`);
+      return { ok: true };
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("empty:grok-build");
+    expect(deps.calls).toContain("empty:devin");
+    expect(deps.calls).toContain("empty:antigravity");
+    expect(deps.calls.indexOf("empty:grok-build")).toBeLessThan(deps.calls.indexOf("reclone"));
+    expect(deps.calls).toContain("reclone");
+    // The adoption path is non-destructive: it never moves or deletes main.
+    expect(deps.calls.some((call) => call.startsWith("delete:"))).toBe(false);
+    expect(deps.calls).not.toContain("default:grok-build");
+  });
+
+  it("confirms the adoption path with the adoption kind", async () => {
+    const kinds: string[] = [];
+    const missing: string[][] = [];
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "grok-build" ? "bbb" : undefined,
+      }),
+      confirm: async (kind, missingOthers) => {
+        kinds.push(kind);
+        missing.push(missingOthers);
+        return true;
+      },
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(kinds).toEqual(["adoptHost"]);
+    expect(missing).toEqual([["devin", "antigravity"]]);
+  });
+
+  it("names no branches at the adoption confirm when the other hosts already have theirs", async () => {
+    const missing: string[][] = [];
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "main" ? undefined : `${branch}-sha`,
+      }),
+      confirm: async (_kind, missingOthers) => {
+        missing.push(missingOthers);
+        return true;
+      },
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(missing).toEqual([[]]);
+    // Existing branches keep their content: nothing is created for them.
+    expect(deps.calls).not.toContain("empty:devin");
+    expect(deps.calls).not.toContain("empty:antigravity");
+  });
+
+  it("names only the missing branches at the adoption confirm", async () => {
+    const missing: string[][] = [];
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "antigravity" ? undefined : branch === "main" ? undefined : `${branch}-sha`,
+      }),
+      confirm: async (_kind, missingOthers) => {
+        missing.push(missingOthers);
+        return true;
+      },
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(missing).toEqual([["antigravity"]]);
+    expect(deps.calls).toContain("empty:antigravity");
+    expect(deps.calls).not.toContain("empty:devin");
+  });
+
+  it("confirms the legacy path with the move-main kind", async () => {
+    const kinds: string[] = [];
+    const missing: string[][] = [];
+    const deps = migrationDeps({
+      confirm: async (kind, missingOthers) => {
+        kinds.push(kind);
+        missing.push(missingOthers);
+        return true;
+      },
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(kinds).toEqual(["moveMain"]);
+    expect(missing).toEqual([["devin", "antigravity"]]);
+  });
+
+  it("fails instead of postponing when the host branch create fails and main is gone", async () => {
+    const deps = migrationDeps({
+      getBranchSha: async () => ({ ok: true, sha: undefined }),
+      createEmptyBranch: async () => ({ ok: false as const, message: "create boom" }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("create boom");
+    expect(deps.calls).not.toContain("reclone");
+  });
+
+  it("adopts a lost-response host branch create when main is gone", async () => {
+    const shas = new Map<string, string>();
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({ ok: true, sha: shas.get(branch) }),
+    });
+    deps.createEmptyBranch = async (branch) => {
+      deps.calls.push(`empty:${branch}`);
+      // The server did create it, but the response was lost.
+      shas.set(branch, `empty-${branch}`);
+      return { ok: false as const, message: "response lost" };
+    };
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("empty:grok-build");
+    expect(deps.calls).toContain("reclone");
+  });
+
+  it("does not adopt when the created host branch never appears", async () => {
     const deps = migrationDeps({
       getBranchSha: async () => ({ ok: true, sha: undefined }),
     });
+    deps.createEmptyBranch = async (branch) => {
+      deps.calls.push(`empty:${branch}`);
+      return { ok: true };
+    };
     const result = await runMainBranchMigration(deps);
-    expect(result.status).toBe("skipped");
+    expect(result.status).toBe("failed");
+    expect(result.message).toContain("missing right after its creation");
     expect(deps.calls).not.toContain("confirm");
     expect(deps.calls).not.toContain("reclone");
   });
