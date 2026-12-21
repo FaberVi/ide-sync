@@ -69,21 +69,21 @@ describe("paths", () => {
   describe("syncKeyToGistFileName / gistFileNameToSyncKey", () => {
     it("converts slashes to double dashes", async () => {
       const { syncKeyToGistFileName } = await import("../src/paths.js");
-      expect(syncKeyToGistFileName("cursor-user/settings.json")).toBe(
-        "cursor-user--settings.json"
+      expect(syncKeyToGistFileName("grokbuild-user/settings.json")).toBe(
+        "grokbuild-user--settings.json"
       );
-      expect(syncKeyToGistFileName("dot-cursor/skills/coding/template.txt")).toBe(
-        "dot-cursor--skills--coding--template.txt"
+      expect(syncKeyToGistFileName("dot-grokbuild/skills/coding/template.txt")).toBe(
+        "dot-grokbuild--skills--coding--template.txt"
       );
     });
 
     it("converts double dashes back to slashes", async () => {
       const { gistFileNameToSyncKey } = await import("../src/paths.js");
-      expect(gistFileNameToSyncKey("cursor-user--settings.json")).toBe(
-        "cursor-user/settings.json"
+      expect(gistFileNameToSyncKey("grokbuild-user--settings.json")).toBe(
+        "grokbuild-user/settings.json"
       );
-      expect(gistFileNameToSyncKey("dot-cursor--skills--coding--template.txt")).toBe(
-        "dot-cursor/skills/coding/template.txt"
+      expect(gistFileNameToSyncKey("dot-grokbuild--skills--coding--template.txt")).toBe(
+        "dot-grokbuild/skills/coding/template.txt"
       );
     });
   });
@@ -172,9 +172,9 @@ describe("paths", () => {
         })
       ).map((file) => file.relativeSyncKey);
 
-      expect(keys).not.toContain("dot-cursor/commands/docs/note.md");
-      expect(keys).not.toContain("dot-cursor/skill-forge-workspaces/nested/note.txt");
-      expect(keys).not.toContain("dot-cursor/extensions/ext.json");
+      expect(keys).not.toContain("dot-grokbuild/commands/docs/note.md");
+      expect(keys).not.toContain("dot-grokbuild/skill-forge-workspaces/nested/note.txt");
+      expect(keys).not.toContain("dot-grokbuild/extensions/ext.json");
     });
 
     it("includes matching files and excludes denylisted directories", async () => {
@@ -186,17 +186,17 @@ describe("paths", () => {
       const files = await enumerateSyncFiles(roots);
       const keys = files.map((f) => f.relativeSyncKey);
 
-      expect(keys).toContain("cursor-user/settings.json");
-      expect(keys).toContain("cursor-user/keybindings.json");
-      expect(keys).toContain("cursor-user/snippets/ts.json");
-      expect(keys).toContain("cursor-user/vsix/sample.vsix");
-      expect(keys).not.toContain("dot-cursor/rules/test.mdc");
-      expect(keys).toContain("dot-cursor/agents/reviewer.md");
-      expect(keys).toContain("dot-cursor/skills/coding/SKILL.md");
-      expect(keys).toContain("dot-cursor/skills/coding/template.txt");
+      expect(keys).toContain("grokbuild-user/settings.json");
+      expect(keys).toContain("grokbuild-user/keybindings.json");
+      expect(keys).toContain("grokbuild-user/snippets/ts.json");
+      expect(keys).toContain("grokbuild-user/vsix/sample.vsix");
+      expect(keys).not.toContain("dot-grokbuild/rules/test.mdc");
+      expect(keys).toContain("dot-grokbuild/agents/reviewer.md");
+      expect(keys).toContain("dot-grokbuild/skills/coding/SKILL.md");
+      expect(keys).toContain("dot-grokbuild/skills/coding/template.txt");
 
-      expect(keys).not.toContain("dot-cursor/extensions/ext.json");
-      expect(keys).not.toContain("dot-cursor/logs/app.log");
+      expect(keys).not.toContain("dot-grokbuild/extensions/ext.json");
+      expect(keys).not.toContain("dot-grokbuild/logs/app.log");
     });
 
     it("excludes nested node_modules and .git path segments", async () => {
@@ -217,10 +217,10 @@ describe("paths", () => {
       const keys = files.map((f) => f.relativeSyncKey);
 
       expect(keys).not.toContain(
-        "dot-cursor/skills/coding/node_modules/leftpad/index.js"
+        "dot-grokbuild/skills/coding/node_modules/leftpad/index.js"
       );
-      expect(keys).not.toContain("dot-cursor/skills/coding/.git/config");
-      expect(keys).toContain("dot-cursor/skills/coding/SKILL.md");
+      expect(keys).not.toContain("dot-grokbuild/skills/coding/.git/config");
+      expect(keys).toContain("dot-grokbuild/skills/coding/SKILL.md");
     });
 
     it("excludes nested __pycache__ and .pyc files", async () => {
@@ -241,10 +241,10 @@ describe("paths", () => {
       const keys = files.map((f) => f.relativeSyncKey);
 
       expect(keys).not.toContain(
-        "dot-cursor/skills/coding/__pycache__/mod.cpython-313.pyc"
+        "dot-grokbuild/skills/coding/__pycache__/mod.cpython-313.pyc"
       );
-      expect(keys).not.toContain("dot-cursor/skills/coding/helper.pyc");
-      expect(keys).toContain("dot-cursor/skills/coding/SKILL.md");
+      expect(keys).not.toContain("dot-grokbuild/skills/coding/helper.pyc");
+      expect(keys).toContain("dot-grokbuild/skills/coding/SKILL.md");
     });
 
     it("excludes files exceeding max size", async () => {
@@ -260,7 +260,7 @@ describe("paths", () => {
       const files = await enumerateSyncFiles(roots);
       const keys = files.map((f) => f.relativeSyncKey);
 
-      expect(keys).not.toContain("cursor-user/settings.json");
+      expect(keys).not.toContain("grokbuild-user/settings.json");
     });
 
     it("allows .vsix files larger than maxFileSizeKB", async () => {
@@ -276,7 +276,7 @@ describe("paths", () => {
       const files = await enumerateSyncFiles(roots);
       const keys = files.map((f) => f.relativeSyncKey);
 
-      expect(keys).toContain("cursor-user/vsix/big.vsix");
+      expect(keys).toContain("grokbuild-user/vsix/big.vsix");
     });
 
     it("skips mcp.json even when listed in enabledPaths unless the MCP toggle is on", async () => {
@@ -304,8 +304,8 @@ describe("paths", () => {
       const files = await enumerateSyncFiles(roots);
       const keys = files.map((f) => f.relativeSyncKey);
 
-      expect(keys).not.toContain("dot-cursor/mcp.json");
-      expect(keys).toContain("dot-cursor/agents/reviewer.md");
+      expect(keys).not.toContain("dot-grokbuild/mcp.json");
+      expect(keys).toContain("dot-grokbuild/agents/reviewer.md");
     });
 
     it("includes mcp.json from both roots when the MCP toggle is on", async () => {
@@ -326,8 +326,8 @@ describe("paths", () => {
         dotCursor: path.join(tmpDir, "dotCursor"),
       };
       const keys = (await enumerateSyncFiles(roots)).map((f) => f.relativeSyncKey);
-      expect(keys).toContain("dot-cursor/mcp.json");
-      expect(keys).toContain("cursor-user/mcp.json");
+      expect(keys).toContain("dot-grokbuild/mcp.json");
+      expect(keys).toContain("grokbuild-user/mcp.json");
     });
 
     it("ignores a saved enabledPaths list that would widen the sync set", async () => {
@@ -352,8 +352,8 @@ describe("paths", () => {
         dotCursor: path.join(tmpDir, "dotCursor"),
       };
       const keys = (await enumerateSyncFiles(roots)).map((f) => f.relativeSyncKey);
-      expect(keys).not.toContain("dot-cursor/rules/wide.mdc");
-      expect(keys).not.toContain("dot-cursor/commands/note.md");
+      expect(keys).not.toContain("dot-grokbuild/rules/wide.mdc");
+      expect(keys).not.toContain("dot-grokbuild/commands/note.md");
     });
 
     it("enumerates settings, hooks, and agents, and skips tasks and cli-config", async () => {
@@ -387,15 +387,15 @@ describe("paths", () => {
         dotCursor: path.join(tmpDir, "dotCursor"),
       };
       const keys = (await enumerateSyncFiles(roots)).map((f) => f.relativeSyncKey);
-      expect(keys).not.toContain("cursor-user/tasks.json");
-      expect(keys).not.toContain("dot-cursor/cli-config.json");
-      expect(keys).not.toContain("dot-cursor/rules/style.mdc");
-      expect(keys).toContain("dot-cursor/hooks.json");
-      expect(keys).toContain("dot-cursor/hooks/lint.sh");
-      expect(keys).toContain("dot-cursor/agents/nested/review.md");
-      expect(keys).not.toContain("dot-cursor/argv.json");
-      expect(keys).not.toContain("dot-cursor/plugins/cache/x.json");
-      expect(keys).not.toContain("dot-cursor/mcp.json");
+      expect(keys).not.toContain("grokbuild-user/tasks.json");
+      expect(keys).not.toContain("dot-grokbuild/cli-config.json");
+      expect(keys).not.toContain("dot-grokbuild/rules/style.mdc");
+      expect(keys).toContain("dot-grokbuild/hooks.json");
+      expect(keys).toContain("dot-grokbuild/hooks/lint.sh");
+      expect(keys).toContain("dot-grokbuild/agents/nested/review.md");
+      expect(keys).not.toContain("dot-grokbuild/argv.json");
+      expect(keys).not.toContain("dot-grokbuild/plugins/cache/x.json");
+      expect(keys).not.toContain("dot-grokbuild/mcp.json");
     });
 
     it("matches the same glob on both roots as distinct sync keys", async () => {
@@ -407,8 +407,8 @@ describe("paths", () => {
         dotCursor: path.join(tmpDir, "dotCursor"),
       };
       const keys = (await enumerateSyncFiles(roots)).map((f) => f.relativeSyncKey);
-      expect(keys).toContain("cursor-user/hooks.json");
-      expect(keys).toContain("dot-cursor/hooks.json");
+      expect(keys).toContain("grokbuild-user/hooks.json");
+      expect(keys).toContain("dot-grokbuild/hooks.json");
     });
 
     it("excludes skill-creator workspace snapshots and backups", async () => {
@@ -458,17 +458,17 @@ describe("paths", () => {
       const files = await enumerateSyncFiles(roots);
       const keys = files.map((f) => f.relativeSyncKey);
 
-      expect(keys).toContain("dot-cursor/skills/coding/SKILL.md");
-      expect(keys).toContain("dot-cursor/skills/my-agent-workspace/SKILL.md");
-      expect(keys).toContain("dot-cursor/skills/my-agent-workspace/scripts/run.py");
+      expect(keys).toContain("dot-grokbuild/skills/coding/SKILL.md");
+      expect(keys).toContain("dot-grokbuild/skills/my-agent-workspace/SKILL.md");
+      expect(keys).toContain("dot-grokbuild/skills/my-agent-workspace/scripts/run.py");
       expect(keys).not.toContain(
-        "dot-cursor/skills/my-skill-workspace/skill-snapshot/SKILL.md"
+        "dot-grokbuild/skills/my-skill-workspace/skill-snapshot/SKILL.md"
       );
       expect(keys).not.toContain(
-        "dot-cursor/skills/foo-workspace/skill-snapshot-grilling/SKILL.md"
+        "dot-grokbuild/skills/foo-workspace/skill-snapshot-grilling/SKILL.md"
       );
       expect(keys).not.toContain(
-        "dot-cursor/skills/bar-workspace/skill-postedit-backup/SKILL.md"
+        "dot-grokbuild/skills/bar-workspace/skill-postedit-backup/SKILL.md"
       );
     });
   });
@@ -509,41 +509,41 @@ describe("paths", () => {
       const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
       __setMockGlobalConfig({ "mcp.syncEnabled": false });
       const { isExcludedSyncKey } = await import("../src/paths.js");
-      expect(isExcludedSyncKey("dot-cursor/skills/coding/SKILL.md", [])).toBe(false);
+      expect(isExcludedSyncKey("dot-grokbuild/skills/coding/SKILL.md", [])).toBe(false);
       expect(
         isExcludedSyncKey(
-          "dot-cursor/skills/my-skill-workspace/skill-snapshot/SKILL.md",
+          "dot-grokbuild/skills/my-skill-workspace/skill-snapshot/SKILL.md",
           []
         )
       ).toBe(true);
       expect(
         isExcludedSyncKey(
-          "dot-cursor/skills/foo-workspace/skill-snapshot-grilling/SKILL.md",
+          "dot-grokbuild/skills/foo-workspace/skill-snapshot-grilling/SKILL.md",
           []
         )
       ).toBe(true);
       expect(
         isExcludedSyncKey(
-          "dot-cursor/skills/bar-workspace/skill-postedit-backup/SKILL.md",
+          "dot-grokbuild/skills/bar-workspace/skill-postedit-backup/SKILL.md",
           []
         )
       ).toBe(true);
       expect(
-        isExcludedSyncKey("dot-cursor/skills/my-agent-workspace/SKILL.md", [])
+        isExcludedSyncKey("dot-grokbuild/skills/my-agent-workspace/SKILL.md", [])
       ).toBe(false);
-      expect(isExcludedSyncKey("cursor-user/settings.json", [])).toBe(false);
-      expect(isExcludedSyncKey("dot-cursor/mcp.json", [])).toBe(true);
+      expect(isExcludedSyncKey("grokbuild-user/settings.json", [])).toBe(false);
+      expect(isExcludedSyncKey("dot-grokbuild/mcp.json", [])).toBe(true);
       expect(
-        isExcludedSyncKey("dot-cursor/skills/coding/notes.md", ["skills/**/notes.md"])
+        isExcludedSyncKey("dot-grokbuild/skills/coding/notes.md", ["skills/**/notes.md"])
       ).toBe(true);
       expect(
         isExcludedSyncKey(
-          "dot-cursor/skills/foo/node_modules/leftpad/index.js",
+          "dot-grokbuild/skills/foo/node_modules/leftpad/index.js",
           []
         )
       ).toBe(true);
       expect(
-        isExcludedSyncKey("dot-cursor/skills/foo/.git/config", [])
+        isExcludedSyncKey("dot-grokbuild/skills/foo/.git/config", [])
       ).toBe(true);
     });
 
@@ -551,7 +551,7 @@ describe("paths", () => {
       const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
       __setMockGlobalConfig({ "mcp.syncEnabled": true });
       const { isExcludedSyncKey } = await import("../src/paths.js");
-      expect(isExcludedSyncKey("dot-cursor/mcp.json", [])).toBe(false);
+      expect(isExcludedSyncKey("dot-grokbuild/mcp.json", [])).toBe(false);
     });
 
     it("treats the Antigravity MCP config as an MCP key gated by the toggle", async () => {
@@ -581,11 +581,11 @@ describe("paths", () => {
 
     it("excludes secret-material file names on the cursor host too", async () => {
       const { isExcludedSyncKey } = await import("../src/paths.js");
-      expect(isExcludedSyncKey("dot-cursor/skills/foo/.env", [])).toBe(true);
-      expect(isExcludedSyncKey("cursor-user/hooks/deploy.pem", [])).toBe(true);
-      expect(isExcludedSyncKey("cursor-user/hooks/api-token.json", [])).toBe(true);
-      expect(isExcludedSyncKey("dot-cursor/skills/foo/SKILL.md", [])).toBe(false);
-      expect(isExcludedSyncKey("cursor-user/settings.json", [])).toBe(false);
+      expect(isExcludedSyncKey("dot-grokbuild/skills/foo/.env", [])).toBe(true);
+      expect(isExcludedSyncKey("grokbuild-user/hooks/deploy.pem", [])).toBe(true);
+      expect(isExcludedSyncKey("grokbuild-user/hooks/api-token.json", [])).toBe(true);
+      expect(isExcludedSyncKey("dot-grokbuild/skills/foo/SKILL.md", [])).toBe(false);
+      expect(isExcludedSyncKey("grokbuild-user/settings.json", [])).toBe(false);
     });
   });
 
@@ -622,7 +622,7 @@ describe("paths", () => {
           dotCursor,
         });
         expect(result.entries.map((e) => e.relativeSyncKey)).toContain(
-          "dot-cursor/skills/foo/SKILL.md"
+          "dot-grokbuild/skills/foo/SKILL.md"
         );
         expect(
           result.entries.some((e) => e.relativeSyncKey.includes("deep.txt"))
@@ -645,7 +645,7 @@ describe("paths", () => {
         });
         expect(result.incompleteDirs).toContain(fileRoot);
         expect(
-          result.entries.some((e) => e.relativeSyncKey.startsWith("dot-cursor/"))
+          result.entries.some((e) => e.relativeSyncKey.startsWith("dot-grokbuild/"))
         ).toBe(false);
       } finally {
         await fs.rm(root, { recursive: true, force: true });
@@ -661,7 +661,7 @@ describe("paths", () => {
           dotCursor: path.join(root, "missing-dot"),
         });
         expect(result.absentPrefixes).toEqual(
-          expect.arrayContaining(["cursor-user", "dot-cursor"])
+          expect.arrayContaining(["grokbuild-user", "dot-grokbuild"])
         );
         expect(result.incompleteDirs).toEqual([]);
       } finally {
@@ -683,10 +683,10 @@ describe("paths", () => {
           dotCursor,
         });
         expect(result.entries.map((e) => e.relativeSyncKey)).toContain(
-          "dot-cursor/skills/token-auth/SKILL.md"
+          "dot-grokbuild/skills/token-auth/SKILL.md"
         );
         expect(result.entries.map((e) => e.relativeSyncKey)).not.toContain(
-          "dot-cursor/skills/token-auth/.env"
+          "dot-grokbuild/skills/token-auth/.env"
         );
       } finally {
         await fs.rm(root, { recursive: true, force: true });
@@ -710,7 +710,7 @@ describe("paths", () => {
         }
         const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
         expect(
-          result.entries.some((e) => e.relativeSyncKey === "cursor-user/settings.json")
+          result.entries.some((e) => e.relativeSyncKey === "grokbuild-user/settings.json")
         ).toBe(false);
         expect(result.incompleteDirs.length).toBeGreaterThan(0);
       } finally {
@@ -737,7 +737,7 @@ describe("paths", () => {
         }
         const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
         expect(
-          result.entries.some((e) => e.relativeSyncKey.startsWith("cursor-user/extensions/"))
+          result.entries.some((e) => e.relativeSyncKey.startsWith("grokbuild-user/extensions/"))
         ).toBe(false);
       } finally {
         await fs.rm(root, { recursive: true, force: true });
@@ -758,8 +758,8 @@ describe("paths", () => {
         await fs.writeFile(path.join(dotDot, "note.txt"), "y");
         const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
         const keys = result.entries.map((e) => e.relativeSyncKey);
-        expect(keys).toContain("dot-cursor/skills/foo/.hidden/note.txt");
-        expect(keys).toContain("dot-cursor/skills/foo/..foo/note.txt");
+        expect(keys).toContain("dot-grokbuild/skills/foo/.hidden/note.txt");
+        expect(keys).toContain("dot-grokbuild/skills/foo/..foo/note.txt");
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }
@@ -769,9 +769,9 @@ describe("paths", () => {
       "matches secret segment names case-insensitively on win32",
       async () => {
         const { isExcludedSyncKey } = await import("../src/paths.js");
-        expect(isExcludedSyncKey("dot-cursor/skills/foo/.ENV", [])).toBe(true);
-        expect(isExcludedSyncKey("cursor-user/hooks/DEPLOY.PEM", [])).toBe(true);
-        expect(isExcludedSyncKey("dot-cursor/skills/foo/ID_RSA", [])).toBe(true);
+        expect(isExcludedSyncKey("dot-grokbuild/skills/foo/.ENV", [])).toBe(true);
+        expect(isExcludedSyncKey("grokbuild-user/hooks/DEPLOY.PEM", [])).toBe(true);
+        expect(isExcludedSyncKey("dot-grokbuild/skills/foo/ID_RSA", [])).toBe(true);
       }
     );
 

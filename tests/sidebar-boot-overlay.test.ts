@@ -40,9 +40,9 @@ describe("sidebar boot overlay", () => {
       lastSyncTimestamp: "2026-10-14T09:09:03.285Z",
       lastSyncDirection: "push",
       localChecksums: {
-        "cursor-user/settings.json": "1",
-        "dot-cursor/rules/old-a.mdc": "2",
-        "dot-cursor/rules/old-b.mdc": "3",
+        "grokbuild-user/settings.json": "1",
+        "dot-grokbuild/rules/old-a.mdc": "2",
+        "dot-grokbuild/rules/old-b.mdc": "3",
       },
       remoteChecksums: {},
       completedFileSync: true,
@@ -72,7 +72,7 @@ describe("sidebar boot overlay", () => {
       lastSyncTimestamp: "2026-10-14T09:09:03.285Z",
       lastSyncDirection: "push",
       localChecksums: {
-        "dot-cursor/rules/old-a.mdc": "2",
+        "dot-grokbuild/rules/old-a.mdc": "2",
       },
       remoteChecksums: {},
       completedFileSync: true,

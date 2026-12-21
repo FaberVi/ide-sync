@@ -23,6 +23,7 @@ function migrationDeps(
 ): MainBranchMigrationDeps & { calls: string[] } {
   const calls: string[] = [];
   const shas = new Map<string, string>([["main", "aaa"]]);
+  let defaultBranch = "main";
   const deps: MainBranchMigrationDeps = {
     savedBranch: "main",
     hostBranch: "grok-build",
@@ -45,11 +46,12 @@ function migrationDeps(
     },
     setDefaultBranch: async (branch) => {
       calls.push(`default:${branch}`);
+      defaultBranch = branch;
       return { ok: true };
     },
     readDefaultBranch: async () => {
       calls.push("read-default");
-      return { ok: true, branch: "grok-build" };
+      return { ok: true, branch: defaultBranch };
     },
     deleteBranch: async (branch) => {
       calls.push(`delete:${branch}`);
@@ -123,9 +125,10 @@ describe("migration confirm modal text", () => {
 describe("empty branch tree", () => {
   it("does not send an empty tree array", () => {
     const first = placeholderTreeBody();
-    expect(first.tree.length).toBe(1);
-    expect(first.tree[0]?.path).toBe(".gitkeep");
-    expect(first.tree[0]?.content).toBe("\n");
+    expect(first.tree.map((entry) => entry.path)).toEqual([
+      "README.md",
+      "ide-sync/.gitkeep",
+    ]);
   });
 });
 
@@ -141,6 +144,108 @@ describe("repository list", () => {
 });
 
 describe("main branch migration", () => {
+  it("adopts the host branch when leftover main diverges but GitHub default is already the host", async () => {
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "main" ? "aaa" : branch === "grok-build" ? "bbb" : "ccc",
+      }),
+      readDefaultBranch: async () => ({ ok: true, branch: "grok-build" }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("reclone");
+    expect(deps.calls).not.toContain("delete:main");
+  });
+
+  it.each(["devin", "antigravity"] as const)(
+    "adopts %s when leftover main diverges and GitHub default is already a fleet branch",
+    async (hostBranch) => {
+      const deps = migrationDeps({
+        hostBranch,
+        otherBranches: ["grok-build", "devin", "antigravity"].filter(
+          (branch) => branch !== hostBranch
+        ),
+        getBranchSha: async (branch) => ({
+          ok: true,
+          sha:
+            branch === "main"
+              ? "aaa"
+              : branch === hostBranch
+                ? "bbb"
+                : "ccc",
+        }),
+        readDefaultBranch: async () => ({ ok: true, branch: "grok-build" }),
+      });
+      const result = await runMainBranchMigration(deps);
+      expect(result.status).toBe("done");
+      expect(deps.calls).toContain("reclone");
+      expect(deps.calls).not.toContain("delete:main");
+    }
+  );
+
+  it("creates and adopts a missing host branch when leftover main exists and the default is already a fleet branch", async () => {
+    const deps = migrationDeps({
+      hostBranch: "devin",
+      otherBranches: ["grok-build", "antigravity"],
+      readDefaultBranch: async () => ({ ok: true, branch: "grok-build" }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).toContain("empty:devin");
+    expect(deps.calls).not.toContain("delete:main");
+  });
+
+  it("does not move main when leftover main still matches the host SHA and the default is already a fleet branch", async () => {
+    const deps = migrationDeps({
+      hostBranch: "devin",
+      otherBranches: ["grok-build", "antigravity"],
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "main" || branch === "devin" ? "aaa" : "ccc",
+      }),
+      readDefaultBranch: async () => ({ ok: true, branch: "grok-build" }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("done");
+    expect(deps.calls).not.toContain("delete:main");
+    expect(deps.calls).not.toContain("default:devin");
+  });
+
+  it("skips leftover-main adoption when the clone has unpublished commits", async () => {
+    const deps = migrationDeps({
+      cloneExists: async () => true,
+      assertCloneMatchesSha: async () => ({
+        ok: false,
+        message: "unpublished",
+      }),
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "main" ? "aaa" : branch === "grok-build" ? "bbb" : "ccc",
+      }),
+      readDefaultBranch: async () => ({ ok: true, branch: "grok-build" }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("skipped");
+    expect(deps.calls).not.toContain("reclone");
+    expect(deps.calls).not.toContain("delete:main");
+  });
+
+  it("keeps main when it diverges from the host and GitHub default is still main", async () => {
+    const deps = migrationDeps({
+      getBranchSha: async (branch) => ({
+        ok: true,
+        sha: branch === "main" ? "aaa" : branch === "grok-build" ? "bbb" : undefined,
+      }),
+      readDefaultBranch: async () => ({ ok: true, branch: "main" }),
+    });
+    const result = await runMainBranchMigration(deps);
+    expect(result.status).toBe("skipped");
+    expect(result.notify).toBe(true);
+    expect(result.message).toMatch(/already exists and does not match main/);
+    expect(deps.calls).not.toContain("reclone");
+  });
+
   it("does not delete main when the clone is not aligned", async () => {
     const deps = migrationDeps({
       cloneExists: async () => true,
@@ -633,7 +738,10 @@ describe("main branch migration", () => {
     };
     deps.readDefaultBranch = async () => {
       defaultReads += 1;
-      return defaultReads === 1
+      if (defaultReads === 1) {
+        return { ok: true, branch: "main" };
+      }
+      return defaultReads === 2
         ? { ok: true, branch: "grok-build" }
         : { ok: true, branch: "main" };
     };

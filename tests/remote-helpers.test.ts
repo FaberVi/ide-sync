@@ -90,22 +90,28 @@ describe("path-map", () => {
     expect(joinRemotePath("cursor-sync", "manifest.json")).toBe("cursor-sync/manifest.json");
     expect(stripRemotePath("cursor-sync", "cursor-sync/manifest.json")).toBe("manifest.json");
     expect(stripRemotePath("cursor-sync", "other/file.json")).toBeUndefined();
-    expect(stripRemotePath("cursor-sync", "cursor-sync/cursor-user/settings.json")).toBe(
-      "cursor-user/settings.json"
+    expect(stripRemotePath("cursor-sync", "cursor-sync/grokbuild-user/settings.json")).toBe(
+      "grokbuild-user/settings.json"
     );
   });
 
   it("maps gist-flat names to nested Git relatives", () => {
     expect(remoteNameToGitRelative("manifest.json")).toBe("manifest.json");
     expect(remoteNameToGitRelative("cursor-chat.json")).toBe("cursor-chat.json");
+    expect(remoteNameToGitRelative("grokbuild-user--settings.json")).toBe(
+      "grokbuild-user/settings.json"
+    );
+    expect(remoteNameToGitRelative("dot-grokbuild--skills--coding--SKILL.md")).toBe(
+      "dot-grokbuild/skills/coding/SKILL.md"
+    );
     expect(remoteNameToGitRelative("cursor-user--settings.json")).toBe(
       "cursor-user/settings.json"
     );
     expect(remoteNameToGitRelative("dot-cursor--skills--coding--SKILL.md")).toBe(
       "dot-cursor/skills/coding/SKILL.md"
     );
-    expect(repoGitPath("cursor-sync", "cursor-user--settings.json")).toBe(
-      "cursor-sync/cursor-user/settings.json"
+    expect(repoGitPath("cursor-sync", "grokbuild-user--settings.json")).toBe(
+      "cursor-sync/grokbuild-user/settings.json"
     );
     expect(repoGitPath("cursor-sync", "cursor-chat.json")).toBe(
       "cursor-sync/cursor-chat.json"
@@ -114,14 +120,14 @@ describe("path-map", () => {
 
   it("maps Git relatives back to gist-flat names", () => {
     expect(gitRelativeToRemoteName("manifest.json")).toBe("manifest.json");
-    expect(gitRelativeToRemoteName("cursor-user--settings.json")).toBe(
-      "cursor-user--settings.json"
+    expect(gitRelativeToRemoteName("grokbuild-user--settings.json")).toBe(
+      "grokbuild-user--settings.json"
     );
-    expect(gitRelativeToRemoteName("cursor-user/settings.json")).toBe(
-      "cursor-user--settings.json"
+    expect(gitRelativeToRemoteName("grokbuild-user/settings.json")).toBe(
+      "grokbuild-user--settings.json"
     );
-    expect(gitRelativeToRemoteName("dot-cursor/skills/coding/SKILL.md")).toBe(
-      "dot-cursor--skills--coding--SKILL.md"
+    expect(gitRelativeToRemoteName("dot-grokbuild/skills/coding/SKILL.md")).toBe(
+      "dot-grokbuild--skills--coding--SKILL.md"
     );
   });
 });
@@ -336,7 +342,7 @@ describe("readDestinationSettings precedence", () => {
       __setAppName("Devin Desktop");
       __setMockIdeConfig({});
       __setMockGlobalConfig({ "destination.path": "from-cursor" });
-      expect(readDestinationSettings().path).toBe("from-cursor");
+      expect(readDestinationSettings().path).toBe("ide-sync");
     } finally {
       __setAppName(before);
       __clearMockGlobalConfigKeys("destination.path");
@@ -350,7 +356,7 @@ describe("readDestinationSettings precedence", () => {
       __setAppName("Devin Desktop");
       __setMockIdeConfig({ "destination.path": "from-ide" });
       __setMockGlobalConfig({ "destination.path": "from-cursor" });
-      expect(readDestinationSettings().path).toBe("from-ide");
+      expect(readDestinationSettings().path).toBe("ide-sync");
     } finally {
       __setAppName(before);
       __setMockIdeConfig({});
@@ -364,9 +370,9 @@ describe("readDestinationSettings precedence", () => {
       __setAppName("Devin Desktop");
       __setMockIdeConfig({});
       __clearMockGlobalConfigKeys("destination.path");
-      expect(readDestinationSettings().path).toBe("devin-sync");
+      expect(readDestinationSettings().path).toBe("ide-sync");
       __setAppName("Antigravity IDE");
-      expect(readDestinationSettings().path).toBe("antigravity-sync");
+      expect(readDestinationSettings().path).toBe("ide-sync");
     } finally {
       __setAppName(before);
       __setMockIdeConfig({});

@@ -267,13 +267,19 @@ export async function listUserRepos(pat: string): Promise<ApiResult<string[]>> {
  * only file with `sha: null` ("Not Found"). One root file keeps the other
  * IDE's synced folders off this branch.
  */
-const EMPTY_BRANCH_PLACEHOLDER = ".gitkeep";
+const EMPTY_BRANCH_PLACEHOLDER = "ide-sync/.gitkeep";
 
 export function placeholderTreeBody(): {
   tree: Array<{ path: string; mode: string; type: string; content: string }>;
 } {
   return {
     tree: [
+      {
+        path: "README.md",
+        mode: "100644",
+        type: "blob",
+        content: "IDE Sync\n",
+      },
       {
         path: EMPTY_BRANCH_PLACEHOLDER,
         mode: "100644",

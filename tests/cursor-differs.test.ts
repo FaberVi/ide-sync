@@ -100,18 +100,18 @@ describe("listHashDiffs", () => {
   it("classifies added, modified, and removed keys", () => {
     expect(
       listHashDiffs(
-        { "cursor-user/a.json": "1", "cursor-user/b.json": "2" },
-        { "cursor-user/b.json": "3", "cursor-user/c.json": "4" }
+        { "grokbuild-user/a.json": "1", "grokbuild-user/b.json": "2" },
+        { "grokbuild-user/b.json": "3", "grokbuild-user/c.json": "4" }
       )
     ).toEqual([
-      { syncKey: "cursor-user/a.json", change: "added" },
-      { syncKey: "cursor-user/b.json", change: "modified" },
-      { syncKey: "cursor-user/c.json", change: "removed" },
+      { syncKey: "grokbuild-user/a.json", change: "added" },
+      { syncKey: "grokbuild-user/b.json", change: "modified" },
+      { syncKey: "grokbuild-user/c.json", change: "removed" },
     ]);
   });
 
   it("is empty when hashes match", () => {
-    const hashes = { "cursor-user/settings.json": "aaa" };
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
     expect(listHashDiffs(hashes, hashes)).toEqual([]);
   });
 });
@@ -137,7 +137,7 @@ describe("computeCursorDiffers", () => {
   });
 
   it("is false when local hashes match the clone", async () => {
-    const hashes = { "cursor-user/settings.json": "aaa" };
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
     const order: string[] = [];
     ensureExtensionsJsonOnDisk.mockImplementation(async () => {
       order.push("extensions");
@@ -155,10 +155,10 @@ describe("computeCursorDiffers", () => {
 
   it("is true when a local file hash differs", async () => {
     vi.spyOn(copy, "hashCursorSyncFiles").mockResolvedValue({
-      "cursor-user/settings.json": "local",
+      "grokbuild-user/settings.json": "local",
     });
     vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue({
-      "cursor-user/settings.json": "clone",
+      "grokbuild-user/settings.json": "clone",
     });
     expect(await computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")).toBe(
       true

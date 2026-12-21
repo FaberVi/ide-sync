@@ -213,6 +213,8 @@ export function isMcpSyncEnabled(): boolean {
 /** Root-only MCP config files (`dot-cursor/mcp.json` and `cursor-user/mcp.json`). */
 export function isMcpSyncKey(syncKey: string): boolean {
   return (
+    syncKey === "dot-grokbuild/mcp.json" ||
+    syncKey === "grokbuild-user/mcp.json" ||
     syncKey === "dot-cursor/mcp.json" ||
     syncKey === "cursor-user/mcp.json" ||
     syncKey === "devin-agent/mcp_config.json" ||
@@ -223,6 +225,8 @@ export function isMcpSyncKey(syncKey: string): boolean {
 }
 
 export const MCP_PRESERVE_SYNC_KEYS = [
+  "dot-grokbuild/mcp.json",
+  "grokbuild-user/mcp.json",
   "dot-cursor/mcp.json",
   "cursor-user/mcp.json",
   "devin-agent/mcp_config.json",
@@ -280,7 +284,7 @@ export async function enumerateSyncFilesWithCompleteness(
 
   await collectFiles(
     resolved.cursorUser,
-    "cursor-user",
+    "grokbuild-user",
     enabledPaths,
     excludeGlobs,
     maxBytes,
@@ -291,7 +295,7 @@ export async function enumerateSyncFilesWithCompleteness(
   );
   await collectFiles(
     resolved.dotCursor,
-    "dot-cursor",
+    "dot-grokbuild",
     enabledPaths,
     excludeGlobs,
     maxBytes,

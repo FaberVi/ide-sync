@@ -161,7 +161,7 @@ async function applySkillForgePrediction(
     return;
   }
   for (const prefix of delta.removedRelativePrefixes) {
-    const syncPrefix = `dot-cursor/${prefix.replace(/\/$/, "")}/`;
+    const syncPrefix = `dot-grokbuild/${prefix.replace(/\/$/, "")}/`;
     for (const key of [...keys]) {
       if (key.startsWith(syncPrefix)) {
         keys.delete(key);
@@ -173,7 +173,7 @@ async function applySkillForgePrediction(
     // Migration copies to disk regardless of sync-key filtering, so even an
     // excluded or oversized merge fills the once-vacant skill directory.
     forgeFilledSkillPrefixes?.add(file.relativePath.split("/").slice(0, 2).join("/"));
-    const syncKey = `dot-cursor/${file.relativePath}`;
+    const syncKey = `dot-grokbuild/${file.relativePath}`;
     if (keys.has(syncKey) || isExcludedSyncKey(syncKey)) {
       continue;
     }

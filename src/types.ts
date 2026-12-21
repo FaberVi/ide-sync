@@ -15,8 +15,8 @@ export interface Manifest {
   createdAt: string;
   sourceMachineId: string;
   sourceOS: "win32" | "darwin" | "linux";
-  /** Absent on backups written before IDE Sync. Those folders belong to Cursor. */
-  host?: "cursor" | "devin" | "antigravity";
+  /** Absent on backups written before IDE Sync. Those folders belong to Grok Build. */
+  host?: "cursor" | "grokbuild" | "devin" | "antigravity";
   files: Record<string, ManifestFileEntry>;
 }
 
@@ -167,7 +167,7 @@ export interface SyncHistoryEntry {
    */
   operations?: SyncHistoryOperation[];
   /** Host that ran the Push. Absent on pulls and on entries written before 3.2.0. */
-  host?: "cursor" | "devin" | "antigravity";
+  host?: "cursor" | "grokbuild" | "devin" | "antigravity";
   /** User-facing host name captured when the Push completed. */
   hostLabel?: string;
   /** Categories present in the files that Push wrote. */

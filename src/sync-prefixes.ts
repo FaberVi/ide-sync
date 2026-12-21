@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import { detectSyncHost, type SyncHostKind } from "./host-kind.js";
 
 export const SYNC_KEY_PREFIXES = [
+  "grokbuild-user/",
+  "dot-grokbuild/",
   "cursor-user/",
   "dot-cursor/",
   "devin-ide/",
@@ -15,7 +17,7 @@ export const SYNC_KEY_PREFIXES = [
 ] as const;
 
 const HOST_PREFIXES: Record<Exclude<SyncHostKind, "unsupported">, readonly string[]> = {
-  cursor: ["cursor-user/", "dot-cursor/"],
+  cursor: ["grokbuild-user/", "dot-grokbuild/", "cursor-user/", "dot-cursor/"],
   devin: ["devin-ide/", "devin-agent/", "dot-devin/", "codeium-legacy/"],
   antigravity: ["antigravity-user/", "dot-gemini-root/", "dot-gemini/"],
 };

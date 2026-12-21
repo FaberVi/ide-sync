@@ -19,7 +19,8 @@ import {
 } from "./extension-manifest.js";
 import { pathIsInsideDirectory } from "./rollback.js";
 
-const REMOTE_EXTENSIONS_GIST_FILE = "cursor-user--extensions.json";
+const REMOTE_EXTENSIONS_GIST_FILE = "grokbuild-user--extensions.json";
+const LEGACY_REMOTE_EXTENSIONS_GIST_FILE = "cursor-user--extensions.json";
 const CONCURRENT_INSTALLS = 2;
 
 /** A throwing/disposed logger must never abort a per-entry install batch. */
@@ -235,7 +236,9 @@ export async function syncExtensionsFromRemoteFiles(
 ): Promise<void> {
   const extContent =
     remoteFiles[REMOTE_EXTENSIONS_GIST_FILE] ??
+    remoteFiles[LEGACY_REMOTE_EXTENSIONS_GIST_FILE] ??
     remoteFiles[extensionListSyncKey()] ??
+    remoteFiles["grokbuild-user/extensions.json"] ??
     remoteFiles["cursor-user/extensions.json"];
   if (!extContent) {
     return;

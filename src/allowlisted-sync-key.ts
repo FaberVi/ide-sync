@@ -9,7 +9,12 @@ import {
 } from "./host-profile.js";
 import { getDefaultEnabledPaths, isMcpSyncEnabled } from "./paths.js";
 
-const CURSOR_PREFIXES = ["cursor-user/", "dot-cursor/"] as const;
+const CURSOR_PREFIXES = [
+  "grokbuild-user/",
+  "dot-grokbuild/",
+  "cursor-user/",
+  "dot-cursor/",
+] as const;
 
 const DEVIN_PREFIX_BY_SCOPE: Record<string, string> = {
   ide: "devin-ide/",

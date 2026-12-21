@@ -25,8 +25,8 @@ export const IT: Record<MessageKey, string> = {
   openCursorFolderHint:
     "Apre la cartella dati agente di {product} nel file manager (skill, hook, MCP, subagent). Per settings.json usa la palette comandi ({product} User).",
   openCursorFolderPick: "Quale cartella dati di {product} aprire?",
-  openCursorFolderDotCursor: "~/.cursor — skill, hook, MCP, subagent",
-  openCursorFolderUser: "Grok Build User — settings.json, keybinding, snippet",
+  openCursorFolderDotCursor: "Dati agente {product} (~/.cursor) — skill, hook, MCP, subagent",
+  openCursorFolderUser: "{product} User — settings.json, keybinding, snippet",
   stopSyncHint: "Annulla l'operazione e ripristina i file locali modificati in questa sync",
   tabSyncHint: "Stato sync, azioni e cronologia",
   tabSettingsHint: "Programmazione, destinazione e MCP",
@@ -84,9 +84,9 @@ export const IT: Record<MessageKey, string> = {
     "IDE Sync copierà main su {host}, eliminerà main e clonerà di nuovo su questo computer. I branch degli altri IDE esistono già e non vengono toccati. Non si può annullare.",
   migrateMainProceed: "Sposta ed elimina main",
   migrateAdoptConfirm:
-    "IDE Sync passerà questo computer al branch {host}, creerà branch vuoti per {other} e clonerà di nuovo su questo computer. main non c'è più; niente viene eliminato da GitHub.",
+    "IDE Sync passerà questo computer al branch {host}, creerà branch vuoti per {other} e clonerà di nuovo su questo computer. Niente viene eliminato da GitHub.",
   migrateAdoptConfirmNoCreate:
-    "IDE Sync passerà questo computer al branch {host} e clonerà di nuovo su questo computer. I branch degli altri IDE esistono già e non vengono toccati. main non c'è più; niente viene eliminato da GitHub.",
+    "IDE Sync passerà questo computer al branch {host} e clonerà di nuovo su questo computer. I branch degli altri IDE esistono già e non vengono toccati. Niente viene eliminato da GitHub.",
   migrateAdoptProceed: "Passa a {host}",
   migrateNotAligned:
     "Il clone locale non è una copia esatta di origin/main, quindi lo spostamento del branch aspetta. main non è stato modificato. La sincronizzazione continua sul branch salvato.",
@@ -255,10 +255,10 @@ export const IT: Record<MessageKey, string> = {
   pathLockCancel: "Annulla sincronizzazione",
   pathLockForce: "Sblocco forzato",
   pathLockForceConfirm:
-    "Chiudere questi processi che sembrano usare {path}? Grok Build e VS Code non verranno chiusi: {processes}",
+    "Chiudere questi processi che sembrano usare {path}? {product} e VS Code non verranno chiusi: {processes}",
   pathLockForceProceed: "Chiudi processi e riprova",
   pathLockNoExternalProcess:
-    "Nessun altro processo trovato per {path}. Spesso è Grok Build che tiene aperta la cartella skill finché non ricarichi la finestra.",
+    "Nessun altro processo trovato per {path}. Spesso è {product} che tiene aperta la cartella skill finché non ricarichi la finestra.",
   pathLockReloadWindow: "Ricarica finestra",
   pathLockForceUnsupported:
     "Lo sblocco forzato è disponibile solo su Windows. Chiudi le altre app che usano la cartella e riprova.",

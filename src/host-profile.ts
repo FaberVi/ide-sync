@@ -299,7 +299,7 @@ export function extensionListSyncKey(): string {
   if (host === "antigravity") {
     return "antigravity-user/extensions.json";
   }
-  return "cursor-user/extensions.json";
+  return "grokbuild-user/extensions.json";
 }
 
 export function extensionListAbsolutePath(): string {

@@ -14,7 +14,7 @@ const isPullLockedMock = vi.hoisted(() => vi.fn().mockReturnValue(false));
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 const manifestGate = vi.hoisted(() => ({
-  mode: "valid" as "valid" | "enoent" | "malformed" | "wronghost" | "nonobject",
+  mode: "valid" as "valid" | "enoent" | "malformed" | "wronghost" | "nonobject" | "grokbuild",
 }));
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn().mockImplementation(async (p: unknown) => {
@@ -31,6 +31,11 @@ vi.mock("node:fs/promises", () => ({
       if (manifestGate.mode === "wronghost") {
         return Buffer.from(
           JSON.stringify({ schemaVersion: 1, host: "devin", files: {} })
+        );
+      }
+      if (manifestGate.mode === "grokbuild") {
+        return Buffer.from(
+          JSON.stringify({ schemaVersion: 1, host: "grokbuild", files: {} })
         );
       }
       return Buffer.from(
@@ -55,6 +60,11 @@ vi.mock("node:fs/promises", () => ({
         if (manifestGate.mode === "wronghost") {
           return Buffer.from(
             JSON.stringify({ schemaVersion: 1, host: "devin", files: {} })
+          );
+        }
+        if (manifestGate.mode === "grokbuild") {
+          return Buffer.from(
+            JSON.stringify({ schemaVersion: 1, host: "grokbuild", files: {} })
           );
         }
         return Buffer.from(
@@ -468,7 +478,7 @@ describe("determineSyncAction", () => {
   });
 
   it("returns none when clone equals origin and Cursor hashes match", async () => {
-    const hashes = { "cursor-user/settings.json": "aaa111" };
+    const hashes = { "grokbuild-user/settings.json": "aaa111" };
     await mockClone({
       relation: "equal",
       local: hashes,
@@ -484,6 +494,19 @@ describe("determineSyncAction", () => {
       mock: { calls: unknown[][] };
     };
     expect(relationMock.mock.calls).toContainEqual(["/tmp/clone", "main"]);
+  });
+
+  it("accepts a clone manifest whose host is grokbuild", async () => {
+    manifestGate.mode = "grokbuild";
+    const hashes = { "grokbuild-user/settings.json": "aaa111" };
+    await mockClone({
+      relation: "equal",
+      local: hashes,
+      clone: hashes,
+      completedFileSync: true,
+    });
+    const { determineSyncAction } = await import("../src/scheduler.js");
+    expect(await determineSyncAction(context())).toEqual({ action: "none" });
   });
 
   it("returns pull when origin is ahead", async () => {
@@ -510,8 +533,8 @@ describe("determineSyncAction", () => {
   it("returns pull when never synced and nested clone files already exist", async () => {
     await mockClone({
       relation: "equal",
-      local: { "cursor-user/settings.json": "local" },
-      clone: { "cursor-user/settings.json": "remote" },
+      local: { "grokbuild-user/settings.json": "local" },
+      clone: { "grokbuild-user/settings.json": "remote" },
       completedFileSync: false,
       nested: true,
     });
@@ -522,7 +545,7 @@ describe("determineSyncAction", () => {
   it("returns push when never synced and the clone has no nested files", async () => {
     await mockClone({
       relation: "equal",
-      local: { "cursor-user/settings.json": "local" },
+      local: { "grokbuild-user/settings.json": "local" },
       clone: {},
       completedFileSync: false,
       nested: false,
@@ -561,7 +584,7 @@ describe("determineSyncAction", () => {
   it("proceeds when the clone manifest is missing (ENOENT treated as fresh clone)", async () => {
     await mockClone({
       relation: "equal",
-      local: { "cursor-user/settings.json": "local" },
+      local: { "grokbuild-user/settings.json": "local" },
       clone: {},
       completedFileSync: false,
       nested: false,

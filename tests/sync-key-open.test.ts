@@ -29,20 +29,32 @@ describe("syncKeyOpenCandidates", () => {
     // activeHostScopeRoots (cursor branch) reads the mocked resolveSyncRoots.
     userRootHolder.current = path.join("C:", "Cursor", "User");
     const candidates = syncKeyOpenCandidates(
-      "cursor-user/settings.json",
+      "grokbuild-user/settings.json",
       { cursorUser: path.join("C:", "Cursor", "User"), dotCursor: path.join("C:", "dot") },
       { clonePath: path.join("C:", "clone"), basePath: "cursor-sync" }
     );
     expect(candidates).toEqual([
       path.resolve(path.join("C:", "Cursor", "User", "settings.json")),
-      path.resolve(path.join("C:", "clone", "cursor-sync", "cursor-user", "settings.json")),
+      path.resolve(path.join("C:", "clone", "cursor-sync", "grokbuild-user", "settings.json")),
     ]);
+  });
+
+  it("maps leftover cursor-user keys onto the same local settings file", () => {
+    userRootHolder.current = path.join("C:", "Cursor", "User");
+    const candidates = syncKeyOpenCandidates(
+      "cursor-user/settings.json",
+      { cursorUser: path.join("C:", "Cursor", "User"), dotCursor: path.join("C:", "dot") },
+      { clonePath: path.join("C:", "clone"), basePath: "ide-sync" }
+    );
+    expect(candidates[0]).toBe(
+      path.resolve(path.join("C:", "Cursor", "User", "settings.json"))
+    );
   });
 
   it("drops keys that climb out of the sync roots", () => {
     expect(
       syncKeyOpenCandidates(
-        "cursor-user/../../outside.txt",
+        "grokbuild-user/../../outside.txt",
         { cursorUser: path.join("C:", "Cursor", "User"), dotCursor: path.join("C:", "dot") },
         { clonePath: path.join("C:", "clone"), basePath: "cursor-sync" }
       )
@@ -63,7 +75,7 @@ describe("syncKeyOpenCandidates", () => {
     const originalShowTextDocument = windowSlot.showTextDocument;
     windowSlot.showTextDocument = showTextDocument;
     try {
-      await openSyncKeyFile("cursor-user/settings.json");
+      await openSyncKeyFile("grokbuild-user/settings.json");
       expect(showTextDocument).toHaveBeenCalledWith(
         expect.objectContaining({ fsPath: filePath }),
         expect.objectContaining({ viewColumn: vscode.ViewColumn.One, preview: true })
@@ -81,7 +93,7 @@ describe("syncKeyOpenCandidates", () => {
     const cloneRoot = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-open-clone-"));
     cloneHolder.path = cloneRoot;
     cloneHolder.identity = { basePath: "cursor-sync" };
-    const cloneFile = path.join(cloneRoot, "cursor-sync", "cursor-user", "settings.json");
+    const cloneFile = path.join(cloneRoot, "cursor-sync", "grokbuild-user", "settings.json");
     await fs.mkdir(path.dirname(cloneFile), { recursive: true });
     await fs.writeFile(cloneFile, "{}\n", "utf-8");
     const showTextDocument = vi.fn(async () => ({}));
@@ -91,7 +103,7 @@ describe("syncKeyOpenCandidates", () => {
     const originalShowTextDocument = windowSlot.showTextDocument;
     windowSlot.showTextDocument = showTextDocument;
     try {
-      await openSyncKeyFile("cursor-user/settings.json", {
+      await openSyncKeyFile("grokbuild-user/settings.json", {
         globalStorageUri: { fsPath: cloneRoot },
       } as import("vscode").ExtensionContext);
       expect(showTextDocument).toHaveBeenCalledWith(
@@ -136,7 +148,7 @@ describe("syncKeyOpenCandidates", () => {
     windowSlot.showTextDocument = showTextDocument;
     windowSlot.showWarningMessage = showWarningMessage;
     try {
-      await openSyncKeyFile("dot-cursor/rules/x.mdc", {
+      await openSyncKeyFile("dot-grokbuild/rules/x.mdc", {
         globalStorageUri: { fsPath: userRoot },
       } as import("vscode").ExtensionContext);
       expect(showTextDocument).not.toHaveBeenCalled();

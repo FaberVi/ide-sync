@@ -4,6 +4,7 @@ import {
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
+import { canonicalSyncKey } from "./sync-key-canon.js";
 
 const MANIFEST_NAME = "manifest.json";
 
@@ -44,7 +45,7 @@ export function cloneDiffPathToSyncKey(
   if (rest.endsWith(`/${MANIFEST_NAME}`)) {
     return undefined;
   }
-  return rest;
+  return canonicalSyncKey(rest);
 }
 
 export function displayNamesForSyncKeys(keys: readonly string[]): string[] {

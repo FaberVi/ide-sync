@@ -4,6 +4,8 @@ const SYNC_KEY_PREFIXES = [
   "dot-gemini-root/",
   "dot-gemini/",
   "antigravity-user/",
+  "grokbuild-user/",
+  "dot-grokbuild/",
   "cursor-user/",
   "dot-cursor/",
   "devin-ide/",

@@ -37,7 +37,6 @@ import { ensureExtensionsJsonOnDisk, syncExtensionsFromRemoteFiles } from "./ext
 import {
   applyCloneToCursor,
   checksumsExcludingSkipped,
-  cloneAbsForSyncKey,
   hashCursorSyncFiles,
   hashCursorSyncFilesWithFailures,
   planCloneToCursor,
@@ -51,12 +50,12 @@ import {
   clearPendingCloneReset,
   resetCloneWorktree,
   resetHardToOrigin,
+  rediscoverCloneLayout,
 } from "./sync-clone.js";
 import { buildRepoSyncState } from "./remote/destination.js";
 import { blockOnRelation, failSync, prepareRepoSync, type SyncOpTrigger } from "./sync-prepare.js";
 import { isSyncLocked, leaveSyncLock } from "./sync-lock.js";
 import { acquireSyncOperationLock } from "./sync-lock-acquire.js";
-import * as fs from "node:fs/promises";
 import { classifyPullConflicts, overlayPlanWithResolutions, applyKeepLocalChecksums, keepLocalKeysFromResolutions } from "./sync-conflicts.js";
 import {
   checksumsWithoutDeletions,
@@ -79,6 +78,7 @@ import {
   syncStatusBarWithRemoteAheadCache,
 } from "./remote-ahead.js";
 import { enumerateActiveHostFiles, extensionListSyncKey, activeHostKind } from "./host-profile.js";
+import { productNameForHostKind } from "./product-display.js";
 import { blockReasonForClone } from "./manifest-host.js";
 
 export type PullTrigger = SyncOpTrigger;
@@ -250,25 +250,22 @@ async function doPull(
   if (trigger !== "syncNow") {
     const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
     const migration = await migrateMainBranchIfNeeded(context, {
-      interactive: !resetToRemote,
+      // Pull and Reset only need the non-destructive adopt path on a
+      // machine whose saved branch is still main. Moving and deleting
+      // main stays on interactive Push / Sync Now.
+      interactive: false,
     });
     if (migration.status === "cancelled") {
       return false;
     }
     if (migration.status === "failed") {
-      // Reset runs the migration non-interactively, so it never showed the
-      // migration error toast. Surface it through the pull failure path.
-      // Interactive Pull already toasted inside migrateMainBranchIfNeeded.
-      if (resetToRemote) {
-        return failSync(
-          context,
-          "pull",
-          trigger,
-          migration.message ?? "Branch migration failed.",
-          "UNKNOWN"
-        );
-      }
-      return false;
+      return failSync(
+        context,
+        "pull",
+        trigger,
+        migration.message ?? "Branch migration failed.",
+        "UNKNOWN"
+      );
     }
   }
 
@@ -304,6 +301,7 @@ async function doPull(
 
   const preSha = (await currentHeadSha(clone.clonePath)) ?? "HEAD";
   await resetCloneWorktree(clone.clonePath);
+  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity);
   const priorJournal = getSyncFileJournal();
   setSyncFileJournal({
     backupEntries: priorJournal?.backupEntries ?? [],
@@ -319,6 +317,7 @@ async function doPull(
     progress.report({ message: "Fast-forwarding clone…" });
     await ffMergeFromOrigin(clone.clonePath, clone.identity.branch);
   }
+  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity);
 
   await persistPendingCloneReset(context, {
     clonePath: clone.clonePath,
@@ -595,7 +594,9 @@ async function doPull(
   }
 
   throwIfAborted();
-  progress.report({ message: "Writing Grok Build files…" });
+  progress.report({
+    message: `Writing ${productNameForHostKind(activeHostKind())} files…`,
+  });
   const applied = await applyCloneToCursor(context, plan);
   const journal = (await import("./sync-abort.js")).getSyncFileJournal();
   const seenBackups = new Set((journal?.backupEntries ?? []).map((entry) => entry.absolutePath));
@@ -644,15 +645,23 @@ async function doPull(
     // checksums from `applied`, or the saved state claims disk==remote
     // where they differ. Drop them; the next sync re-plans honestly.
     for (const rel of migration.removed) {
+      delete checksums[`dot-grokbuild/${rel}`];
       delete checksums[`dot-cursor/${rel}`];
     }
     for (const promoted of migration.promoted) {
+      delete checksums[`dot-grokbuild/${promoted.from}`];
+      delete checksums[`dot-grokbuild/${promoted.to}`];
       delete checksums[`dot-cursor/${promoted.from}`];
       delete checksums[`dot-cursor/${promoted.to}`];
     }
     for (const dir of migration.recoveredSkillDirs) {
       for (const key of Object.keys(checksums)) {
-        if (key === `dot-cursor/${dir}` || key.startsWith(`dot-cursor/${dir}/`)) {
+        if (
+          key === `dot-grokbuild/${dir}` ||
+          key.startsWith(`dot-grokbuild/${dir}/`) ||
+          key === `dot-cursor/${dir}` ||
+          key.startsWith(`dot-cursor/${dir}/`)
+        ) {
           delete checksums[key];
         }
       }
@@ -740,25 +749,25 @@ async function applyExtensionsFromClone(
   basePath: string,
   logger: vscode.OutputChannel
 ): Promise<void> {
-  const nested = cloneAbsForSyncKey(
-    clonePath,
-    basePath,
-    extensionListSyncKey()
+  const { indexCloneSyncFiles, resolveCloneAbs, readCloneBuffer } = await import(
+    "./clone-sync-files.js"
   );
+  const index = await indexCloneSyncFiles(clonePath, basePath);
+  const key = extensionListSyncKey();
+  const abs = resolveCloneAbs(index, key);
+  if (!abs) {
+    return;
+  }
   let content: string | undefined;
   try {
-    content = await fs.readFile(nested, "utf8");
+    content = (await readCloneBuffer(abs, key, undefined)).toString("utf8");
   } catch {
     content = undefined;
   }
   if (!content) {
     return;
   }
-  await syncExtensionsFromRemoteFiles(
-    context,
-    { [extensionListSyncKey()]: content },
-    logger
-  );
+  await syncExtensionsFromRemoteFiles(context, { [key]: content }, logger);
 }
 
 export function isEmptyPullPlan(plan: PullReplacePlan): boolean {

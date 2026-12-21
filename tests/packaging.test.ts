@@ -21,10 +21,10 @@ describe("packaging", () => {
     const filePath = path.join(tmpDir, "test.json");
     await fs.writeFile(filePath, '{"key": "value"}');
 
-    const files = [{ absolutePath: filePath, relativeSyncKey: "cursor-user/test.json" }];
+    const files = [{ absolutePath: filePath, relativeSyncKey: "grokbuild-user/test.json" }];
     const { packaged, manifest } = await packageFiles(files, "default");
 
-    const entry = packaged.get("cursor-user/test.json");
+    const entry = packaged.get("grokbuild-user/test.json");
     expect(entry).toBeDefined();
 
     const expectedChecksum = crypto
@@ -32,7 +32,7 @@ describe("packaging", () => {
       .update('{"key": "value"}')
       .digest("hex");
     expect(entry!.checksum).toBe(expectedChecksum);
-    expect(manifest.files["cursor-user/test.json"].checksum).toBe(expectedChecksum);
+    expect(manifest.files["grokbuild-user/test.json"].checksum).toBe(expectedChecksum);
   });
 
   it("sorts files by key in manifest", async () => {
@@ -45,14 +45,14 @@ describe("packaging", () => {
     await fs.writeFile(fileA, "a");
 
     const files = [
-      { absolutePath: fileB, relativeSyncKey: "cursor-user/b.json" },
-      { absolutePath: fileA, relativeSyncKey: "cursor-user/a.json" },
+      { absolutePath: fileB, relativeSyncKey: "grokbuild-user/b.json" },
+      { absolutePath: fileA, relativeSyncKey: "grokbuild-user/a.json" },
     ];
     const { manifest } = await packageFiles(files, "default");
 
     const keys = Object.keys(manifest.files);
-    expect(keys[0]).toBe("cursor-user/a.json");
-    expect(keys[1]).toBe("cursor-user/b.json");
+    expect(keys[0]).toBe("grokbuild-user/a.json");
+    expect(keys[1]).toBe("grokbuild-user/b.json");
   });
 
   it("base64 encodes non-UTF-8 files", async () => {
@@ -64,14 +64,14 @@ describe("packaging", () => {
     await fs.writeFile(filePath, binaryContent);
 
     const files = [
-      { absolutePath: filePath, relativeSyncKey: "dot-cursor/binary.bin" },
+      { absolutePath: filePath, relativeSyncKey: "dot-grokbuild/binary.bin" },
     ];
     const { packaged, manifest } = await packageFiles(files, "default");
 
-    const entry = packaged.get("dot-cursor/binary.bin");
+    const entry = packaged.get("dot-grokbuild/binary.bin");
     expect(entry).toBeDefined();
     expect(entry!.encoding).toBe("base64");
-    expect(manifest.files["dot-cursor/binary.bin"].encoding).toBe("base64");
+    expect(manifest.files["dot-grokbuild/binary.bin"].encoding).toBe("base64");
 
     const decoded = Buffer.from(entry!.content, "base64");
     expect(decoded).toEqual(binaryContent);
@@ -84,7 +84,7 @@ describe("packaging", () => {
     const filePath = path.join(tmpDir, "test.json");
     await fs.writeFile(filePath, "{}");
 
-    const files = [{ absolutePath: filePath, relativeSyncKey: "cursor-user/test.json" }];
+    const files = [{ absolutePath: filePath, relativeSyncKey: "grokbuild-user/test.json" }];
     const before = Date.now();
     const { manifest } = await packageFiles(files, "my-profile");
     const after = Date.now();
@@ -114,13 +114,13 @@ describe("packaging", () => {
     const filePath = path.join(tmpDir, "size.txt");
     await fs.writeFile(filePath, content);
 
-    const files = [{ absolutePath: filePath, relativeSyncKey: "cursor-user/size.txt" }];
+    const files = [{ absolutePath: filePath, relativeSyncKey: "grokbuild-user/size.txt" }];
     const { packaged, manifest } = await packageFiles(files, "default");
 
-    expect(packaged.get("cursor-user/size.txt")!.sizeBytes).toBe(
+    expect(packaged.get("grokbuild-user/size.txt")!.sizeBytes).toBe(
       Buffer.byteLength(content)
     );
-    expect(manifest.files["cursor-user/size.txt"].sizeBytes).toBe(
+    expect(manifest.files["grokbuild-user/size.txt"].sizeBytes).toBe(
       Buffer.byteLength(content)
     );
   });
@@ -143,18 +143,18 @@ describe("packaging", () => {
     await fs.writeFile(okPath, "ok");
 
     const files = [
-      { absolutePath: emptyPath, relativeSyncKey: "dot-cursor/skills/__init__.py" },
-      { absolutePath: wsPath, relativeSyncKey: "dot-cursor/skills/blank.txt" },
-      { absolutePath: okPath, relativeSyncKey: "dot-cursor/skills/ok.txt" },
+      { absolutePath: emptyPath, relativeSyncKey: "dot-grokbuild/skills/__init__.py" },
+      { absolutePath: wsPath, relativeSyncKey: "dot-grokbuild/skills/blank.txt" },
+      { absolutePath: okPath, relativeSyncKey: "dot-grokbuild/skills/ok.txt" },
     ];
     const { packaged, manifest, skipped } = await packageFiles(files, "default");
 
     expect(packaged.size).toBe(1);
-    expect(packaged.has("dot-cursor/skills/ok.txt")).toBe(true);
-    expect(manifest.files["dot-cursor/skills/ok.txt"]).toBeDefined();
+    expect(packaged.has("dot-grokbuild/skills/ok.txt")).toBe(true);
+    expect(manifest.files["dot-grokbuild/skills/ok.txt"]).toBeDefined();
     expect(skipped).toEqual([
-      { relativeSyncKey: "dot-cursor/skills/__init__.py", reason: "empty" },
-      { relativeSyncKey: "dot-cursor/skills/blank.txt", reason: "whitespace-only" },
+      { relativeSyncKey: "dot-grokbuild/skills/__init__.py", reason: "empty" },
+      { relativeSyncKey: "dot-grokbuild/skills/blank.txt", reason: "whitespace-only" },
     ]);
   });
 });

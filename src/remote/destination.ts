@@ -4,7 +4,14 @@ import type { SyncDestination, SyncState } from "../types.js";
 import { readSyncSetting, updateSyncSetting } from "../ide-config.js";
 
 export const DEFAULT_REPO_BRANCH = "main";
-export const DEFAULT_REPO_BASE_PATH = "cursor-sync";
+export const DEFAULT_REPO_BASE_PATH = "ide-sync";
+/** Older per-host or custom folders still readable until the next Push. */
+export const LEGACY_REPO_BASE_PATHS = [
+  "sync-data",
+  "cursor-sync",
+  "devin-sync",
+  "antigravity-sync",
+] as const;
 export const HOST_BRANCH_GROK_BUILD = "grok-build";
 export const HOST_BRANCH_DEVIN = "devin";
 export const HOST_BRANCH_ANTIGRAVITY = "antigravity";
@@ -159,9 +166,9 @@ export function readDestinationSettings(): DestinationSettings {
     type: "repo",
     repo: (readSyncSetting<string>("destination.repo") ?? "").trim(),
     branch: isSafeSyncBranchName(rawBranch) ? rawBranch : DEFAULT_REPO_BRANCH,
-    path: normalizeBasePath(
-      readSyncSetting<string>("destination.path") ?? DEFAULT_REPO_BASE_PATH
-    ),
+    // Every host branch publishes the same `ide-sync/` folder. A leftover
+    // destination.path only matters as a legacy folder to read once.
+    path: DEFAULT_REPO_BASE_PATH,
   };
 }
 

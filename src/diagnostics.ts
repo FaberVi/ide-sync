@@ -9,6 +9,7 @@ import type {
   SyncState,
 } from "./types.js";
 import { remoteUrlForState, syncStateIdentity } from "./remote/destination.js";
+import { canonicalSyncKey } from "./sync-key-canon.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { randomUUID } from "node:crypto";
 
@@ -144,6 +145,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function canonicalizeChecksumRecord(
+  record: Record<string, string>
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record)) {
+    const canonical = canonicalSyncKey(key);
+    if (next[canonical] === undefined || key === canonical) {
+      next[canonical] = value;
+    }
+  }
+  return next;
+}
+
 /**
  * Entry-level problems (one non-string checksum, one bad pendingDeletions
  * entry, a malformed destination) drop only the bad entries and keep the
@@ -171,14 +185,22 @@ function sanitizeSyncState(parsed: unknown): SyncState | undefined {
     }
     return out;
   };
-  state.localChecksums = cleanRecord(state.localChecksums);
-  state.remoteChecksums = cleanRecord(state.remoteChecksums);
+  state.localChecksums = canonicalizeChecksumRecord(
+    cleanRecord(state.localChecksums)
+  );
+  state.remoteChecksums = canonicalizeChecksumRecord(
+    cleanRecord(state.remoteChecksums)
+  );
   if (state.pendingDeletions !== undefined) {
     if (Array.isArray(state.pendingDeletions)) {
       const before = state.pendingDeletions.length;
-      state.pendingDeletions = state.pendingDeletions.filter(
-        (entry) => typeof entry === "string"
-      );
+      state.pendingDeletions = [
+        ...new Set(
+          state.pendingDeletions
+            .filter((entry) => typeof entry === "string")
+            .map((entry) => canonicalSyncKey(entry))
+        ),
+      ];
       dropped += before - state.pendingDeletions.length;
     } else {
       delete state.pendingDeletions;
@@ -311,6 +333,8 @@ export async function mutateSyncState(
 }
 
 const LEGACY_CHAT_CHECKSUM_KEYS = [
+  "dot-grokbuild/cursor-chat.json",
+  "dot-grokbuild/chat-bundles.json",
   "dot-cursor/cursor-chat.json",
   "dot-cursor/chat-bundles.json",
 ] as const;

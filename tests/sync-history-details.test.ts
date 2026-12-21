@@ -93,7 +93,7 @@ describe("renderHistoryEntry", () => {
       fileCount: 4,
       totalFileCount: 4,
       success: true,
-      files: ["cursor-user/settings.json", "dot-cursor/skills/demo/SKILL.md"],
+      files: ["grokbuild-user/settings.json", "dot-grokbuild/skills/demo/SKILL.md"],
       host: "cursor",
       hostLabel: "Grok Build",
       goals: ["settings", "skills"],
@@ -274,10 +274,14 @@ describe("renderSyncPane actions", () => {
       const devinHtml = renderSyncPane(minimalSyncState(), 0);
       expect(devinHtml).toContain("Devin Desktop folder");
       expect(devinHtml).not.toContain("Grok Build folder");
+      expect(devinHtml).toContain("Devin Desktop");
+      expect(devinHtml).not.toContain("Copy Grok Build");
       __setAppName("Antigravity IDE");
       const antigravityHtml = renderSyncPane(minimalSyncState(), 0);
       expect(antigravityHtml).toContain("Antigravity IDE folder");
       expect(antigravityHtml).not.toContain("Grok Build folder");
+      expect(antigravityHtml).toContain("Antigravity IDE");
+      expect(antigravityHtml).not.toContain("Copy Grok Build");
       expect(antigravityHtml).not.toContain("{product}");
     } finally {
       __setAppName(previousAppName);

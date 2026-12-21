@@ -18,24 +18,32 @@ describe("isActiveAllowlistedSyncKey", () => {
   });
 
   it("accepts Cursor settings, hooks, nested agents, and skills", () => {
+    expect(isActiveAllowlistedSyncKey("grokbuild-user/settings.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/hooks/pre-commit.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/agents/nested/reviewer.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/skills/foo/SKILL.md")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/mcp.json")).toBe(true);
     expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(true);
-    expect(isActiveAllowlistedSyncKey("dot-cursor/hooks/pre-commit.json")).toBe(true);
-    expect(isActiveAllowlistedSyncKey("dot-cursor/agents/nested/reviewer.md")).toBe(true);
     expect(isActiveAllowlistedSyncKey("dot-cursor/skills/foo/SKILL.md")).toBe(true);
-    expect(isActiveAllowlistedSyncKey("dot-cursor/mcp.json")).toBe(true);
+  });
+
+  it("rejects legacy Grok Build keys on Devin", () => {
+    __setAppName("Devin Desktop");
+    expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-cursor/skills/foo/SKILL.md")).toBe(false);
   });
 
   it("rejects Cursor rules, commands, tasks, and cli-config", () => {
-    expect(isActiveAllowlistedSyncKey("dot-cursor/rules/style.mdc")).toBe(false);
-    expect(isActiveAllowlistedSyncKey("dot-cursor/commands/docs/note.md")).toBe(false);
-    expect(isActiveAllowlistedSyncKey("cursor-user/tasks.json")).toBe(false);
-    expect(isActiveAllowlistedSyncKey("dot-cursor/cli-config.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/rules/style.mdc")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/commands/docs/note.md")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("grokbuild-user/tasks.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/cli-config.json")).toBe(false);
   });
 
   it("drops MCP keys when the toggle is off", () => {
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
-    expect(isActiveAllowlistedSyncKey("dot-cursor/mcp.json")).toBe(false);
-    expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(true);
+    expect(isActiveAllowlistedSyncKey("dot-grokbuild/mcp.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("grokbuild-user/settings.json")).toBe(true);
   });
 
   it("accepts Devin scoped paths and rejects rules", () => {
@@ -81,7 +89,7 @@ describe("isActiveAllowlistedSyncKey", () => {
     expect(isActiveAllowlistedSyncKey("dot-gemini/projects/local.json")).toBe(false);
     expect(isActiveAllowlistedSyncKey("dot-gemini/plugins/plug/x.md")).toBe(false);
     expect(isActiveAllowlistedSyncKey("dot-agents/skills/bar/SKILL.md")).toBe(true);
-    expect(isActiveAllowlistedSyncKey("cursor-user/settings.json")).toBe(false);
+    expect(isActiveAllowlistedSyncKey("grokbuild-user/settings.json")).toBe(false);
     __setAppName("Cursor");
   });
 

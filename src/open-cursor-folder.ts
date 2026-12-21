@@ -51,12 +51,16 @@ function listCursorDataFolders(): FolderTarget[] {
     {
       id: "dotCursor",
       fsPath: roots.dotCursor,
-      label: t("openCursorFolderDotCursor"),
+      label: t("openCursorFolderDotCursor", {
+        product: productNameForHostKind(activeHostKind()),
+      }),
     },
     {
       id: "cursorUser",
       fsPath: roots.cursorUser,
-      label: t("openCursorFolderUser"),
+      label: t("openCursorFolderUser", {
+        product: productNameForHostKind(activeHostKind()),
+      }),
     },
   ];
 }

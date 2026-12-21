@@ -4,7 +4,7 @@ import type { ConflictEntry } from "./types.js";
 import type { PullReplacePlan } from "./sync-copy.js";
 import { keyUnderSkillPrefix, skillFolderPrefix } from "./sync-skill-folders.js";
 
-const LEGACY_CHAT_BUNDLES_KEY = "dot-cursor/chat-bundles.json";
+const LEGACY_CHAT_BUNDLES_KEY = "dot-grokbuild/chat-bundles.json";
 
 function isExcludedDeletionKey(syncKey: string): boolean {
   return isConflictExcludedKey(syncKey) || syncKey === LEGACY_CHAT_BUNDLES_KEY;

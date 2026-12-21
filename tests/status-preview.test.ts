@@ -79,13 +79,13 @@ describe("listStatusPreviewEntries", () => {
     });
     getSyncClonePath.mockReturnValue("/tmp/clone");
     hashCursorSyncFiles.mockResolvedValue({
-      "cursor-user/settings.json": "local",
+      "grokbuild-user/settings.json": "local",
     });
     hashCloneSyncFiles.mockResolvedValue({
-      "cursor-user/settings.json": "clone",
+      "grokbuild-user/settings.json": "clone",
     });
     expect(await listStatusPreviewEntries(context(), "local")).toEqual([
-      { syncKey: "cursor-user/settings.json", change: "modified" },
+      { syncKey: "grokbuild-user/settings.json", change: "modified" },
     ]);
     expect(ensureExtensionsJsonOnDisk).toHaveBeenCalledTimes(1);
   });
@@ -99,14 +99,14 @@ describe("listStatusPreviewEntries", () => {
     });
     getSyncClonePath.mockReturnValue("/tmp/clone");
     hashCursorSyncFiles.mockResolvedValue({
-      "dot-cursor/skills/foo/SKILL.md": "x",
-      "cursor-user/settings.json": "y",
+      "dot-grokbuild/skills/foo/SKILL.md": "x",
+      "grokbuild-user/settings.json": "y",
     });
     hashCloneSyncFiles.mockResolvedValue({
-      "cursor-user/settings.json": "y",
+      "grokbuild-user/settings.json": "y",
     });
     expect(await listStatusPreviewEntries(context(), "localOnly")).toEqual([
-      { syncKey: "dot-cursor/skills/foo/SKILL.md", change: "added" },
+      { syncKey: "dot-grokbuild/skills/foo/SKILL.md", change: "added" },
     ]);
   });
 
@@ -119,21 +119,21 @@ describe("listStatusPreviewEntries", () => {
     });
     getSyncClonePath.mockReturnValue("/tmp/clone");
     hashCursorSyncFiles.mockResolvedValue({
-      "dot-cursor/skills/on-origin/SKILL.md": "x",
-      "dot-cursor/skills/truly-local/SKILL.md": "z",
-      "cursor-user/settings.json": "y",
+      "dot-grokbuild/skills/on-origin/SKILL.md": "x",
+      "dot-grokbuild/skills/truly-local/SKILL.md": "z",
+      "grokbuild-user/settings.json": "y",
     });
     hashCloneSyncFiles.mockResolvedValue({
-      "cursor-user/settings.json": "y",
+      "grokbuild-user/settings.json": "y",
     });
     runGit.mockResolvedValue({
       stdout:
-        "cursor-sync/cursor-user/settings.json\ncursor-sync/dot-cursor/skills/on-origin/SKILL.md\n",
+        "cursor-sync/grokbuild-user/settings.json\ncursor-sync/dot-grokbuild/skills/on-origin/SKILL.md\n",
       stderr: "",
       code: 0,
     });
     expect(await listStatusPreviewEntries(context(), "localOnly")).toEqual([
-      { syncKey: "dot-cursor/skills/truly-local/SKILL.md", change: "added" },
+      { syncKey: "dot-grokbuild/skills/truly-local/SKILL.md", change: "added" },
     ]);
     expect(runGit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -151,12 +151,26 @@ describe("listStatusPreviewEntries", () => {
     });
     getSyncClonePath.mockReturnValue("/tmp/clone");
     runGit.mockResolvedValue({
-      stdout: "cursor-sync/cursor-user/settings.json\n",
+      stdout: "cursor-sync/grokbuild-user/settings.json\n",
       stderr: "",
       code: 0,
     });
     expect(await listStatusPreviewEntries(context(), "incoming")).toEqual([
-      { syncKey: "cursor-user/settings.json", change: "incoming" },
+      { syncKey: "grokbuild-user/settings.json", change: "incoming" },
+    ]);
+    runGit.mockResolvedValue({
+      stdout: "ide-sync/cursor-user/settings.json\n",
+      stderr: "",
+      code: 0,
+    });
+    readRepoIdentity.mockReturnValue({
+      owner: "o",
+      repo: "r",
+      branch: "main",
+      basePath: "ide-sync",
+    });
+    expect(await listStatusPreviewEntries(context(), "incoming")).toEqual([
+      { syncKey: "grokbuild-user/settings.json", change: "incoming" },
     ]);
     expect(ensureExtensionsJsonOnDisk).not.toHaveBeenCalled();
     expect(runGit).toHaveBeenCalledWith(
@@ -175,12 +189,12 @@ describe("listStatusPreviewEntries", () => {
     });
     getSyncClonePath.mockReturnValue("/tmp/clone");
     runGit.mockResolvedValue({
-      stdout: "cursor-sync/cursor-user/keybindings.json\n",
+      stdout: "cursor-sync/grokbuild-user/keybindings.json\n",
       stderr: "",
       code: 0,
     });
     expect(await listStatusPreviewEntries(context(), "diverged")).toEqual([
-      { syncKey: "cursor-user/keybindings.json", change: "modified" },
+      { syncKey: "grokbuild-user/keybindings.json", change: "modified" },
     ]);
     expect(runGit).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -131,8 +131,8 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "fhub-skill-forge");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "fhub-skill-forge");
-    const removed = path.join(clone, basePath, "dot-cursor", "skills", "gone");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "fhub-skill-forge");
+    const removed = path.join(clone, basePath, "dot-grokbuild", "skills", "gone");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(path.join(present, "agents"), { recursive: true });
     await fs.mkdir(removed, { recursive: true });
@@ -151,8 +151,8 @@ describe("restoreVacantSkillFoldersFromClone", () => {
       basePath,
     });
     expect(restored).toEqual([
-      "dot-cursor/skills/fhub-skill-forge/SKILL.md",
-      "dot-cursor/skills/fhub-skill-forge/agents/analyzer.md",
+      "dot-grokbuild/skills/fhub-skill-forge/SKILL.md",
+      "dot-grokbuild/skills/fhub-skill-forge/agents/analyzer.md",
     ]);
     expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# forge\n");
     expect(await fs.readFile(path.join(vacant, "agents", "analyzer.md"), "utf8")).toBe(
@@ -162,13 +162,35 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     expect(await isVacantSkillDirectory(vacant)).toBe(false);
   });
 
+  it("refills a vacant skill from a leftover dot-cursor clone tree", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-legacy-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "legacy-skill");
+    const present = path.join(clone, basePath, "dot-cursor", "skills", "legacy-skill");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# legacy\n");
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+    });
+    expect(restored).toEqual(["dot-grokbuild/skills/legacy-skill/SKILL.md"]);
+    expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# legacy\n");
+  });
+
   it("reports created paths so a cancelled pull can undo the refill", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-"));
     const dotCursor = path.join(tmp, "dot");
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "fhub-skill-forge");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "fhub-skill-forge");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "fhub-skill-forge");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# forge\n");
@@ -184,7 +206,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
       basePath,
       createdPaths,
     });
-    expect(restored).toEqual(["dot-cursor/skills/fhub-skill-forge/SKILL.md"]);
+    expect(restored).toEqual(["dot-grokbuild/skills/fhub-skill-forge/SKILL.md"]);
     expect(createdPaths).toEqual([path.join(vacant, "SKILL.md")]);
 
     // Journal rollback path used when the user cancels the pull confirm.
@@ -202,7 +224,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(outside, { recursive: true });
     await fs.symlink(outside, path.join(vacant, "linked"), "junction");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(path.join(present, "linked"), { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
     await fs.writeFile(path.join(present, "linked", "evil.md"), "evil\n");
@@ -231,7 +253,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
@@ -259,7 +281,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
@@ -276,7 +298,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
       basePath,
       createdPaths,
     });
-    expect(restored).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    expect(restored).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
     expect(createdPaths).toEqual([path.join(vacant, "SKILL.md")]);
     expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# clone\n");
   });
@@ -287,7 +309,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
@@ -318,7 +340,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# clone\n");
@@ -351,7 +373,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
@@ -366,7 +388,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
       clonePath: clone,
       basePath,
     });
-    expect(restored).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    expect(restored).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
     await expect(fs.access(path.join(vacant, ".env"))).rejects.toThrow();
     expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# foo\n");
   });
@@ -377,7 +399,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "a.md"), "a\n");
@@ -409,7 +431,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "a.md"), "a\n");
@@ -441,7 +463,7 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     const clone = path.join(tmp, "clone");
     const basePath = "sync-data";
     const vacant = path.join(dotCursor, "skills", "foo");
-    const present = path.join(clone, basePath, "dot-cursor", "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
     await fs.mkdir(vacant, { recursive: true });
     await fs.mkdir(present, { recursive: true });
     await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");

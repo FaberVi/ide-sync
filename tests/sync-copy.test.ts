@@ -110,16 +110,16 @@ describe("sync-copy", () => {
   it("indexes leftover dashed names at the basePath root", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-copy-"));
     const clone = path.join(tmp, "clone");
-    const dashed = path.join(clone, "cursor-sync", "cursor-user--settings.json");
+    const dashed = path.join(clone, "cursor-sync", "grokbuild-user--settings.json");
     await fs.mkdir(path.dirname(dashed), { recursive: true });
     await fs.writeFile(dashed, '{"k":1}');
-    const nested = path.join(clone, "cursor-sync", "cursor-user", "keybindings.json");
+    const nested = path.join(clone, "cursor-sync", "grokbuild-user", "keybindings.json");
     await fs.mkdir(path.dirname(nested), { recursive: true });
     await fs.writeFile(nested, "{}");
 
     const index = await indexCloneSyncFiles(clone, "cursor-sync");
-    expect(index.dashed.get("cursor-user/settings.json")).toBe(dashed);
-    expect(index.nested.get("cursor-user/keybindings.json")).toBe(nested);
+    expect(index.dashed.get("grokbuild-user/settings.json")).toBe(dashed);
+    expect(index.nested.get("grokbuild-user/keybindings.json")).toBe(nested);
   });
 
   it("decodes legacy base64 payload using the clone manifest", async () => {
@@ -134,14 +134,14 @@ describe("sync-copy", () => {
       sourceMachineId: "test",
       sourceOS: "win32",
       files: {
-        "dot-cursor/payload.bin": {
+        "dot-grokbuild/payload.bin": {
           checksum: computeChecksum(raw),
           sizeBytes: raw.length,
           encoding: "base64",
         },
       },
     };
-    const decoded = await readCloneBuffer(abs, "dot-cursor/payload.bin", manifest);
+    const decoded = await readCloneBuffer(abs, "dot-grokbuild/payload.bin", manifest);
     expect(decoded).toEqual(raw);
   });
 
@@ -155,13 +155,13 @@ describe("sync-copy", () => {
     const settings = path.join(cursorUser, "settings.json");
     await fs.writeFile(settings, '{"theme":"dark"}');
 
-    const leftover = path.join(clone, "cursor-sync", "cursor-user--settings.json");
+    const leftover = path.join(clone, "cursor-sync", "grokbuild-user--settings.json");
     await fs.mkdir(path.dirname(leftover), { recursive: true });
     await fs.writeFile(leftover, '{"theme":"old"}');
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     await copyCursorToClone({
@@ -171,8 +171,41 @@ describe("sync-copy", () => {
     });
 
     await expect(fs.access(leftover)).rejects.toThrow();
-    const nested = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+    const nested = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
     expect(await fs.readFile(nested, "utf8")).toBe('{"theme":"dark"}');
+  });
+
+  it("merges leftover cursor-user files into grokbuild-user and removes the legacy tree", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-copy-legacy-"));
+    const cursorUser = path.join(tmp, "user");
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    await fs.mkdir(cursorUser, { recursive: true });
+    await fs.mkdir(dotCursor, { recursive: true });
+    const settings = path.join(cursorUser, "settings.json");
+    await fs.writeFile(settings, '{"theme":"dark"}');
+    const legacySettings = path.join(clone, "ide-sync", "cursor-user", "settings.json");
+    await fs.mkdir(path.dirname(legacySettings), { recursive: true });
+    await fs.writeFile(legacySettings, '{"theme":"old"}');
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({
+      incompleteDirs: [],
+      entries: [{ absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" }],
+    });
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+    });
+    await expect(
+      fs.access(path.join(clone, "ide-sync", "cursor-user"))
+    ).rejects.toThrow();
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "grokbuild-user", "settings.json"),
+        "utf8"
+      )
+    ).toBe('{"theme":"dark"}');
   });
 
   it("logs previously synced sensitive dashed files before mirror-deleting them", async () => {
@@ -188,14 +221,14 @@ describe("sync-copy", () => {
     const leftover = path.join(
       clone,
       "cursor-sync",
-      "dot-cursor--skills--foo--.env"
+      "dot-grokbuild--skills--foo--.env"
     );
     await fs.mkdir(path.dirname(leftover), { recursive: true });
     await fs.writeFile(leftover, "SECRET=1");
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
     const channel = getLogger();
     const spy = vi.spyOn(channel, "appendLine").mockImplementation(() => undefined);
@@ -210,7 +243,7 @@ describe("sync-copy", () => {
       spy.mock.calls.some(
         ([message]) =>
           String(message).includes("secret-material") &&
-          String(message).includes("dot-cursor/skills/foo/.env")
+          String(message).includes("dot-grokbuild/skills/foo/.env")
       )
     ).toBe(true);
     await expect(fs.access(leftover)).rejects.toThrow();
@@ -230,14 +263,14 @@ describe("sync-copy", () => {
     const leftover = path.join(
       clone,
       "cursor-sync",
-      "dot-cursor--skills--foo--token--old.txt"
+      "dot-grokbuild--skills--foo--token--old.txt"
     );
     await fs.mkdir(path.dirname(leftover), { recursive: true });
     await fs.writeFile(leftover, "secret");
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
     const channel = getLogger();
     const spy = vi.spyOn(channel, "appendLine").mockImplementation(() => undefined);
@@ -252,7 +285,7 @@ describe("sync-copy", () => {
       spy.mock.calls.some(
         ([message]) =>
           String(message).includes("secret-material") &&
-          String(message).includes("dot-cursor/skills/foo/token/old.txt")
+          String(message).includes("dot-grokbuild/skills/foo/token/old.txt")
       )
     ).toBe(true);
     await expect(fs.access(leftover)).rejects.toThrow();
@@ -269,13 +302,13 @@ describe("sync-copy", () => {
     const settings = path.join(cursorUser, "settings.json");
     await fs.writeFile(settings, "{}");
 
-    const mcpAbs = path.join(clone, "cursor-sync", "dot-cursor", "mcp.json");
+    const mcpAbs = path.join(clone, "cursor-sync", "dot-grokbuild", "mcp.json");
     await fs.mkdir(path.dirname(mcpAbs), { recursive: true });
     await fs.writeFile(mcpAbs, '{"keep":true}');
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
 
@@ -301,7 +334,7 @@ describe("sync-copy", () => {
     await fs.writeFile(settings, "{}");
 
     // Legacy dashed layout: single file at the base root + manifest entry.
-    const dashedAbs = path.join(clone, "cursor-sync", "dot-cursor--mcp.json");
+    const dashedAbs = path.join(clone, "cursor-sync", "dot-grokbuild--mcp.json");
     await fs.mkdir(path.dirname(dashedAbs), { recursive: true });
     await fs.writeFile(dashedAbs, '{"keep":true}');
     const manifestPath = path.join(clone, "cursor-sync", "manifest.json");
@@ -310,7 +343,7 @@ describe("sync-copy", () => {
       JSON.stringify({
         version: 1,
         files: {
-          "dot-cursor/mcp.json": {
+          "dot-grokbuild/mcp.json": {
             checksum: computeChecksum(Buffer.from('{"keep":true}')),
             sizeBytes: 13,
           },
@@ -321,7 +354,7 @@ describe("sync-copy", () => {
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({
       incompleteDirs: [],
-      entries: [{ absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" }],
+      entries: [{ absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" }],
     });
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
 
@@ -336,7 +369,7 @@ describe("sync-copy", () => {
     const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as {
       files?: Record<string, { checksum?: string }>;
     };
-    expect(manifest.files?.["dot-cursor/mcp.json"]?.checksum).toBe(
+    expect(manifest.files?.["dot-grokbuild/mcp.json"]?.checksum).toBe(
       computeChecksum(Buffer.from('{"keep":true}'))
     );
 
@@ -362,7 +395,7 @@ describe("sync-copy", () => {
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     await copyCursorToClone({
@@ -382,9 +415,9 @@ describe("sync-copy", () => {
     const clone = path.join(tmp, "clone");
     await fs.mkdir(path.join(dotCursor, "rules"), { recursive: true });
     await fs.writeFile(path.join(dotCursor, "rules", "style.mdc"), "# stay");
-    const cloneRule = path.join(clone, "cursor-sync", "dot-cursor", "rules", "style.mdc");
-    const cloneTasks = path.join(clone, "cursor-sync", "cursor-user", "tasks.json");
-    const nestedChat = path.join(clone, "cursor-sync", "dot-cursor", "cursor-chat.json");
+    const cloneRule = path.join(clone, "cursor-sync", "dot-grokbuild", "rules", "style.mdc");
+    const cloneTasks = path.join(clone, "cursor-sync", "grokbuild-user", "tasks.json");
+    const nestedChat = path.join(clone, "cursor-sync", "dot-grokbuild", "cursor-chat.json");
     await fs.mkdir(path.dirname(cloneRule), { recursive: true });
     await fs.mkdir(path.dirname(cloneTasks), { recursive: true });
     await fs.writeFile(cloneRule, "# remote rule");
@@ -395,13 +428,13 @@ describe("sync-copy", () => {
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [] });
 
     const hashes = await hashCloneSyncFiles(clone, "cursor-sync");
-    expect(hashes["dot-cursor/rules/style.mdc"]).toBeUndefined();
-    expect(hashes["cursor-user/tasks.json"]).toBeUndefined();
-    expect(hashes["dot-cursor/cursor-chat.json"]).toBeUndefined();
+    expect(hashes["dot-grokbuild/rules/style.mdc"]).toBeUndefined();
+    expect(hashes["grokbuild-user/tasks.json"]).toBeUndefined();
+    expect(hashes["dot-grokbuild/cursor-chat.json"]).toBeUndefined();
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
     expect(plan.filesToWrite.map((file) => file.syncKey)).toEqual([]);
-    expect(plan.keysToDelete).not.toContain("dot-cursor/rules/style.mdc");
+    expect(plan.keysToDelete).not.toContain("dot-grokbuild/rules/style.mdc");
     expect(await fs.readFile(path.join(dotCursor, "rules", "style.mdc"), "utf8")).toBe("# stay");
   });
 
@@ -415,29 +448,29 @@ describe("sync-copy", () => {
     const settings = path.join(cursorUser, "settings.json");
     await fs.writeFile(settings, "{}");
 
-    const mcpAbs = path.join(clone, "cursor-sync", "dot-cursor", "mcp.json");
+    const mcpAbs = path.join(clone, "cursor-sync", "dot-grokbuild", "mcp.json");
     await fs.mkdir(path.dirname(mcpAbs), { recursive: true });
     await fs.writeFile(mcpAbs, '{"keep":true}');
     const chatAbs = path.join(clone, "cursor-sync", "cursor-chat.json");
     await fs.writeFile(chatAbs, '{"v":1}');
-    const remoteSettings = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+    const remoteSettings = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
     await fs.mkdir(path.dirname(remoteSettings), { recursive: true });
     await fs.writeFile(remoteSettings, "{}");
     await writeCloneManifest(path.join(clone, "cursor-sync"), {
-      "cursor-user/settings.json": "{}",
+      "grokbuild-user/settings.json": "{}",
     });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
     const hashes = await hashCloneSyncFiles(clone, "cursor-sync");
-    expect(hashes["dot-cursor/mcp.json"]).toBeUndefined();
+    expect(hashes["dot-grokbuild/mcp.json"]).toBeUndefined();
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
-    expect(plan.filesToWrite.some((f) => f.syncKey === "dot-cursor/mcp.json")).toBe(false);
+    expect(plan.filesToWrite.some((f) => f.syncKey === "dot-grokbuild/mcp.json")).toBe(false);
     expect("chatRaw" in plan).toBe(false);
   });
 
@@ -452,17 +485,17 @@ describe("sync-copy", () => {
     await fs.mkdir(path.join(cursorUser), { recursive: true });
     const settings = path.join(cursorUser, "settings.json");
     await fs.writeFile(settings, "{}");
-    const remoteSettings = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+    const remoteSettings = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
     await fs.mkdir(path.dirname(remoteSettings), { recursive: true });
     await fs.writeFile(remoteSettings, "{}");
     await writeCloneManifest(path.join(clone, "cursor-sync"), {
-      "cursor-user/settings.json": "{}",
+      "grokbuild-user/settings.json": "{}",
     });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-      { absolutePath: localSkill, relativeSyncKey: "dot-cursor/skills/bar/SKILL.md" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
+      { absolutePath: localSkill, relativeSyncKey: "dot-grokbuild/skills/bar/SKILL.md" },
     ] });
 
     const mirrored = await planCloneToCursor(clone, "cursor-sync");
@@ -476,7 +509,7 @@ describe("sync-copy", () => {
     });
     expect(preserved.skillDeleteLocalOnly).toEqual([]);
     expect(preserved.skillReplace).toEqual([]);
-    expect(preserved.keysToDelete).not.toContain("dot-cursor/skills/bar/SKILL.md");
+    expect(preserved.keysToDelete).not.toContain("dot-grokbuild/skills/bar/SKILL.md");
   });
 
   it("preserveLocalOnly keeps an extra file in a tracked skill and deletes remote-removed files", async () => {
@@ -495,29 +528,29 @@ describe("sync-copy", () => {
     await fs.writeFile(skill, "skill");
     await fs.writeFile(extra, "extra");
     await fs.writeFile(gone, "old");
-    const remoteSettings = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
-    const remoteSkill = path.join(clone, "cursor-sync", "dot-cursor", "skills", "foo", "SKILL.md");
+    const remoteSettings = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
+    const remoteSkill = path.join(clone, "cursor-sync", "dot-grokbuild", "skills", "foo", "SKILL.md");
     await fs.mkdir(path.dirname(remoteSettings), { recursive: true });
     await fs.mkdir(path.dirname(remoteSkill), { recursive: true });
     await fs.writeFile(remoteSettings, "{}");
     await fs.writeFile(remoteSkill, "skill");
     await writeCloneManifest(path.join(clone, "cursor-sync"), {
-      "cursor-user/settings.json": "{}",
-      "dot-cursor/skills/foo/SKILL.md": "skill",
+      "grokbuild-user/settings.json": "{}",
+      "dot-grokbuild/skills/foo/SKILL.md": "skill",
     });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-      { absolutePath: skill, relativeSyncKey: "dot-cursor/skills/foo/SKILL.md" },
-      { absolutePath: extra, relativeSyncKey: "dot-cursor/skills/foo/notes.md" },
-      { absolutePath: gone, relativeSyncKey: "dot-cursor/rules/old.mdc" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
+      { absolutePath: skill, relativeSyncKey: "dot-grokbuild/skills/foo/SKILL.md" },
+      { absolutePath: extra, relativeSyncKey: "dot-grokbuild/skills/foo/notes.md" },
+      { absolutePath: gone, relativeSyncKey: "dot-grokbuild/rules/old.mdc" },
     ] });
 
     const previousRemoteChecksums = {
-      "cursor-user/settings.json": "x",
-      "dot-cursor/skills/foo/SKILL.md": "x",
-      "dot-cursor/rules/old.mdc": "x",
+      "grokbuild-user/settings.json": "x",
+      "dot-grokbuild/skills/foo/SKILL.md": "x",
+      "dot-grokbuild/rules/old.mdc": "x",
     };
 
     const preserved = await planCloneToCursor(clone, "cursor-sync", {
@@ -525,14 +558,14 @@ describe("sync-copy", () => {
       previousRemoteChecksums,
     });
     expect(preserved.skillReplace).toEqual([]);
-    expect(preserved.keysToDelete).not.toContain("dot-cursor/skills/foo/notes.md");
-    expect(preserved.keysToDelete).toContain("dot-cursor/rules/old.mdc");
+    expect(preserved.keysToDelete).not.toContain("dot-grokbuild/skills/foo/notes.md");
+    expect(preserved.keysToDelete).toContain("dot-grokbuild/rules/old.mdc");
 
     const mirrored = await planCloneToCursor(clone, "cursor-sync");
     expect(mirrored.skillReplace.some((prefix) => prefix.includes("skills/foo"))).toBe(
       true
     );
-    expect(mirrored.keysToDelete).toContain("dot-cursor/rules/old.mdc");
+    expect(mirrored.keysToDelete).toContain("dot-grokbuild/rules/old.mdc");
   });
 
   it("treats settings.json that differ only in python.defaultInterpreterPath as equal", async () => {
@@ -552,28 +585,28 @@ describe("sync-copy", () => {
     };
     const settings = path.join(cursorUser, "settings.json");
     await fs.writeFile(settings, JSON.stringify(localSettings, null, 4));
-    const remoteAbs = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+    const remoteAbs = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
     await fs.mkdir(path.dirname(remoteAbs), { recursive: true });
     const remoteRaw = JSON.stringify(remoteSettings, null, 4);
     await fs.writeFile(remoteAbs, remoteRaw);
     await writeCloneManifest(path.join(clone, "cursor-sync"), {
-      "cursor-user/settings.json": remoteRaw,
+      "grokbuild-user/settings.json": remoteRaw,
     });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     const localHashes = await hashCursorSyncFiles({ cursorUser, dotCursor });
     const cloneHashes = await hashCloneSyncFiles(clone, "cursor-sync");
-    expect(localHashes["cursor-user/settings.json"]).toBe(
-      cloneHashes["cursor-user/settings.json"]
+    expect(localHashes["grokbuild-user/settings.json"]).toBe(
+      cloneHashes["grokbuild-user/settings.json"]
     );
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
     expect(plan.filesToWrite.map((f) => f.syncKey)).not.toContain(
-      "cursor-user/settings.json"
+      "grokbuild-user/settings.json"
     );
   });
 
@@ -594,7 +627,7 @@ describe("sync-copy", () => {
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     await copyCursorToClone({
@@ -604,7 +637,7 @@ describe("sync-copy", () => {
     });
 
     expect(await fs.readFile(settings, "utf8")).toBe(liveRaw);
-    const nested = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+    const nested = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
     expect(JSON.parse(await fs.readFile(nested, "utf8"))).toEqual({
       "git.autofetch": true,
     });
@@ -629,7 +662,7 @@ describe("sync-copy", () => {
         4
       )
     );
-    const remoteAbs = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+    const remoteAbs = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
     await fs.mkdir(path.dirname(remoteAbs), { recursive: true });
     const remoteRawText = JSON.stringify(
       {
@@ -641,16 +674,16 @@ describe("sync-copy", () => {
     );
     await fs.writeFile(remoteAbs, remoteRawText);
     await writeCloneManifest(path.join(clone, "cursor-sync"), {
-      "cursor-user/settings.json": remoteRawText,
+      "grokbuild-user/settings.json": remoteRawText,
     });
 
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     const plan = await planCloneToCursor(clone, "cursor-sync");
-    const write = plan.filesToWrite.find((f) => f.syncKey === "cursor-user/settings.json");
+    const write = plan.filesToWrite.find((f) => f.syncKey === "grokbuild-user/settings.json");
     expect(write).toBeDefined();
     const merged = JSON.parse(write!.content.toString("utf8")) as Record<string, unknown>;
     expect(merged["git.autofetch"]).toBe(false);
@@ -658,12 +691,12 @@ describe("sync-copy", () => {
       "c:\\\\Users\\\\Utente\\\\python.exe"
     );
     const remoteRaw = await fs.readFile(remoteAbs);
-    expect(plan.remoteChecksums["cursor-user/settings.json"]).toBe(
+    expect(plan.remoteChecksums["grokbuild-user/settings.json"]).toBe(
       computeChecksum(
         stripExcludedJsonKeys(remoteRaw, ["python.defaultInterpreterPath"])
       )
     );
-    expect(plan.remoteChecksums["cursor-user/settings.json"]).not.toBe(
+    expect(plan.remoteChecksums["grokbuild-user/settings.json"]).not.toBe(
       computeChecksum(write!.content)
     );
   });
@@ -685,7 +718,7 @@ describe("sync-copy", () => {
     __setMockGlobalConfig({ excludeJsonKeys: [] });
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({ incompleteDirs: [], entries: [
-      { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
+      { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
     ] });
 
     try {
@@ -694,7 +727,7 @@ describe("sync-copy", () => {
         basePath: "cursor-sync",
         profileName: "default",
       });
-      const nested = path.join(clone, "cursor-sync", "cursor-user", "settings.json");
+      const nested = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
       expect(await fs.readFile(nested, "utf8")).toBe(liveRaw);
     } finally {
       __clearMockGlobalConfigKeys("excludeJsonKeys");
@@ -719,13 +752,13 @@ describe("sync-copy", () => {
     const plan: PullReplacePlan = {
       filesToWrite: [
         {
-          syncKey: "dot-cursor/skills/foo/SKILL.md",
+          syncKey: "dot-grokbuild/skills/foo/SKILL.md",
           absolutePath: path.join(skillDir, "SKILL.md"),
           content,
         },
       ],
       keysToDelete: [],
-      skillReplace: ["dot-cursor/skills/foo"],
+      skillReplace: ["dot-grokbuild/skills/foo"],
       skillDeleteLocalOnly: [],
       remoteChecksums: {},
     };
@@ -736,11 +769,11 @@ describe("sync-copy", () => {
     expect(await fs.readFile(path.join(skillDir, "SKILL.md"))).toEqual(content);
     await expect(fs.access(path.join(skillDir, "old.txt"))).rejects.toThrow();
     await expect(fs.access(path.join(skillDir, "nested"))).rejects.toThrow();
-    expect(applied.createdKeys).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    expect(applied.createdKeys).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
     expect(applied.updatedKeys).toEqual([]);
     expect(applied.removedKeys.sort()).toEqual([
-      "dot-cursor/skills/foo/nested/x.txt",
-      "dot-cursor/skills/foo/old.txt",
+      "dot-grokbuild/skills/foo/nested/x.txt",
+      "dot-grokbuild/skills/foo/old.txt",
     ]);
     expect((await fs.stat(skillDir)).isDirectory()).toBe(true);
   });
@@ -765,7 +798,7 @@ describe("sync-copy", () => {
     const plan: PullReplacePlan = {
       filesToWrite: [],
       keysToDelete: [],
-      skillReplace: ["dot-cursor/skills/foo"],
+      skillReplace: ["dot-grokbuild/skills/foo"],
       skillDeleteLocalOnly: [],
       remoteChecksums: {},
     };
@@ -798,7 +831,7 @@ describe("sync-copy", () => {
       filesToWrite: [],
       keysToDelete: [],
       skillReplace: [],
-      skillDeleteLocalOnly: ["dot-cursor/skills/foo"],
+      skillDeleteLocalOnly: ["dot-grokbuild/skills/foo"],
       remoteChecksums: {},
     };
     await applyCloneToCursor(
@@ -965,24 +998,24 @@ describe("checksumsExcludingSkipped", () => {
   it("drops checksums under linked skill prefixes and undeleted keys", () => {
     const next = checksumsExcludingSkipped(
       {
-        "cursor-user/settings.json": "a",
-        "dot-cursor/skills/linked/SKILL.md": "b",
-        "dot-cursor/rules/gone.mdc": "c",
-        "dot-cursor/skills/linked-workspace/SKILL.md": "d",
+        "grokbuild-user/settings.json": "a",
+        "dot-grokbuild/skills/linked/SKILL.md": "b",
+        "dot-grokbuild/rules/gone.mdc": "c",
+        "dot-grokbuild/skills/linked-workspace/SKILL.md": "d",
       },
       {
-        linkedSkillPrefixes: ["dot-cursor/skills/linked"],
-        undeletedKeys: ["dot-cursor/rules/gone.mdc"],
+        linkedSkillPrefixes: ["dot-grokbuild/skills/linked"],
+        undeletedKeys: ["dot-grokbuild/rules/gone.mdc"],
       }
     );
     expect(next).toEqual({
-      "cursor-user/settings.json": "a",
-      "dot-cursor/skills/linked-workspace/SKILL.md": "d",
+      "grokbuild-user/settings.json": "a",
+      "dot-grokbuild/skills/linked-workspace/SKILL.md": "d",
     });
   });
 
   it("returns an equal copy when nothing was skipped", () => {
-    const input = { "cursor-user/settings.json": "a" };
+    const input = { "grokbuild-user/settings.json": "a" };
     const next = checksumsExcludingSkipped(input, {
       linkedSkillPrefixes: [],
       undeletedKeys: [],
@@ -993,14 +1026,14 @@ describe("checksumsExcludingSkipped", () => {
 
   it("excludes plan-skipped keys from advanced checksums", () => {
     const next = checksumsExcludingSkipped(
-      { "cursor-user/a.json": "1", "cursor-user/b.json": "2" },
+      { "grokbuild-user/a.json": "1", "grokbuild-user/b.json": "2" },
       {
         linkedSkillPrefixes: [],
         undeletedKeys: [],
-        skippedKeys: ["cursor-user/b.json"],
+        skippedKeys: ["grokbuild-user/b.json"],
       }
     );
-    expect(next).toEqual({ "cursor-user/a.json": "1" });
+    expect(next).toEqual({ "grokbuild-user/a.json": "1" });
   });
 });
 
@@ -1013,11 +1046,11 @@ describe("hashCursorSyncFilesWithFailures facade", () => {
       await fs.writeFile(present, '{"a":1}', "utf8");
       const missing = path.join(tmp, "gone.json");
       const { checksums, failures } = await hashCursorSyncFilesWithFailures([
-        { absolutePath: present, relativeSyncKey: "cursor-user/settings.json" },
-        { absolutePath: missing, relativeSyncKey: "cursor-user/gone.json" },
+        { absolutePath: present, relativeSyncKey: "grokbuild-user/settings.json" },
+        { absolutePath: missing, relativeSyncKey: "grokbuild-user/gone.json" },
       ]);
-      expect(checksums["cursor-user/settings.json"]).toMatch(/^[0-9a-f]{64}$/);
-      expect(failures).toEqual(["cursor-user/gone.json"]);
+      expect(checksums["grokbuild-user/settings.json"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(failures).toEqual(["grokbuild-user/gone.json"]);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

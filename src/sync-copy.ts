@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import type { Manifest, ManifestFileEntry } from "./types.js";
 import { computeChecksum, computeMachineId } from "./packaging.js";
 import {
@@ -60,6 +61,55 @@ export {
   type PullReplacePlan,
 } from "./pull-clone-apply.js";
 
+async function deleteLegacyGrokBuildCloneTrees(
+  clonePath: string,
+  basePath: string
+): Promise<void> {
+  if (activeHostKind() !== "cursor") {
+    return;
+  }
+  const { cloneBaseAbs } = await import("./clone-sync-files.js");
+  const baseAbs = cloneBaseAbs(clonePath, basePath);
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ["cursor-user", "grokbuild-user"],
+    ["dot-cursor", "dot-grokbuild"],
+  ];
+  for (const [legacy, canonical] of pairs) {
+    throwIfAborted();
+    const from = path.join(baseAbs, legacy);
+    const to = path.join(baseAbs, canonical);
+    try {
+      await fs.access(from);
+    } catch {
+      continue;
+    }
+    await fs.mkdir(to, { recursive: true });
+    await mergeMissingCloneTree(from, to);
+    await fs.rm(from, { recursive: true, force: true });
+  }
+}
+
+async function mergeMissingCloneTree(from: string, to: string): Promise<void> {
+  const entries = await fs.readdir(from, { withFileTypes: true });
+  for (const entry of entries) {
+    const src = path.join(from, entry.name);
+    const dest = path.join(to, entry.name);
+    if (entry.isDirectory()) {
+      await fs.mkdir(dest, { recursive: true });
+      await mergeMissingCloneTree(src, dest);
+      continue;
+    }
+    if (!entry.isFile()) {
+      continue;
+    }
+    try {
+      await fs.access(dest);
+    } catch {
+      await fs.copyFile(src, dest);
+    }
+  }
+}
+
 function manifestHostForActiveKind(): Manifest["host"] {
   switch (activeHostKind()) {
     case "devin":
@@ -67,7 +117,7 @@ function manifestHostForActiveKind(): Manifest["host"] {
     case "antigravity":
       return "antigravity";
     default:
-      return "cursor";
+      return "grokbuild";
   }
 }
 
@@ -293,6 +343,8 @@ export async function copyCursorToClone(options: {
     throwIfAborted();
     await fs.rm(abs, { force: true });
   }
+
+  await deleteLegacyGrokBuildCloneTrees(options.clonePath, options.basePath);
 
   // Manifest written LAST: a refused/aborted push leaves the previous
   // manifest (and its entries for not-yet-deleted files) intact.

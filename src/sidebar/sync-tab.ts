@@ -194,7 +194,7 @@ function historyHostLabel(entry: SyncHistoryEntry): string | undefined {
     return stored;
   }
   if (entry.host) {
-    return productNameForHostKind(entry.host);
+    return productNameForHostKind(entry.host === "grokbuild" ? "cursor" : entry.host);
   }
   return undefined;
 }

@@ -25,8 +25,8 @@ export const EN: Record<MessageKey, string> = {
   openCursorFolderHint:
     "Open the {product} agent data folder in the file manager (skills, hooks, MCP, subagents). Use the command palette for settings.json ({product} User).",
   openCursorFolderPick: "Which {product} data folder should be opened?",
-  openCursorFolderDotCursor: "~/.cursor — skills, hooks, MCP, subagents",
-  openCursorFolderUser: "Grok Build User — settings.json, keybindings, snippets",
+  openCursorFolderDotCursor: "{product} agent data (~/.cursor) — skills, hooks, MCP, subagents",
+  openCursorFolderUser: "{product} User — settings.json, keybindings, snippets",
   stopSyncHint: "Cancel this run and restore local files changed during the in-flight sync",
   tabSyncHint: "Sync status, actions, and history",
   tabSettingsHint: "Schedule, destination, and MCP",
@@ -84,9 +84,9 @@ export const EN: Record<MessageKey, string> = {
     "IDE Sync will copy main onto {host}, delete main, and clone again on this computer. The other IDE branches already exist and are not touched. This cannot be undone.",
   migrateMainProceed: "Move and delete main",
   migrateAdoptConfirm:
-    "IDE Sync will switch this computer to the {host} branch, create empty branch(es) for {other}, and clone again on this computer. main is already gone; nothing is deleted from GitHub.",
+    "IDE Sync will switch this computer to the {host} branch, create empty branch(es) for {other}, and clone again on this computer. Nothing is deleted from GitHub.",
   migrateAdoptConfirmNoCreate:
-    "IDE Sync will switch this computer to the {host} branch and clone again on this computer. The other IDE branches already exist and are not touched. main is already gone; nothing is deleted from GitHub.",
+    "IDE Sync will switch this computer to the {host} branch and clone again on this computer. The other IDE branches already exist and are not touched. Nothing is deleted from GitHub.",
   migrateAdoptProceed: "Switch to {host}",
   migrateNotAligned:
     "The local clone is not an exact copy of origin/main, so the branch move waits. main was not changed. Sync continues on the saved branch.",
@@ -255,10 +255,10 @@ export const EN: Record<MessageKey, string> = {
   pathLockCancel: "Cancel sync",
   pathLockForce: "Force unlock",
   pathLockForceConfirm:
-    "Close these processes that appear to use {path}? Grok Build and VS Code will not be closed: {processes}",
+    "Close these processes that appear to use {path}? {product} and VS Code will not be closed: {processes}",
   pathLockForceProceed: "Close processes and retry",
   pathLockNoExternalProcess:
-    "No other processes were found for {path}. Grok Build often holds skill folders open until you reload the window.",
+    "No other processes were found for {path}. {product} often holds skill folders open until you reload the window.",
   pathLockReloadWindow: "Reload Window",
   pathLockForceUnsupported:
     "Force unlock is only available on Windows. Close other apps using the folder, then retry.",

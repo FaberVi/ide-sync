@@ -182,8 +182,8 @@ describe("sync-abort", () => {
       lastSyncTimestamp: "2026-01-01T00:00:00.000Z",
       lastSyncDirection: "push" as const,
       cloneIdentity: "old-clone",
-      localChecksums: { "cursor-user/settings.json": "aaa" },
-      remoteChecksums: { "cursor-user/settings.json": "aaa" },
+      localChecksums: { "grokbuild-user/settings.json": "aaa" },
+      remoteChecksums: { "grokbuild-user/settings.json": "aaa" },
     };
     const context = {
       globalStorageUri: { fsPath: tmpDir },

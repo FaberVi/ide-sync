@@ -3,6 +3,8 @@ import { getToken } from "./auth.js";
 import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { GitHubRepoClient } from "./github-repo.js";
 import {
+  ALL_HOST_BRANCHES,
+  DEFAULT_REPO_BRANCH,
   effectiveSyncBranch,
   hostSyncBranch,
   normalizeMigratedFor,
@@ -123,6 +125,69 @@ function postponed(message: string, notify = false): MigrationResult {
  * A refusal before any write leaves `main` in place and lets sync continue.
  * If a later GitHub step fails, branches created in this attempt are removed and sync continues.
  */
+async function finishAdoptHost(
+  deps: MainBranchMigrationDeps,
+  hostSha: string
+): Promise<MigrationResult> {
+  if (await deps.cloneExists()) {
+    const matches = await deps.assertCloneMatchesSha(hostSha);
+    if (!matches.ok) {
+      // Continuing would push the saved branch and can recreate `main`.
+      return failed(matches.message);
+    }
+  }
+  // Snapshot which other host branches are missing so the confirmation can
+  // name exactly what will be created — listing branches that already exist
+  // would tell the user a creation that never happens.
+  const missingAdoptOthers: string[] = [];
+  for (const otherBranch of deps.otherBranches) {
+    const otherRef = await deps.getBranchSha(otherBranch);
+    if (!otherRef.ok) {
+      // Continuing on the saved branch could recreate or advance `main`.
+      return failed(otherRef.message);
+    }
+    if (!otherRef.sha) {
+      missingAdoptOthers.push(otherBranch);
+    }
+  }
+  const accepted = await deps.confirm("adoptHost", missingAdoptOthers);
+  if (!accepted) {
+    return { status: "cancelled" };
+  }
+  if (await deps.cloneExists()) {
+    const matchesAgain = await deps.assertCloneMatchesSha(hostSha);
+    if (!matchesAgain.ok) {
+      return failed(matchesAgain.message);
+    }
+  }
+  // A previous attempt may have deleted main but failed before creating
+  // the other hosts' empty branches; create any missing ones now so the
+  // recovered state matches a completed migration. Empties left behind
+  // on later failure are the desired end state, so no rollback here.
+  for (const otherBranch of deps.otherBranches) {
+    const otherRef = await deps.getBranchSha(otherBranch);
+    if (!otherRef.ok) {
+      return failed(otherRef.message);
+    }
+    if (!otherRef.sha) {
+      const empty = await deps.createEmptyBranch(otherBranch);
+      if (!empty.ok) {
+        // Lost-response create in the recovery loop: an empty leftover
+        // branch is the desired end state here, so adopt and continue.
+        const verify = await deps.getBranchSha(otherBranch);
+        if (!verify.ok || !verify.sha) {
+          return failed(empty.message);
+        }
+      }
+    }
+  }
+  const recloned = await deps.reclone();
+  if (!recloned.ok) {
+    return failed(recloned.message);
+  }
+  return { status: "done" };
+}
+
 export async function runMainBranchMigration(
   deps: MainBranchMigrationDeps
 ): Promise<MigrationResult> {
@@ -193,69 +258,52 @@ export async function runMainBranchMigration(
         `main is already gone and the ${deps.hostBranch} branch has no commit.`
       );
     }
-    if (await deps.cloneExists()) {
-      const matches = await deps.assertCloneMatchesSha(hostSha);
-      if (!matches.ok) {
-        // Continuing would push the saved branch and can recreate `main`.
-        return failed(matches.message);
-      }
-    }
-    // Snapshot which other host branches are missing so the confirmation can
-    // name exactly what will be created — listing branches that already exist
-    // would tell the user a creation that never happens.
-    const missingAdoptOthers: string[] = [];
-    for (const otherBranch of deps.otherBranches) {
-      const otherRef = await deps.getBranchSha(otherBranch);
-      if (!otherRef.ok) {
-        // Main is already gone: continuing on the saved missing branch
-        // could recreate it diverged, so fail hard instead of postponing.
-        return failed(otherRef.message);
-      }
-      if (!otherRef.sha) {
-        missingAdoptOthers.push(otherBranch);
-      }
-    }
-    const accepted = await deps.confirm("adoptHost", missingAdoptOthers);
-    if (!accepted) {
-      return { status: "cancelled" };
-    }
-    if (await deps.cloneExists()) {
-      const matchesAgain = await deps.assertCloneMatchesSha(hostSha);
-      if (!matchesAgain.ok) {
-        return failed(matchesAgain.message);
-      }
-    }
-    // A previous attempt may have deleted main but failed before creating
-    // the other hosts' empty branches; create any missing ones now so the
-    // recovered state matches a completed migration. Empties left behind
-    // on later failure are the desired end state, so no rollback here.
-    for (const otherBranch of deps.otherBranches) {
-      const otherRef = await deps.getBranchSha(otherBranch);
-      if (!otherRef.ok) {
-        // Main is already gone: continuing on the saved missing branch
-        // could recreate it diverged, so fail hard instead of postponing.
-        return failed(otherRef.message);
-      }
-      if (!otherRef.sha) {
-        const empty = await deps.createEmptyBranch(otherBranch);
-        if (!empty.ok) {
-          // Lost-response create in the recovery loop: an empty leftover
-          // branch is the desired end state here, so adopt and continue.
-          const verify = await deps.getBranchSha(otherBranch);
-          if (!verify.ok || !verify.sha) {
-            return failed(empty.message);
-          }
-        }
-      }
-    }
-    const recloned = await deps.reclone();
-    if (!recloned.ok) {
-      return failed(recloned.message);
-    }
-    return { status: "done" };
+    return finishAdoptHost(deps, hostSha);
   }
 
   const mainSha = mainRef.sha;
+  const leftoverDefault = await deps.readDefaultBranch();
+  const fleetDefault =
+    leftoverDefault.ok &&
+    leftoverDefault.branch !== DEFAULT_REPO_BRANCH &&
+    (ALL_HOST_BRANCHES as readonly string[]).includes(leftoverDefault.branch);
+  if (fleetDefault) {
+    // The fleet already moved off main. A leftover or recreated main must
+    // not pin this machine to main, even when this host branch is missing
+    // or still shares main's SHA.
+    if (!hostRef.sha) {
+      const created = await deps.createEmptyBranch(deps.hostBranch);
+      if (!created.ok) {
+        const verify = await deps.getBranchSha(deps.hostBranch);
+        if (!verify.ok || !verify.sha) {
+          return postponed(`${KEPT}: ${created.message}`);
+        }
+        hostRef = verify;
+      } else {
+        const reread = await deps.getBranchSha(deps.hostBranch);
+        if (!reread.ok || !reread.sha) {
+          return postponed(
+            `${KEPT}: ${deps.hostBranch} is missing right after its creation.`
+          );
+        }
+        hostRef = reread;
+      }
+    }
+    if (!hostRef.sha) {
+      return postponed(
+        `${KEPT}: ${deps.hostBranch} has no commit after leftover-main adoption.`
+      );
+    }
+    if (await deps.cloneExists()) {
+      const matches = await deps.assertCloneMatchesSha(hostRef.sha);
+      if (!matches.ok) {
+        // Do not reclone over unpublished commits. Skip so this Push can
+        // publish after clone-side adoption retargets the host branch.
+        return { status: "skipped", message: matches.message };
+      }
+    }
+    return finishAdoptHost(deps, hostRef.sha);
+  }
   if (hostRef.sha && hostRef.sha !== mainSha) {
     return postponed(
       `${KEPT}: ${deps.hostBranch} already exists and does not match main (at ${hostRef.sha}). Manual intervention is required: advancing main will diverge further from it.`,
@@ -810,7 +858,18 @@ export async function migrateMainBranchIfNeeded(
       if (!tree.ok) {
         return false;
       }
-      return tree.data.length === 1 && tree.data[0] === ".gitkeep";
+      const paths = [...tree.data].sort();
+      const legacyEmpty = paths.length === 1 && paths[0] === ".gitkeep";
+      const canonicalEmpty =
+        paths.length === 3 &&
+        paths[0] === "README.md" &&
+        paths[1] === "ide-sync" &&
+        paths[2] === "ide-sync/.gitkeep";
+      const canonicalEmptyFiles =
+        paths.length === 2 &&
+        paths[0] === "README.md" &&
+        paths[1] === "ide-sync/.gitkeep";
+      return legacyEmpty || canonicalEmpty || canonicalEmptyFiles;
     },
     cloneExists: () => dirExists(clonePath),
     assertCloneMatchesSha: async (sha) => {

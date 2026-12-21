@@ -76,11 +76,19 @@ import {
   commitCloneChanges,
   currentHeadSha,
   pushClone,
+  originHasFleetHostBranch,
+  readOriginDefaultBranch,
   rebaseOntoOrigin,
   relationToOrigin,
   resetCloneWorktree,
+  rediscoverCloneLayout,
 } from "./sync-clone.js";
-import { buildRepoSyncState } from "./remote/destination.js";
+import {
+  ALL_HOST_BRANCHES,
+  DEFAULT_REPO_BRANCH,
+  buildRepoSyncState,
+  hostSyncBranch,
+} from "./remote/destination.js";
 import { shouldStageDeletionsBeforePull } from "./sync-action.js";
 import { readOriginTreeSyncKeys } from "./pull-confirm.js";
 import { gitResetHard } from "./git-cli.js";
@@ -223,6 +231,29 @@ async function doPush(
     return failSync(context, "push", trigger, hostBlock, "not_configured");
   }
 
+  if (prepared.clone.identity.branch === DEFAULT_REPO_BRANCH) {
+    const remoteDefault = await readOriginDefaultBranch(
+      prepared.clone.clonePath,
+      prepared.token
+    );
+    const fleetDefault =
+      remoteDefault !== undefined &&
+      remoteDefault !== DEFAULT_REPO_BRANCH &&
+      (ALL_HOST_BRANCHES as readonly string[]).includes(remoteDefault);
+    const unresolvedFleet =
+      !remoteDefault &&
+      (await originHasFleetHostBranch(prepared.clone.clonePath));
+    if (fleetDefault || unresolvedFleet) {
+      return failSync(
+        context,
+        "push",
+        trigger,
+        `This repository already publishes ${hostSyncBranch()}, not ${DEFAULT_REPO_BRANCH}.`,
+        "UNKNOWN"
+      );
+    }
+  }
+
   const blocked = blockOnRelation(prepared.relation, "push");
   if (blocked) {
     return failSync(context, "push", trigger, blocked, "CONFLICT");
@@ -231,6 +262,7 @@ async function doPush(
   const { clone, token } = prepared;
   const preSha = (await currentHeadSha(clone.clonePath)) ?? "HEAD";
   await resetCloneWorktree(clone.clonePath);
+  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity);
   setSyncFileJournal({
     backupEntries: [],
     createdPaths: [],
@@ -582,6 +614,10 @@ export async function stageDeletionsAndRebase(
   }
   const preSha = resolvedPreSha;
   await resetCloneWorktree(prepared.clone.clonePath);
+  prepared.clone.identity = await rediscoverCloneLayout(
+    prepared.clone.clonePath,
+    prepared.clone.identity
+  );
   progress.report({ message: "Recording local deletions…" });
   // TOCTOU recheck immediately before deleting: a file recreated locally
   // during staging must not be committed as a deletion and mirrored away.

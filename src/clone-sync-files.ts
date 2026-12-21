@@ -19,6 +19,11 @@ import {
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { ensureParentDirectory } from "./rollback.js";
+import {
+  canonicalManifestFiles,
+  canonicalManifestHost,
+  canonicalSyncKey,
+} from "./sync-key-canon.js";
 
 export const MANIFEST_NAME = "manifest.json";
 const CURSOR_CHAT_ROOT_FILE = "cursor-chat.json";
@@ -164,12 +169,18 @@ export async function indexCloneSyncFiles(
         continue;
       }
       if (isLegacyDashedRelative(rel)) {
-        dashed.set(gistFileNameToSyncKey(rel), abs);
+        const dashedKey = canonicalSyncKey(gistFileNameToSyncKey(rel));
+        if (!dashed.has(dashedKey) || gistFileNameToSyncKey(rel) === dashedKey) {
+          dashed.set(dashedKey, abs);
+        }
         continue;
       }
       continue;
     }
-    nested.set(rel, abs);
+    const nestedKey = canonicalSyncKey(rel);
+    if (!nested.has(nestedKey) || rel === nestedKey) {
+      nested.set(nestedKey, abs);
+    }
   }
 
   return { nested, dashed, special };
@@ -177,7 +188,8 @@ export async function indexCloneSyncFiles(
 
 /** Nested path wins over leftover dashed for the same sync key. */
 export function resolveCloneAbs(index: CloneFileIndex, syncKey: string): string | undefined {
-  return index.nested.get(syncKey) ?? index.dashed.get(syncKey);
+  const key = canonicalSyncKey(syncKey);
+  return index.nested.get(key) ?? index.dashed.get(key);
 }
 
 /**
@@ -275,6 +287,13 @@ export async function readCloneManifest(
       delete parsed.files[key];
       droppedKeys.push(key);
     }
+  }
+  parsed.files = canonicalManifestFiles(parsed.files);
+  const canonicalHost = canonicalManifestHost(
+    typeof parsed.host === "string" ? parsed.host : undefined
+  );
+  if (canonicalHost) {
+    parsed.host = canonicalHost;
   }
   if (droppedKeys.length > 0) {
     // Keys come from synced data: strip control chars (log forging) and

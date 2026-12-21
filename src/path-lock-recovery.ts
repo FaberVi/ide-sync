@@ -7,6 +7,8 @@ import * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
 import { removePathWithRetry } from "./remove-path-with-retry.js";
 import { t } from "./sidebar/i18n.js";
+import { activeHostKind } from "./host-profile.js";
+import { productNameForHostKind } from "./product-display.js";
 import {
   LOCK_QUERY_MARKER,
   LOCK_QUERY_SCRIPT,
@@ -391,7 +393,11 @@ async function promptForceStopProcesses(
 ): Promise<boolean> {
   const list = processes.map((p) => `${p.name} (${p.pid})`).join(", ");
   const choice = await vscode.window.showWarningMessage(
-    t("pathLockForceConfirm", { path: absPath, processes: list }),
+    t("pathLockForceConfirm", {
+      path: absPath,
+      processes: list,
+      product: productNameForHostKind(activeHostKind()),
+    }),
     { modal: true },
     t("pathLockForceProceed"),
     t("pathLockCancel")
@@ -434,7 +440,10 @@ async function forceUnlockPath(absPath: string): Promise<void> {
       return;
     }
     const choice = await vscode.window.showWarningMessage(
-      t("pathLockNoExternalProcess", { path: absPath }),
+      t("pathLockNoExternalProcess", {
+        path: absPath,
+        product: productNameForHostKind(activeHostKind()),
+      }),
       { modal: true },
       t("pathLockReloadWindow"),
       t("pathLockCancel")

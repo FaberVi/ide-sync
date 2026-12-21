@@ -15,14 +15,14 @@ import {
 import { __setAppName } from "./__mocks__/vscode.js";
 import { activeHostScopeRoots, resolveAntigravityLayout } from "../src/host-profile.js";
 
-const CURSOR_CHAT_SYNC_KEY = "dot-cursor/cursor-chat.json";
-const CHAT_BUNDLES_SYNC_KEY = "dot-cursor/chat-bundles.json";
+const CURSOR_CHAT_SYNC_KEY = "dot-grokbuild/cursor-chat.json";
+const CHAT_BUNDLES_SYNC_KEY = "dot-grokbuild/chat-bundles.json";
 
 describe("planLocalDeletes", () => {
   const local = [
-    "dot-cursor/skills/a/SKILL.md",
-    "dot-cursor/skills/b/SKILL.md",
-    "dot-cursor/skills/new-local/SKILL.md",
+    "dot-grokbuild/skills/a/SKILL.md",
+    "dot-grokbuild/skills/b/SKILL.md",
+    "dot-grokbuild/skills/new-local/SKILL.md",
   ];
 
   it("mirror deletes all local-only except keepLocal and protected", () => {
@@ -30,15 +30,15 @@ describe("planLocalDeletes", () => {
       mode: "mirror",
       localSyncKeys: local,
       remoteChecksums: {
-        "dot-cursor/skills/a/SKILL.md": "aaa",
+        "dot-grokbuild/skills/a/SKILL.md": "aaa",
       },
       previousRemoteChecksums: {
-        "dot-cursor/skills/a/SKILL.md": "aaa",
-        "dot-cursor/skills/b/SKILL.md": "bbb",
+        "dot-grokbuild/skills/a/SKILL.md": "aaa",
+        "dot-grokbuild/skills/b/SKILL.md": "bbb",
       },
       keepLocalKeys: new Set(),
     });
-    expect(planned).toEqual(["dot-cursor/skills/b/SKILL.md", "dot-cursor/skills/new-local/SKILL.md"]);
+    expect(planned).toEqual(["dot-grokbuild/skills/b/SKILL.md", "dot-grokbuild/skills/new-local/SKILL.md"]);
   });
 
   it("mirror respects keepLocal", () => {
@@ -46,12 +46,12 @@ describe("planLocalDeletes", () => {
       mode: "mirror",
       localSyncKeys: local,
       remoteChecksums: {
-        "dot-cursor/skills/a/SKILL.md": "aaa",
+        "dot-grokbuild/skills/a/SKILL.md": "aaa",
       },
       previousRemoteChecksums: {},
-      keepLocalKeys: new Set(["dot-cursor/skills/b/SKILL.md"]),
+      keepLocalKeys: new Set(["dot-grokbuild/skills/b/SKILL.md"]),
     });
-    expect(planned).toEqual(["dot-cursor/skills/new-local/SKILL.md"]);
+    expect(planned).toEqual(["dot-grokbuild/skills/new-local/SKILL.md"]);
   });
 
   it("remoteRemoved only deletes keys that were on previous remote", () => {
@@ -59,27 +59,27 @@ describe("planLocalDeletes", () => {
       mode: "remoteRemoved",
       localSyncKeys: local,
       remoteChecksums: {
-        "dot-cursor/skills/a/SKILL.md": "aaa",
+        "dot-grokbuild/skills/a/SKILL.md": "aaa",
       },
       previousRemoteChecksums: {
-        "dot-cursor/skills/a/SKILL.md": "aaa",
-        "dot-cursor/skills/b/SKILL.md": "bbb",
+        "dot-grokbuild/skills/a/SKILL.md": "aaa",
+        "dot-grokbuild/skills/b/SKILL.md": "bbb",
       },
       keepLocalKeys: new Set(),
     });
-    expect(planned).toEqual(["dot-cursor/skills/b/SKILL.md"]);
-    expect(planned).not.toContain("dot-cursor/skills/new-local/SKILL.md");
+    expect(planned).toEqual(["dot-grokbuild/skills/b/SKILL.md"]);
+    expect(planned).not.toContain("dot-grokbuild/skills/new-local/SKILL.md");
   });
 
   it("remoteRemoved respects keepLocal over remote delete", () => {
     const planned = planLocalDeletes({
       mode: "remoteRemoved",
-      localSyncKeys: ["dot-cursor/skills/b/SKILL.md"],
+      localSyncKeys: ["dot-grokbuild/skills/b/SKILL.md"],
       remoteChecksums: {},
       previousRemoteChecksums: {
-        "dot-cursor/skills/b/SKILL.md": "bbb",
+        "dot-grokbuild/skills/b/SKILL.md": "bbb",
       },
-      keepLocalKeys: new Set(["dot-cursor/skills/b/SKILL.md"]),
+      keepLocalKeys: new Set(["dot-grokbuild/skills/b/SKILL.md"]),
     });
     expect(planned).toEqual([]);
   });
@@ -87,7 +87,7 @@ describe("planLocalDeletes", () => {
   it("cold start previousRemote empty → remoteRemoved is no-op for local-new", () => {
     const planned = planLocalDeletes({
       mode: "remoteRemoved",
-      localSyncKeys: ["dot-cursor/skills/new-local/SKILL.md"],
+      localSyncKeys: ["dot-grokbuild/skills/new-local/SKILL.md"],
       remoteChecksums: {},
       previousRemoteChecksums: {},
       keepLocalKeys: new Set(),
@@ -135,9 +135,9 @@ describe("applyLocalDeletes partial failure", () => {
       await applyLocalDeletes(
         context,
         [
-          "dot-cursor/skills/a/SKILL.md",
+          "dot-grokbuild/skills/a/SKILL.md",
           // maps to .../skills/b which is a directory with children
-          "dot-cursor/skills/b",
+          "dot-grokbuild/skills/b",
         ],
         roots
       );
@@ -274,8 +274,8 @@ describe("devin dot-agents key mapping", () => {
     expect(syncKeyToAbsolutePath("devin-ide/settings.json", roots)).toBeUndefined();
     // Legacy cursor prefixes are host-gated too: they must never resolve
     // into Cursor folders while running under Antigravity.
-    expect(syncKeyToAbsolutePath("cursor-user/settings.json", roots)).toBeUndefined();
-    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo/SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("grokbuild-user/settings.json", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-grokbuild/skills/foo/SKILL.md", roots)).toBeUndefined();
   });
 
   it("returns undefined for cursor keys on Devin and for traversal segment variants", () => {
@@ -284,14 +284,26 @@ describe("devin dot-agents key mapping", () => {
       dotCursor: path.join(home, "unused-dot"),
     };
     __setAppName("Devin Desktop");
-    expect(syncKeyToAbsolutePath("cursor-user/settings.json", roots)).toBeUndefined();
-    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo/SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("grokbuild-user/settings.json", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-grokbuild/skills/foo/SKILL.md", roots)).toBeUndefined();
 
     __setAppName("Cursor");
+    expect(syncKeyToAbsolutePath("grokbuild-user/settings.json", roots)).toBe(
+      path.join(roots.cursorUser, "settings.json")
+    );
+    expect(syncKeyToAbsolutePath("cursor-user/settings.json", roots)).toBe(
+      path.join(roots.cursorUser, "settings.json")
+    );
+    expect(syncKeyToAbsolutePath("dot-grokbuild/skills/foo/SKILL.md", roots)).toBe(
+      path.join(roots.dotCursor, "skills", "foo", "SKILL.md")
+    );
+    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo/SKILL.md", roots)).toBe(
+      path.join(roots.dotCursor, "skills", "foo", "SKILL.md")
+    );
     expect(syncKeyToAbsolutePath("dot-cursor\\skills\\foo\\SKILL.md", roots)).toBeUndefined();
-    expect(syncKeyToAbsolutePath("dot-cursor/./skills/foo/SKILL.md", roots)).toBeUndefined();
-    expect(syncKeyToAbsolutePath("dot-cursor/skills/.. /SKILL.md", roots)).toBeUndefined();
-    expect(syncKeyToAbsolutePath("dot-cursor/skills/foo:bar/SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-grokbuild/./skills/foo/SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-grokbuild/skills/.. /SKILL.md", roots)).toBeUndefined();
+    expect(syncKeyToAbsolutePath("dot-grokbuild/skills/foo:bar/SKILL.md", roots)).toBeUndefined();
   });
 
   it("applyLocalDeletes prunes antigravity ancestors but stops at config and gemini roots", async () => {

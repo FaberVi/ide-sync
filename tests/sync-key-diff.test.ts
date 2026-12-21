@@ -37,7 +37,7 @@ import {
   REMOTE_SYNC_KEY_SCHEME,
 } from "../src/sync-key-diff.js";
 
-const syncKey = "cursor-user/settings.json";
+const syncKey = "grokbuild-user/settings.json";
 
 function context(): vscode.ExtensionContext {
   return {
@@ -50,7 +50,7 @@ function identity(basePath = "cursor-sync") {
 }
 
 function cloneFile(): string {
-  return path.join(storageRoot, "sync-repo", "cursor-sync", "cursor-user", "settings.json");
+  return path.join(storageRoot, "sync-repo", "cursor-sync", "grokbuild-user", "settings.json");
 }
 
 function cursorFile(): string {
@@ -126,7 +126,7 @@ describe("openSyncKeyComparison", () => {
       await openSyncKeyComparison(syncKey, context(), kind);
 
       expect(runGit).toHaveBeenCalledWith({
-        args: ["show", "origin/main:cursor-sync/cursor-user/settings.json"],
+        args: ["show", "origin/main:cursor-sync/grokbuild-user/settings.json"],
         cwd: path.join(storageRoot, "sync-repo"),
       });
       expect(runGit.mock.calls[0]?.[0]).not.toHaveProperty("pat");
@@ -200,7 +200,7 @@ describe("openSyncKeyComparison", () => {
     await fs.mkdir(path.dirname(cursorFile()), { recursive: true });
     await fs.writeFile(cursorFile(), "local\n", "utf8");
 
-    await openSyncKeyComparison("cursor-user/../../outside.txt", context(), "incoming");
+    await openSyncKeyComparison("grokbuild-user/../../outside.txt", context(), "incoming");
 
     expect(runGit).not.toHaveBeenCalled();
     expect(commands.filter((call) => call[0] === "vscode.diff")).toEqual([]);
@@ -228,7 +228,7 @@ describe("openSyncKeyComparison", () => {
       provideRemoteSyncKeyText(
         vscode.Uri.from({
           scheme: REMOTE_SYNC_KEY_SCHEME,
-          path: "/cursor-user/../../secret",
+          path: "/grokbuild-user/../../secret",
           query: "ref=origin%2Fmain",
         }),
         context()

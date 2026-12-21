@@ -118,11 +118,17 @@ export function syncKeyToAbsolutePath(
   // Read-only display paths (picker/diff) may resolve cursor prefixes on
   // any host; the delete path stays host-gated below.
   if (options?.readOnly) {
-    if (syncKey.startsWith("cursor-user/")) {
-      return joinInside(roots.cursorUser, syncKey.slice("cursor-user/".length));
+    if (syncKey.startsWith("grokbuild-user/") || syncKey.startsWith("cursor-user/")) {
+      const prefix = syncKey.startsWith("grokbuild-user/")
+        ? "grokbuild-user/"
+        : "cursor-user/";
+      return joinInside(roots.cursorUser, syncKey.slice(prefix.length));
     }
-    if (syncKey.startsWith("dot-cursor/")) {
-      return joinInside(roots.dotCursor, syncKey.slice("dot-cursor/".length));
+    if (syncKey.startsWith("dot-grokbuild/") || syncKey.startsWith("dot-cursor/")) {
+      const prefix = syncKey.startsWith("dot-grokbuild/")
+        ? "dot-grokbuild/"
+        : "dot-cursor/";
+      return joinInside(roots.dotCursor, syncKey.slice(prefix.length));
     }
     if (host === "unsupported") {
       return undefined;
@@ -132,11 +138,17 @@ export function syncKeyToAbsolutePath(
   // arriving in a Devin/Antigravity delete plan must never resolve into
   // Cursor/Grok Build folders (callers pass Cursor roots unconditionally).
   if (host === "cursor") {
-    if (syncKey.startsWith("cursor-user/")) {
-      return joinInside(roots.cursorUser, syncKey.slice("cursor-user/".length));
+    if (syncKey.startsWith("grokbuild-user/") || syncKey.startsWith("cursor-user/")) {
+      const prefix = syncKey.startsWith("grokbuild-user/")
+        ? "grokbuild-user/"
+        : "cursor-user/";
+      return joinInside(roots.cursorUser, syncKey.slice(prefix.length));
     }
-    if (syncKey.startsWith("dot-cursor/")) {
-      return joinInside(roots.dotCursor, syncKey.slice("dot-cursor/".length));
+    if (syncKey.startsWith("dot-grokbuild/") || syncKey.startsWith("dot-cursor/")) {
+      const prefix = syncKey.startsWith("dot-grokbuild/")
+        ? "dot-grokbuild/"
+        : "dot-cursor/";
+      return joinInside(roots.dotCursor, syncKey.slice(prefix.length));
     }
     return undefined;
   }

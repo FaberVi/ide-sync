@@ -2,7 +2,7 @@
   "name": "cursor-sync",
   "displayName": "IDE Sync",
   "description": "Sync Grok Build, Devin Desktop, or Antigravity IDE settings, extensions, hooks, MCP, subagents, rules, and skills to a private GitHub repository. VSIX package ide-sync; marketplace extension id stays fabervi.cursor-sync.",
-  "version": "3.2.3",
+  "version": "3.3.0",
   "icon": "assets/icon.png",
   "publisher": "FaberVi",
   "author": {
@@ -161,7 +161,7 @@
       },
       {
         "command": "cursorSync.openCursorFolder",
-        "title": "IDE Sync: Open Grok Build Data Folder",
+        "title": "IDE Sync: Open Data Folder",
         "icon": "$(folder-opened)"
       },
       {
@@ -222,7 +222,7 @@
       },
       {
         "command": "ideSync.openCursorFolder",
-        "title": "IDE Sync: Open Grok Build Data Folder"
+        "title": "IDE Sync: Open Data Folder"
       },
       {
         "command": "ideSync.revealSidebar",
@@ -273,13 +273,13 @@
         "cursorSync.schedule.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable periodic auto-sync (push when local Grok Build differs; skip pull until confirmed)",
+          "description": "Enable periodic auto-sync (push when this IDE differs; skip pull until confirmed)",
           "deprecationMessage": "Use ideSync.schedule.enabled instead."
         },
         "ideSync.schedule.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable periodic auto-sync (push when local Grok Build differs; skip pull until confirmed)"
+          "description": "Enable periodic auto-sync (push when this IDE differs; skip pull until confirmed)"
         },
         "cursorSync.schedule.interval": {
           "type": "number",
@@ -351,14 +351,14 @@
         },
         "cursorSync.destination.path": {
           "type": "string",
-          "default": "cursor-sync",
+          "default": "ide-sync",
           "description": "Directory inside the repository where sync files are stored",
           "deprecationMessage": "Use ideSync.destination.path instead."
         },
         "ideSync.destination.path": {
           "type": "string",
-          "default": "cursor-sync",
-          "description": "Directory inside the repository where sync files are stored. When unset on Devin Desktop the effective default is devin-sync; on Antigravity IDE it is antigravity-sync; Grok Build uses cursor-sync."
+          "default": "ide-sync",
+          "description": "Directory inside the repository where sync files are stored. Every host branch uses ide-sync."
         },
         "cursorSync.ui.language": {
           "type": "string",

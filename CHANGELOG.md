@@ -1,5 +1,30 @@
 # Changelog
 
+## v3.3.0
+
+### Changed
+- Every host branch now uses the same repository layout: `README.md` plus `ide-sync/manifest.json` and the host's sync prefixes. Grok Build no longer publishes `cursor-sync/` or `sync-data/`, Devin no longer publishes `devin-sync/`, and Antigravity no longer publishes `antigravity-sync/`. A clone that still has one of those legacy folders renames it to `ide-sync/` and the next Push deletes the old folder. Empty placeholder branches use the same `README.md` + `ide-sync/.gitkeep` skeleton.
+- Grok Build clone keys are now `grokbuild-user/` and `dot-grokbuild/`, and `manifest.json` records `"host": "grokbuild"`. Existing backups with `cursor-user/`, `dot-cursor/`, or `"host": "cursor"` are still read and rewritten on the next Push. Local folders stay `%APPDATA%\\Cursor\\User` and `~/.cursor` because that is still where Grok Build stores them.
+
+### Fixed
+- Pull, Reset, and Push re-apply the `ide-sync` promotion after `git reset --hard` / `git clean`, so a legacy clone is not left looking at a folder the reset just removed.
+- Legacy folders and mixed `cursor-user` / `dot-cursor` trees are merged into the canonical layout before any delete. A stub `ide-sync` no longer wipes a richer leftover folder.
+- `git add` no longer fails on a canonical-only clone when the legacy folder names were never in the repository.
+- Leftover `main` adoption covers Devin and Antigravity, missing host branches, matching SHAs, and unpublished clone commits. Pull reports a failed migration instead of returning silently.
+- Extension install after Pull/Reset reads `extensions.json` through the clone index, including leftover `cursor-user` copies. Sync-state checksums rewrite legacy Grok Build keys on load.
+
+## v3.2.5
+
+### Fixed
+- Pull and Reset to Remote on a new machine no longer stay on a leftover `main` and the default `cursor-sync` folder. The host branch is resolved from the remote default (`git ls-remote --symref`), Pull adopts it without a modal, and the operation fails closed instead of applying the virgin machine's own `cursor-sync` files. If the default folder is missing on the host branch, the clone switches to the folder that actually holds `manifest.json` (for example `sync-data`).
+
+## v3.2.4
+
+### Fixed
+- Reset to Remote and Pull on a new machine now follow the already-migrated host branch even when a later push recreated `main`. If GitHub's default branch is already `grok-build`, `devin`, or `antigravity`, the leftover `main` is ignored instead of stopping with `main was kept: grok-build already exists and does not match main`.
+- A new machine that never set `destination.path` no longer looks in the default `cursor-sync` folder when the repository actually stores the backup in another folder (for example `sync-data`). After the host branch is checked out, the clone adopts the only folder that contains a `manifest.json` and saves that path. An explicit user path is left unchanged.
+- Push refuses to publish `main` when the repository default is already a host branch, so a virgin machine cannot recreate or advance the leftover `main`.
+
 ## v3.2.3
 
 ### Fixed

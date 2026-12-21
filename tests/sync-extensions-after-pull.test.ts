@@ -402,7 +402,7 @@ describe("sync extensions after pull", () => {
       await syncExtensionsFromRemoteFiles(
         context,
         {
-          "cursor-user--extensions.json": JSON.stringify([
+          "grokbuild-user--extensions.json": JSON.stringify([
             { id: "ms-python.python", version: "1.0.0" },
           ]),
         },
@@ -428,7 +428,7 @@ describe("sync extensions after pull", () => {
       await syncExtensionsFromRemoteFiles(
         context,
         {
-          "cursor-user/extensions.json": JSON.stringify([
+          "grokbuild-user/extensions.json": JSON.stringify([
             { id: "ms-python.python", version: "1.0.0" },
           ]),
         },
@@ -461,6 +461,40 @@ describe("sync extensions after pull", () => {
       }
     });
 
+    it("installs from leftover cursor-user extension list keys", async () => {
+      __setMockGlobalConfig({ "syncExtensions.autoInstall": false });
+      __setExtensionsAll([]);
+      const store: Record<string, unknown> = {};
+      const context = makeContext(store);
+      await syncExtensionsFromRemoteFiles(
+        context,
+        {
+          "cursor-user/extensions.json": JSON.stringify([
+            { id: "ms-python.python", version: "1.0.0" },
+          ]),
+        },
+        logger
+      );
+      expect(readLastRemoteExtensions(context)).toEqual([
+        { id: "ms-python.python", version: "1.0.0" },
+      ]);
+
+      const dashedStore: Record<string, unknown> = {};
+      const dashedContext = makeContext(dashedStore);
+      await syncExtensionsFromRemoteFiles(
+        dashedContext,
+        {
+          "cursor-user--extensions.json": JSON.stringify([
+            { id: "ms-python.python", version: "1.2.0" },
+          ]),
+        },
+        logger
+      );
+      expect(readLastRemoteExtensions(dashedContext)).toEqual([
+        { id: "ms-python.python", version: "1.2.0" },
+      ]);
+    });
+
     it("does not overwrite the cache when remote JSON is invalid", async () => {
       const store: Record<string, unknown> = {};
       const context = makeContext(store);
@@ -470,7 +504,7 @@ describe("sync extensions after pull", () => {
 
       await syncExtensionsFromRemoteFiles(
         context,
-        { "cursor-user--extensions.json": "{not json" },
+        { "grokbuild-user--extensions.json": "{not json" },
         logger
       );
 

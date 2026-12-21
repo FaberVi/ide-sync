@@ -28,7 +28,7 @@ describe("conflict panel html", () => {
 
   const conflicts = [
     {
-      relativeSyncKey: "cursor-user/settings.json",
+      relativeSyncKey: "grokbuild-user/settings.json",
       localChecksum: "l",
       remoteChecksum: "r",
       baseChecksum: "b",
@@ -40,7 +40,7 @@ describe("conflict panel html", () => {
     const html = renderConflictPanelHtml({
       conflicts,
       resolutions: {},
-      selectedKey: "cursor-user/settings.json",
+      selectedKey: "grokbuild-user/settings.json",
       preview: {
         localText: "local",
         remoteText: "remote",
@@ -54,19 +54,19 @@ describe("conflict panel html", () => {
       csp: "default-src 'none'",
     });
     expect(html).toContain('id="apply" disabled');
-    expect(html).toContain('data-prefix="cursor-user"');
-    expect(html).toContain('data-key="cursor-user/settings.json"');
+    expect(html).toContain('data-prefix="grokbuild-user"');
+    expect(html).toContain('data-key="grokbuild-user/settings.json"');
     expect(html).not.toContain("Skip");
     expect(allConflictsResolved(conflicts, {})).toBe(false);
   });
 
   it("enables Apply after keep-all local", () => {
-    const resolutions = { "cursor-user/settings.json": "keepLocal" as const };
+    const resolutions = { "grokbuild-user/settings.json": "keepLocal" as const };
     expect(allConflictsResolved(conflicts, resolutions)).toBe(true);
     const html = renderConflictPanelHtml({
       conflicts,
       resolutions,
-      selectedKey: "cursor-user/settings.json",
+      selectedKey: "grokbuild-user/settings.json",
       preview: undefined,
       cssUri: "css",
       jsUri: "js",

@@ -479,16 +479,16 @@ describe("listSkillArtifactSyncKeys", () => {
   it("selects only skill-creator artifact manifest keys", async () => {
     const { listSkillArtifactSyncKeys } = await import("../src/paths.js");
     const keys = listSkillArtifactSyncKeys({
-      "dot-cursor/skills/coding/SKILL.md": {},
-      "dot-cursor/skills/foo-workspace/skill-snapshot/SKILL.md": {},
-      "dot-cursor/skills/foo-workspace/iteration-1/out.txt": {},
-      "dot-cursor/skills/my-agent-workspace/SKILL.md": {},
-      "cursor-user/settings.json": {},
+      "dot-grokbuild/skills/coding/SKILL.md": {},
+      "dot-grokbuild/skills/foo-workspace/skill-snapshot/SKILL.md": {},
+      "dot-grokbuild/skills/foo-workspace/iteration-1/out.txt": {},
+      "dot-grokbuild/skills/my-agent-workspace/SKILL.md": {},
+      "grokbuild-user/settings.json": {},
     });
     expect(keys.sort()).toEqual(
       [
-        "dot-cursor/skills/foo-workspace/iteration-1/out.txt",
-        "dot-cursor/skills/foo-workspace/skill-snapshot/SKILL.md",
+        "dot-grokbuild/skills/foo-workspace/iteration-1/out.txt",
+        "dot-grokbuild/skills/foo-workspace/skill-snapshot/SKILL.md",
       ].sort()
     );
   });

@@ -20,12 +20,12 @@ import { __clearMockGlobalConfigKeys, __setMockGlobalConfig } from "./__mocks__/
 afterEach(() => {
   __clearMockGlobalConfigKeys("mcp.syncEnabled");
 });
-const CURSOR_CHAT_SYNC_KEY = "dot-cursor/cursor-chat.json";
+const CURSOR_CHAT_SYNC_KEY = "dot-grokbuild/cursor-chat.json";
 
-const RULE = "dot-cursor/rules/old.mdc";
-const SKILL = "dot-cursor/skills/foo/SKILL.md";
-const SIBLING = "dot-cursor/skills/foo/extra.md";
-const NEW_REMOTE = "dot-cursor/skills/foo/from-remote.md";
+const RULE = "dot-grokbuild/rules/old.mdc";
+const SKILL = "dot-grokbuild/skills/foo/SKILL.md";
+const SIBLING = "dot-grokbuild/skills/foo/extra.md";
+const NEW_REMOTE = "dot-grokbuild/skills/foo/from-remote.md";
 
 function plan(files: string[], skillReplace: string[] = []): PullReplacePlan {
   return {
@@ -34,9 +34,9 @@ function plan(files: string[], skillReplace: string[] = []): PullReplacePlan {
       absolutePath: syncKey,
       content: Buffer.from("x"),
     })),
-    keysToDelete: ["dot-cursor/skills/other/SKILL.md"],
+    keysToDelete: ["dot-grokbuild/skills/other/SKILL.md"],
     skillReplace,
-    skillDeleteLocalOnly: ["dot-cursor/skills/local-only"],
+    skillDeleteLocalOnly: ["dot-grokbuild/skills/local-only"],
     remoteChecksums: { [RULE]: "remote" },
   };
 }
@@ -69,14 +69,14 @@ describe("detectIntentionalDeletions", () => {
       detectIntentionalDeletions({
         localChecksums: { [RULE]: "base" },
         localHashes: {},
-        cloneChecksums: { "dot-cursor/rules/other.mdc": "x" },
+        cloneChecksums: { "dot-grokbuild/rules/other.mdc": "x" },
       })
     ).toEqual([]);
     expect(
       detectIntentionalDeletions({
         localChecksums: {},
         localHashes: {},
-        cloneChecksums: { "dot-cursor/rules/new.mdc": "x" },
+        cloneChecksums: { "dot-grokbuild/rules/new.mdc": "x" },
       })
     ).toEqual([]);
   });
@@ -85,9 +85,9 @@ describe("detectIntentionalDeletions", () => {
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
     expect(
       detectIntentionalDeletions({
-        localChecksums: { "dot-cursor/mcp.json": "mcp" },
+        localChecksums: { "dot-grokbuild/mcp.json": "mcp" },
         localHashes: {},
-        cloneChecksums: { "dot-cursor/mcp.json": "mcp" },
+        cloneChecksums: { "dot-grokbuild/mcp.json": "mcp" },
       })
     ).toEqual([]);
   });
@@ -97,12 +97,12 @@ describe("detectIntentionalDeletions", () => {
       detectIntentionalDeletions({
         localChecksums: {
           [CURSOR_CHAT_SYNC_KEY]: "chat",
-          "dot-cursor/chat-bundles.json": "legacy",
+          "dot-grokbuild/chat-bundles.json": "legacy",
         },
         localHashes: {},
         cloneChecksums: {
           [CURSOR_CHAT_SYNC_KEY]: "chat",
-          "dot-cursor/chat-bundles.json": "legacy",
+          "dot-grokbuild/chat-bundles.json": "legacy",
         },
       })
     ).toEqual([]);
@@ -122,7 +122,7 @@ describe("detectIntentionalDeletions", () => {
 describe("omitIntentionalDeletions", () => {
   it("drops the deleted key and its skill replace prefix, and keeps siblings", () => {
     const next = omitIntentionalDeletions(
-      plan([SKILL, SIBLING, NEW_REMOTE, RULE], ["dot-cursor/skills/foo"]),
+      plan([SKILL, SIBLING, NEW_REMOTE, RULE], ["dot-grokbuild/skills/foo"]),
       [SKILL]
     );
     expect(next.filesToWrite.map((file) => file.syncKey)).toEqual([
@@ -131,19 +131,19 @@ describe("omitIntentionalDeletions", () => {
       RULE,
     ]);
     expect(next.skillReplace).toEqual([]);
-    expect(next.keysToDelete).toEqual(["dot-cursor/skills/other/SKILL.md"]);
-    expect(next.skillDeleteLocalOnly).toEqual(["dot-cursor/skills/local-only"]);
+    expect(next.keysToDelete).toEqual(["dot-grokbuild/skills/other/SKILL.md"]);
+    expect(next.skillDeleteLocalOnly).toEqual(["dot-grokbuild/skills/local-only"]);
   });
 
   it("drops overlapping keysToDelete and skill prefixes for deleted keys", () => {
     const withDeletes: PullReplacePlan = {
       ...plan([SKILL], []),
-      keysToDelete: ["dot-cursor/skills/other/SKILL.md", SKILL],
-      skillDeleteLocalOnly: ["dot-cursor/skills/local-only", "dot-cursor/skills/foo"],
+      keysToDelete: ["dot-grokbuild/skills/other/SKILL.md", SKILL],
+      skillDeleteLocalOnly: ["dot-grokbuild/skills/local-only", "dot-grokbuild/skills/foo"],
     };
     const next = omitIntentionalDeletions(withDeletes, [SKILL]);
-    expect(next.keysToDelete).toEqual(["dot-cursor/skills/other/SKILL.md"]);
-    expect(next.skillDeleteLocalOnly).toEqual(["dot-cursor/skills/local-only"]);
+    expect(next.keysToDelete).toEqual(["dot-grokbuild/skills/other/SKILL.md"]);
+    expect(next.skillDeleteLocalOnly).toEqual(["dot-grokbuild/skills/local-only"]);
   });
 });
 
@@ -190,23 +190,23 @@ describe("filters", () => {
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
     expect(
       pendingDeletionsAfterPush({
-        pending: ["dot-cursor/mcp.json", RULE],
+        pending: ["dot-grokbuild/mcp.json", RULE],
         writtenChecksums: {},
         cloneChecksums: {},
       })
-    ).toEqual(["dot-cursor/mcp.json"]);
+    ).toEqual(["dot-grokbuild/mcp.json"]);
   });
 });
 
 describe("empty-folder expansion", () => {
-  const keepRule = "dot-cursor/rules/keep.mdc";
-  const notes = "dot-cursor/skills/foo/notes.md";
-  const bar = "dot-cursor/skills/bar/SKILL.md";
+  const keepRule = "dot-grokbuild/rules/keep.mdc";
+  const notes = "dot-grokbuild/skills/foo/notes.md";
+  const bar = "dot-grokbuild/skills/bar/SKILL.md";
 
   it("tombstones a skill folder with no local files and leaves rules that still have a sibling", () => {
-    const localKeys = [keepRule, bar, "cursor-user/settings.json"];
+    const localKeys = [keepRule, bar, "grokbuild-user/settings.json"];
     const detected = [RULE, SKILL];
-    expect(deletionPrefixes(localKeys, detected)).toEqual(["dot-cursor/skills/foo"]);
+    expect(deletionPrefixes(localKeys, detected)).toEqual(["dot-grokbuild/skills/foo"]);
     expect(expandDeletions([RULE, SKILL, notes, keepRule, bar], detected, deletionPrefixes(localKeys, detected))).toEqual([
       RULE,
       SKILL,
@@ -238,7 +238,7 @@ describe("empty-folder expansion", () => {
   });
 
   it("keeps a never-seen file under an empty skill in the next detect via pending", () => {
-    const notes = "dot-cursor/skills/foo/notes.md";
+    const notes = "dot-grokbuild/skills/foo/notes.md";
     const first = resolveIntentionalDeletions({
       resetToRemote: false,
       localChecksums: { [SKILL]: "base" },

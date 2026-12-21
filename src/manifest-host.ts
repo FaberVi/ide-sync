@@ -36,7 +36,11 @@ export function manifestHostBlockReason(
     }
     return undefined;
   }
-  if (manifest.host !== host) {
+  const manifestHost =
+    manifest.host === "cursor" || manifest.host === "grokbuild"
+      ? "cursor"
+      : manifest.host;
+  if (manifestHost !== host) {
     return `This sync folder belongs to ${manifest.host}. Push and pull stay on that host.`;
   }
   return undefined;

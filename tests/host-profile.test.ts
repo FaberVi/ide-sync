@@ -835,6 +835,11 @@ describe("Antigravity enumeration", () => {
     expect(parseAntigravityScopedPath("ide:settings.json")).toBeUndefined();
   });
 
+  it("routes the Grok Build extension list to grokbuild-user", () => {
+    __setAppName("Grok Build");
+    expect(extensionListSyncKey()).toBe("grokbuild-user/extensions.json");
+  });
+
   it("routes extension list, manifest and VSIX roots to Antigravity folders", () => {
     __setAppName("Antigravity IDE");
     expect(extensionListSyncKey()).toBe("antigravity-user/extensions.json");
@@ -865,6 +870,9 @@ describe("manifest host", () => {
     expect(manifestHostBlockReason(manifest, "antigravity")).toMatch(/Antigravity IDE/);
     expect(manifestHostBlockReason({ ...manifest, host: "antigravity" }, "antigravity")).toBeUndefined();
     expect(manifestHostBlockReason({ ...manifest, host: "antigravity" }, "cursor")).toMatch(/belongs to antigravity/);
+    expect(manifestHostBlockReason({ ...manifest, host: "grokbuild" }, "cursor")).toBeUndefined();
+    expect(manifestHostBlockReason({ ...manifest, host: "grokbuild" }, "devin")).toMatch(/belongs to grokbuild/);
+    expect(manifestHostBlockReason({ ...manifest, host: "grokbuild" }, "antigravity")).toMatch(/belongs to grokbuild/);
   });
 });
 
@@ -894,23 +902,14 @@ describe("settings reader", () => {
     __setMockIdeConfig({});
   });
 
-  it("keeps a cursorSync user value when ideSync has none", () => {
-    __setMockGlobalConfig({ "destination.path": "from-cursor" });
-    expect(readSyncSetting("destination.path")).toBe("from-cursor");
-  });
-
-  it("uses devin-sync only on Devin when the path has no user value", () => {
+  it("uses the canonical ide-sync folder on every host", () => {
+    expect(readSyncSetting("destination.path")).toBe("ide-sync");
     __setAppName("Devin Desktop");
-    expect(readSyncSetting("destination.path")).toBe("devin-sync");
+    expect(readSyncSetting("destination.path")).toBe("ide-sync");
     __setMockIdeConfig({ "destination.path": "custom" });
-    expect(readSyncSetting("destination.path")).toBe("custom");
-  });
-
-  it("uses antigravity-sync only on Antigravity when the path has no user value", () => {
+    expect(readSyncSetting("destination.path")).toBe("ide-sync");
     __setAppName("Antigravity IDE");
-    expect(readSyncSetting("destination.path")).toBe("antigravity-sync");
-    __setMockGlobalConfig({ "destination.path": "from-cursor" });
-    expect(readSyncSetting("destination.path")).toBe("from-cursor");
+    expect(readSyncSetting("destination.path")).toBe("ide-sync");
   });
 });
 

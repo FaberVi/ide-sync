@@ -110,16 +110,16 @@ describe("renderStatusPreviewHtml", () => {
       heading: "Local changes",
       body: {
         kind: "list",
-        entries: [{ syncKey: "cursor-user/settings.json", change: "modified" }],
+        entries: [{ syncKey: "grokbuild-user/settings.json", change: "modified" }],
       },
       cssUri: "css",
       jsUri: "js",
       csp: "default-src 'none'",
     });
-    expect(list).toContain('data-sync-key="cursor-user/settings.json"');
+    expect(list).toContain('data-sync-key="grokbuild-user/settings.json"');
     expect(list).toContain('class="preview-path">settings.json<');
-    expect(list).not.toContain('class="preview-path">cursor-user/settings.json<');
-    expect(list).toContain('data-prefix="cursor-user"');
+    expect(list).not.toContain('class="preview-path">grokbuild-user/settings.json<');
+    expect(list).toContain('data-prefix="grokbuild-user"');
     expect(list).toContain('class="preview-change preview-change-modified"');
     expect(list).toContain('data-command="refresh"');
     expect(list).toContain("1 changed");
@@ -154,12 +154,12 @@ describe("renderStatusPreviewHtml", () => {
 
   it("shows the recorded action for each history file", () => {
     const recorded = syncHistoryFromOperations({
-      created: ["dot-cursor/skills/foo/NEW.md"],
-      updated: ["cursor-user/settings.json"],
-      deleted: ["dot-cursor/skills/foo/old.txt", "cursor-user/settings.json"],
+      created: ["dot-grokbuild/skills/foo/NEW.md"],
+      updated: ["grokbuild-user/settings.json"],
+      deleted: ["dot-grokbuild/skills/foo/old.txt", "grokbuild-user/settings.json"],
     });
     expect(recorded.fileCount).toBe(3);
-    expect(recorded.operations?.find((row) => row.syncKey === "cursor-user/settings.json")?.action).toBe(
+    expect(recorded.operations?.find((row) => row.syncKey === "grokbuild-user/settings.json")?.action).toBe(
       "updated"
     );
     const entry: SyncHistoryEntry = {
@@ -195,19 +195,19 @@ describe("renderStatusPreviewHtml", () => {
       body: {
         kind: "list",
         entries: [
-          { syncKey: "cursor-user/skills/foo/SKILL.md", change: "modified" },
+          { syncKey: "grokbuild-user/skills/foo/SKILL.md", change: "modified" },
         ],
       },
       cssUri: "css",
       jsUri: "js",
       csp: "default-src 'none'",
     });
-    expect(nested).toContain('data-prefix="cursor-user"');
-    expect(nested).toContain('data-prefix="cursor-user/skills"');
-    expect(nested).toContain('data-prefix="cursor-user/skills/foo"');
+    expect(nested).toContain('data-prefix="grokbuild-user"');
+    expect(nested).toContain('data-prefix="grokbuild-user/skills"');
+    expect(nested).toContain('data-prefix="grokbuild-user/skills/foo"');
     expect(nested).toContain('class="preview-path">SKILL.md<');
-    expect(nested).not.toContain('class="preview-path">cursor-user/skills/foo/SKILL.md<');
-    expect(nested).toContain('data-sync-key="cursor-user/skills/foo/SKILL.md"');
+    expect(nested).not.toContain('class="preview-path">grokbuild-user/skills/foo/SKILL.md<');
+    expect(nested).toContain('data-sync-key="grokbuild-user/skills/foo/SKILL.md"');
     expect(nested).toContain("preview-change-modified");
     expect(nested).toContain('aria-label="Expand or collapse folder"');
 
@@ -216,15 +216,15 @@ describe("renderStatusPreviewHtml", () => {
       body: {
         kind: "list",
         entries: [
-          { syncKey: "cursor-user/settings.json", change: "updated" },
-          { syncKey: "cursor-user/settings.json", change: "deleted" },
+          { syncKey: "grokbuild-user/settings.json", change: "updated" },
+          { syncKey: "grokbuild-user/settings.json", change: "deleted" },
         ],
       },
       cssUri: "css",
       jsUri: "js",
       csp: "default-src 'none'",
     });
-    const keyMatches = duplicated.match(/data-sync-key="cursor-user\/settings.json"/g) ?? [];
+    const keyMatches = duplicated.match(/data-sync-key="grokbuild-user\/settings.json"/g) ?? [];
     expect(keyMatches).toHaveLength(2);
     expect(duplicated).toContain("preview-change-incoming");
     expect(duplicated).toContain("preview-change-removed");
@@ -258,9 +258,9 @@ describe("openStatusPreviewPanel", () => {
     expect(listStatusPreviewEntries).toHaveBeenCalledTimes(1);
     expect(quickPick).not.toHaveBeenCalled();
 
-    resolveList([{ syncKey: "cursor-user/settings.json", change: "modified" }]);
+    resolveList([{ syncKey: "grokbuild-user/settings.json", change: "modified" }]);
     await pending;
-    expect(htmlWrites.at(-1)).toContain('data-sync-key="cursor-user/settings.json"');
+    expect(htmlWrites.at(-1)).toContain('data-sync-key="grokbuild-user/settings.json"');
   });
 
   it("does not list again on a second same-kind click while loading", async () => {
@@ -367,13 +367,13 @@ describe("openStatusPreviewPanel", () => {
   it("compares local rows and opens history rows as a single file", async () => {
     const { htmlWrites, getMessageHandler } = stubPanel();
     listStatusPreviewEntries.mockResolvedValue([
-      { syncKey: "cursor-user/settings.json", change: "modified" },
+      { syncKey: "grokbuild-user/settings.json", change: "modified" },
     ]);
     await openStatusPreviewPanel(context(), "local");
     expect(htmlWrites.at(-1)).toContain("only when both sides exist");
-    getMessageHandler()?.({ type: "open", syncKey: "cursor-user/settings.json", generation: 1 });
+    getMessageHandler()?.({ type: "open", syncKey: "grokbuild-user/settings.json", generation: 1 });
     expect(openSyncKeyComparison).toHaveBeenCalledWith(
-      "cursor-user/settings.json",
+      "grokbuild-user/settings.json",
       expect.anything(),
       "local"
     );
@@ -388,13 +388,13 @@ describe("openStatusPreviewPanel", () => {
         trigger: "manual",
         fileCount: 1,
         success: true,
-        files: ["cursor-user/settings.json"],
+        files: ["grokbuild-user/settings.json"],
       },
     ]);
     await openHistoryFilesPanel(context(), "2026-11-02T00:00:00.000Z");
-    getMessageHandler()?.({ type: "open", syncKey: "cursor-user/settings.json", generation: 1 });
+    getMessageHandler()?.({ type: "open", syncKey: "grokbuild-user/settings.json", generation: 1 });
     expect(openSyncKeyFile).toHaveBeenCalledWith(
-      "cursor-user/settings.json",
+      "grokbuild-user/settings.json",
       expect.anything()
     );
     expect(openSyncKeyComparison).not.toHaveBeenCalled();
@@ -403,15 +403,15 @@ describe("openStatusPreviewPanel", () => {
   it("opens local-only rows as a single file", async () => {
     const { getMessageHandler, htmlWrites } = stubPanel();
     listStatusPreviewEntries.mockResolvedValue([
-      { syncKey: "dot-cursor/skills/foo/SKILL.md", change: "added" },
+      { syncKey: "dot-grokbuild/skills/foo/SKILL.md", change: "added" },
     ]);
     await openStatusPreviewPanel(context(), "localOnly");
     const lastHtml = htmlWrites.at(-1) ?? "";
     const generation = Number(/preview-generation" content="(\d+)"/.exec(lastHtml)?.[1] ?? 1);
     expect(generation, `lastHtml=${lastHtml.slice(0, 200)}`).toBeGreaterThan(0);
-    getMessageHandler()?.({ type: "open", syncKey: "dot-cursor/skills/foo/SKILL.md", generation });
+    getMessageHandler()?.({ type: "open", syncKey: "dot-grokbuild/skills/foo/SKILL.md", generation });
     expect(openSyncKeyFile).toHaveBeenCalledWith(
-      "dot-cursor/skills/foo/SKILL.md",
+      "dot-grokbuild/skills/foo/SKILL.md",
       expect.anything()
     );
     expect(openSyncKeyComparison).not.toHaveBeenCalled();

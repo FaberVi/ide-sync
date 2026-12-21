@@ -32,10 +32,10 @@ describe("planCloneToCursor intentional deletions", () => {
     await fs.mkdir(path.join(dotCursor, "rules"), { recursive: true });
     await fs.mkdir(path.join(dotCursor, "skills", "bar"), { recursive: true });
     await fs.mkdir(cursorUser, { recursive: true });
-    await fs.mkdir(path.join(base, "dot-cursor", "rules"), { recursive: true });
-    await fs.mkdir(path.join(base, "dot-cursor", "skills", "foo"), { recursive: true });
-    await fs.mkdir(path.join(base, "dot-cursor", "skills", "bar"), { recursive: true });
-    await fs.mkdir(path.join(base, "cursor-user"), { recursive: true });
+    await fs.mkdir(path.join(base, "dot-grokbuild", "rules"), { recursive: true });
+    await fs.mkdir(path.join(base, "dot-grokbuild", "skills", "foo"), { recursive: true });
+    await fs.mkdir(path.join(base, "dot-grokbuild", "skills", "bar"), { recursive: true });
+    await fs.mkdir(path.join(base, "grokbuild-user"), { recursive: true });
 
     const settings = path.join(cursorUser, "settings.json");
     const keep = path.join(dotCursor, "rules", "keep.mdc");
@@ -43,20 +43,20 @@ describe("planCloneToCursor intentional deletions", () => {
     await fs.writeFile(settings, "{}");
     await fs.writeFile(keep, "local-keep");
     await fs.writeFile(bar, "local-bar");
-    await fs.writeFile(path.join(base, "cursor-user", "settings.json"), "{}");
-    await fs.writeFile(path.join(base, "dot-cursor", "rules", "keep.mdc"), "remote-keep");
-    await fs.writeFile(path.join(base, "dot-cursor", "rules", "old.mdc"), "remote-old");
-    await fs.writeFile(path.join(base, "dot-cursor", "skills", "foo", "SKILL.md"), "remote-foo");
-    await fs.writeFile(path.join(base, "dot-cursor", "skills", "foo", "notes.md"), "never-local");
-    await fs.writeFile(path.join(base, "dot-cursor", "skills", "bar", "SKILL.md"), "remote-bar");
+    await fs.writeFile(path.join(base, "grokbuild-user", "settings.json"), "{}");
+    await fs.writeFile(path.join(base, "dot-grokbuild", "rules", "keep.mdc"), "remote-keep");
+    await fs.writeFile(path.join(base, "dot-grokbuild", "rules", "old.mdc"), "remote-old");
+    await fs.writeFile(path.join(base, "dot-grokbuild", "skills", "foo", "SKILL.md"), "remote-foo");
+    await fs.writeFile(path.join(base, "dot-grokbuild", "skills", "foo", "notes.md"), "never-local");
+    await fs.writeFile(path.join(base, "dot-grokbuild", "skills", "bar", "SKILL.md"), "remote-bar");
     const { computeChecksum } = await import("../src/packaging.js");
     const stored: Record<string, string> = {
-      "cursor-user/settings.json": "{}",
-      "dot-cursor/rules/keep.mdc": "remote-keep",
-      "dot-cursor/rules/old.mdc": "remote-old",
-      "dot-cursor/skills/foo/SKILL.md": "remote-foo",
-      "dot-cursor/skills/foo/notes.md": "never-local",
-      "dot-cursor/skills/bar/SKILL.md": "remote-bar",
+      "grokbuild-user/settings.json": "{}",
+      "dot-grokbuild/rules/keep.mdc": "remote-keep",
+      "dot-grokbuild/rules/old.mdc": "remote-old",
+      "dot-grokbuild/skills/foo/SKILL.md": "remote-foo",
+      "dot-grokbuild/skills/foo/notes.md": "never-local",
+      "dot-grokbuild/skills/bar/SKILL.md": "remote-bar",
     };
     await fs.writeFile(
       path.join(base, "manifest.json"),
@@ -75,17 +75,17 @@ describe("planCloneToCursor intentional deletions", () => {
     );
 
     const localKeys = [
-      "cursor-user/settings.json",
-      "dot-cursor/rules/keep.mdc",
-      "dot-cursor/skills/bar/SKILL.md",
+      "grokbuild-user/settings.json",
+      "dot-grokbuild/rules/keep.mdc",
+      "dot-grokbuild/skills/bar/SKILL.md",
     ];
     vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({ cursorUser, dotCursor });
     vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockResolvedValue({
       incompleteDirs: [],
       entries: [
-        { absolutePath: settings, relativeSyncKey: "cursor-user/settings.json" },
-        { absolutePath: keep, relativeSyncKey: "dot-cursor/rules/keep.mdc" },
-        { absolutePath: bar, relativeSyncKey: "dot-cursor/skills/bar/SKILL.md" },
+        { absolutePath: settings, relativeSyncKey: "grokbuild-user/settings.json" },
+        { absolutePath: keep, relativeSyncKey: "dot-grokbuild/rules/keep.mdc" },
+        { absolutePath: bar, relativeSyncKey: "dot-grokbuild/skills/bar/SKILL.md" },
       ],
     });
 
@@ -94,15 +94,15 @@ describe("planCloneToCursor intentional deletions", () => {
       resetToRemote: false,
       enumerationComplete: true,
       localChecksums: {
-        "dot-cursor/rules/old.mdc": "base-old",
-        "dot-cursor/skills/foo/SKILL.md": "base-foo",
-        "dot-cursor/rules/keep.mdc": "base-keep",
-        "dot-cursor/skills/bar/SKILL.md": "base-bar",
+        "dot-grokbuild/rules/old.mdc": "base-old",
+        "dot-grokbuild/skills/foo/SKILL.md": "base-foo",
+        "dot-grokbuild/rules/keep.mdc": "base-keep",
+        "dot-grokbuild/skills/bar/SKILL.md": "base-bar",
       },
       localHashes: {
-        "cursor-user/settings.json": plan.remoteChecksums["cursor-user/settings.json"] ?? "",
-        "dot-cursor/rules/keep.mdc": "local-keep-hash",
-        "dot-cursor/skills/bar/SKILL.md": "local-bar-hash",
+        "grokbuild-user/settings.json": plan.remoteChecksums["grokbuild-user/settings.json"] ?? "",
+        "dot-grokbuild/rules/keep.mdc": "local-keep-hash",
+        "dot-grokbuild/skills/bar/SKILL.md": "local-bar-hash",
       },
       localKeys,
       cloneChecksums: plan.remoteChecksums,
@@ -110,27 +110,27 @@ describe("planCloneToCursor intentional deletions", () => {
     const filtered = omitIntentionalDeletions(plan, deletionKeys);
     const written = filtered.filesToWrite.map((file) => file.syncKey);
 
-    expect(written).not.toContain("dot-cursor/rules/old.mdc");
-    expect(written).not.toContain("dot-cursor/rules/keep.mdc");
-    expect(written).not.toContain("dot-cursor/skills/foo/SKILL.md");
-    expect(written).not.toContain("dot-cursor/skills/foo/notes.md");
-    expect(written).toContain("dot-cursor/skills/bar/SKILL.md");
+    expect(written).not.toContain("dot-grokbuild/rules/old.mdc");
+    expect(written).not.toContain("dot-grokbuild/rules/keep.mdc");
+    expect(written).not.toContain("dot-grokbuild/skills/foo/SKILL.md");
+    expect(written).not.toContain("dot-grokbuild/skills/foo/notes.md");
+    expect(written).toContain("dot-grokbuild/skills/bar/SKILL.md");
     // The filtered plan must not delete the kept-local survivors through
     // any channel: explicit delete lists, skill wipes, or deletion keys.
     // (rules/keep.mdc is outside the cursor sync set, so mirror planning
     // legitimately lists it for deletion; skills/bar is synced and kept.)
-    expect(filtered.keysToDelete).not.toContain("dot-cursor/skills/bar/SKILL.md");
-    expect(filtered.skillReplace).toContain("dot-cursor/skills/bar");
-    expect(filtered.skillDeleteLocalOnly).not.toContain("dot-cursor/skills/bar");
+    expect(filtered.keysToDelete).not.toContain("dot-grokbuild/skills/bar/SKILL.md");
+    expect(filtered.skillReplace).toContain("dot-grokbuild/skills/bar");
+    expect(filtered.skillDeleteLocalOnly).not.toContain("dot-grokbuild/skills/bar");
     // The intentional deletions themselves must be filtered OUT of every
     // delete channel (they are published as deletions by push, not pulled).
-    expect(filtered.keysToDelete).not.toContain("dot-cursor/skills/foo/SKILL.md");
-    expect(filtered.keysToDelete).not.toContain("dot-cursor/skills/foo/notes.md");
-    expect(filtered.skillDeleteLocalOnly).not.toContain("dot-cursor/skills/foo");
-    expect(filtered.skillReplace).not.toContain("dot-cursor/skills/foo");
-    expect(deletionKeys).toContain("dot-cursor/skills/foo/notes.md");
-    expect(deletionKeys).not.toContain("dot-cursor/rules/keep.mdc");
-    expect(deletionKeys).not.toContain("dot-cursor/skills/bar/SKILL.md");
+    expect(filtered.keysToDelete).not.toContain("dot-grokbuild/skills/foo/SKILL.md");
+    expect(filtered.keysToDelete).not.toContain("dot-grokbuild/skills/foo/notes.md");
+    expect(filtered.skillDeleteLocalOnly).not.toContain("dot-grokbuild/skills/foo");
+    expect(filtered.skillReplace).not.toContain("dot-grokbuild/skills/foo");
+    expect(deletionKeys).toContain("dot-grokbuild/skills/foo/notes.md");
+    expect(deletionKeys).not.toContain("dot-grokbuild/rules/keep.mdc");
+    expect(deletionKeys).not.toContain("dot-grokbuild/skills/bar/SKILL.md");
   });
 
   it("partial skill deletion: a surviving sibling keeps the folder prefix expansion off", () => {
@@ -141,34 +141,34 @@ describe("planCloneToCursor intentional deletions", () => {
       resetToRemote: false,
       enumerationComplete: true,
       localChecksums: {
-        "dot-cursor/skills/foo/SKILL.md": "base-skill",
-        "dot-cursor/skills/foo/notes.md": "base-notes",
+        "dot-grokbuild/skills/foo/SKILL.md": "base-skill",
+        "dot-grokbuild/skills/foo/notes.md": "base-notes",
       },
-      localHashes: { "dot-cursor/skills/foo/notes.md": "local-notes" },
-      localKeys: ["dot-cursor/skills/foo/notes.md"],
+      localHashes: { "dot-grokbuild/skills/foo/notes.md": "local-notes" },
+      localKeys: ["dot-grokbuild/skills/foo/notes.md"],
       cloneChecksums: {
-        "dot-cursor/skills/foo/SKILL.md": "remote-skill",
-        "dot-cursor/skills/foo/notes.md": "remote-notes",
+        "dot-grokbuild/skills/foo/SKILL.md": "remote-skill",
+        "dot-grokbuild/skills/foo/notes.md": "remote-notes",
       },
     });
-    expect(deletionKeys).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    expect(deletionKeys).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
   });
 
   it("staged overlap: omitIntentionalDeletions strips the deletion from every channel", () => {
     const plan = {
       filesToWrite: [
         {
-          syncKey: "dot-cursor/skills/foo/SKILL.md",
+          syncKey: "dot-grokbuild/skills/foo/SKILL.md",
           absolutePath: "/tmp/foo/SKILL.md",
           content: Buffer.from("remote"),
         },
       ],
-      keysToDelete: ["dot-cursor/skills/foo/SKILL.md"],
-      skillReplace: ["dot-cursor/skills/foo"],
-      skillDeleteLocalOnly: ["dot-cursor/skills/foo"],
-      remoteChecksums: { "dot-cursor/skills/foo/SKILL.md": "remote-sum" },
+      keysToDelete: ["dot-grokbuild/skills/foo/SKILL.md"],
+      skillReplace: ["dot-grokbuild/skills/foo"],
+      skillDeleteLocalOnly: ["dot-grokbuild/skills/foo"],
+      remoteChecksums: { "dot-grokbuild/skills/foo/SKILL.md": "remote-sum" },
     };
-    const filtered = omitIntentionalDeletions(plan, ["dot-cursor/skills/foo/SKILL.md"]);
+    const filtered = omitIntentionalDeletions(plan, ["dot-grokbuild/skills/foo/SKILL.md"]);
     expect(filtered.filesToWrite).toEqual([]);
     expect(filtered.keysToDelete).toEqual([]);
     expect(filtered.skillReplace).toEqual([]);

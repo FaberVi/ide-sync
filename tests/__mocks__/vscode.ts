@@ -119,7 +119,7 @@ const mockConfigDefaults: Record<string, unknown> = {
   "schedule.intervalMin": 30,
   "destination.repo": "",
   "destination.branch": "main",
-  "destination.path": "cursor-sync",
+  "destination.path": "ide-sync",
   "mcp.syncEnabled": true,
 };
 

@@ -16,6 +16,8 @@ function checksumOf(
 }
 
 const LEGACY_CHAT_CHECKSUM_KEYS = new Set([
+  "dot-grokbuild/cursor-chat.json",
+  "dot-grokbuild/chat-bundles.json",
   "dot-cursor/cursor-chat.json",
   "dot-cursor/chat-bundles.json",
 ]);

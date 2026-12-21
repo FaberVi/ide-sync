@@ -234,7 +234,7 @@ describe("executeSyncNow", () => {
       branch: "main",
       token: "ghp_test_token",
       preSha: "abc",
-      removedKeys: ["cursor-user/old.json"],
+      removedKeys: ["grokbuild-user/old.json"],
     });
     determineSyncActionMock.mockResolvedValue({ action: "pull" });
     executePullMock.mockResolvedValue(false);
@@ -243,7 +243,7 @@ describe("executeSyncNow", () => {
     expect(executePullMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        extraPendingDeletions: ["cursor-user/old.json"],
+        extraPendingDeletions: ["grokbuild-user/old.json"],
       })
     );
     expect(gitResetHardMock).toHaveBeenCalledWith("/tmp/clone", "abc");
@@ -259,7 +259,7 @@ describe("executeSyncNow", () => {
       branch: "main",
       token: "ghp_test_token",
       preSha: "a".repeat(40),
-      removedKeys: ["cursor-user/old.json"],
+      removedKeys: ["grokbuild-user/old.json"],
     });
     determineSyncActionMock.mockResolvedValue({ action: "pull" });
     executePullMock.mockImplementation(async () => {
@@ -511,7 +511,7 @@ describe("executeSyncNow", () => {
         branch: "main",
         token: "ghp_test_token",
         preSha: PRE_SHA,
-        removedKeys: ["cursor-user/old.json"],
+        removedKeys: ["grokbuild-user/old.json"],
       });
       determineSyncActionMock.mockResolvedValue({ action: "pull" });
       executePullMock.mockResolvedValue(true);
@@ -535,7 +535,7 @@ describe("executeSyncNow", () => {
         branch: "main",
         token: "ghp_test_token",
         preSha: PRE_SHA,
-        removedKeys: ["cursor-user/old.json"],
+        removedKeys: ["grokbuild-user/old.json"],
       });
       determineSyncActionMock.mockResolvedValue({ action: "pull" });
       executePullMock.mockResolvedValue(false);

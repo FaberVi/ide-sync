@@ -412,7 +412,7 @@ export async function collectSkillFileEntries(
       const relFile = path.relative(dotCursorRoot, absFile).split(path.sep).join("/");
       entries.push({
         absolutePath: absFile,
-        relativeSyncKey: `dot-cursor/${relFile}`,
+        relativeSyncKey: `dot-grokbuild/${relFile}`,
       });
     }
   }

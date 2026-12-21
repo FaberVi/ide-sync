@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
-import { __setAppName } from "./__mocks__/vscode.js";
+import { __setAppName, __setMockIdeConfig } from "./__mocks__/vscode.js";
 
 const gitIdentity = {
   GIT_AUTHOR_NAME: "Cursor Sync Test",
@@ -273,8 +273,8 @@ describe("git fast-forward clone", () => {
 
     await runGit({ args: ["init", "--bare", "-b", "main", bare] });
     await runGit({ args: ["clone", fileUrl(bare), origin] });
-    await fs.mkdir(path.join(origin, "dot-cursor", "skills", "foo"), { recursive: true });
-    await fs.writeFile(path.join(origin, "dot-cursor", "skills", "foo", "SKILL.md"), "skill");
+    await fs.mkdir(path.join(origin, "dot-grokbuild", "skills", "foo"), { recursive: true });
+    await fs.writeFile(path.join(origin, "dot-grokbuild", "skills", "foo", "SKILL.md"), "skill");
     await runGit({ args: ["add", "."], cwd: origin });
     await runGit({
       args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "skill"],
@@ -284,7 +284,7 @@ describe("git fast-forward clone", () => {
     await runGit({ args: ["push", "-u", "origin", "HEAD:main"], cwd: origin });
 
     await runGit({ args: ["clone", "-b", "main", fileUrl(bare), local] });
-    await fs.rm(path.join(local, "dot-cursor", "skills", "foo", "SKILL.md"));
+    await fs.rm(path.join(local, "dot-grokbuild", "skills", "foo", "SKILL.md"));
     await runGit({ args: ["add", "-A"], cwd: local });
     await runGit({
       args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "delete skill"],
@@ -292,8 +292,8 @@ describe("git fast-forward clone", () => {
       env: gitIdentity,
     });
 
-    await fs.mkdir(path.join(origin, "dot-cursor", "rules"), { recursive: true });
-    await fs.writeFile(path.join(origin, "dot-cursor", "rules", "keep.mdc"), "keep");
+    await fs.mkdir(path.join(origin, "dot-grokbuild", "rules"), { recursive: true });
+    await fs.writeFile(path.join(origin, "dot-grokbuild", "rules", "keep.mdc"), "keep");
     await runGit({ args: ["add", "."], cwd: origin });
     await runGit({
       args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "add rule"],
@@ -305,9 +305,9 @@ describe("git fast-forward clone", () => {
 
     await rebaseOntoOrigin(local, "main", { userName: "t", userEmail: "t@t" });
     await expect(
-      fs.access(path.join(local, "dot-cursor", "skills", "foo", "SKILL.md"))
+      fs.access(path.join(local, "dot-grokbuild", "skills", "foo", "SKILL.md"))
     ).rejects.toThrow();
-    expect(await fs.readFile(path.join(local, "dot-cursor", "rules", "keep.mdc"), "utf8")).toBe(
+    expect(await fs.readFile(path.join(local, "dot-grokbuild", "rules", "keep.mdc"), "utf8")).toBe(
       "keep"
     );
   });
@@ -328,11 +328,11 @@ describe("git fast-forward clone", () => {
 
       await runGit({ args: ["init", "--bare", "-b", "main", bare] });
       await runGit({ args: ["clone", fileUrl(bare), origin] });
-      await fs.mkdir(path.join(origin, "sync-data", "dot-cursor", "skills", "foo"), {
+      await fs.mkdir(path.join(origin, "sync-data", "dot-grokbuild", "skills", "foo"), {
         recursive: true,
       });
       await fs.writeFile(
-        path.join(origin, "sync-data", "dot-cursor", "skills", "foo", "SKILL.md"),
+        path.join(origin, "sync-data", "dot-grokbuild", "skills", "foo", "SKILL.md"),
         "skill"
       );
       await fs.writeFile(
@@ -351,7 +351,7 @@ describe("git fast-forward clone", () => {
       const baseSha = await gitRevParse(local, "HEAD");
 
       // Origin updates manifest.json and also deletes the same skill file
-      await fs.rm(path.join(origin, "sync-data", "dot-cursor", "skills", "foo", "SKILL.md"));
+      await fs.rm(path.join(origin, "sync-data", "dot-grokbuild", "skills", "foo", "SKILL.md"));
       await fs.writeFile(
         path.join(origin, "sync-data", "manifest.json"),
         JSON.stringify({ schemaVersion: 1, createdAt: "t2", files: {} })
@@ -379,7 +379,7 @@ describe("git fast-forward clone", () => {
       vi.spyOn(extensions, "ensureExtensionsJsonOnDisk").mockResolvedValue(undefined);
       vi.spyOn(syncCopy, "hashCursorSyncFiles").mockResolvedValue({});
       vi.spyOn(syncCopy, "hashCloneSyncFiles").mockResolvedValue({
-        "dot-cursor/skills/foo/SKILL.md": "hash1",
+        "dot-grokbuild/skills/foo/SKILL.md": "hash1",
       });
 
       const res = await stageDeletionsAndRebase(
@@ -561,6 +561,7 @@ describe("cloneHasOnlyPublishedCommits", () => {
 
   afterEach(async () => {
     __setAppName("Cursor");
+    __setMockIdeConfig({});
     if (tmp) {
       await fs.rm(tmp, { recursive: true, force: true });
       tmp = "";
@@ -655,7 +656,7 @@ describe("cloneHasOnlyPublishedCommits", () => {
   );
 
   it.skipIf(!gitAvailable())(
-    "does not adopt when origin/main still exists",
+    "does not adopt when origin/main still exists and is the default branch",
     async () => {
       const { runGit } = await import("../src/git-cli.js");
       tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-keep-main-"));
@@ -668,6 +669,9 @@ describe("cloneHasOnlyPublishedCommits", () => {
       await runGit({ args: ["clone", fileUrl(bare), seed] });
       await commitFile(runGit, seed, "readme.txt", "main", "on main");
       await runGit({ args: ["push", "-u", "origin", "HEAD:main"], cwd: seed });
+      await runGit({ args: ["checkout", "-B", "grok-build"], cwd: seed });
+      await commitFile(runGit, seed, "host.txt", "host", "on grok-build");
+      await runGit({ args: ["push", "origin", "HEAD:grok-build"], cwd: seed });
       await runGit({ args: ["clone", fileUrl(bare), clone] });
       await runGit({ args: ["fetch", "origin"], cwd: clone });
       const ctx = mockContext(storage);
@@ -684,7 +688,305 @@ describe("cloneHasOnlyPublishedCommits", () => {
   );
 
   it.skipIf(!gitAvailable())(
-    "does not adopt when the clone has unpublished commits",
+    "adopts grok-build when a leftover origin/main exists but the default branch is grok-build",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-leftover-main-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "host", "on grok-build");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["checkout", "-B", "main"], cwd: seed });
+      await commitFile(runGit, seed, "virgin.txt", "virgin", "recreated main");
+      await runGit({ args: ["push", "origin", "HEAD:main"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      await runGit({ args: ["fetch", "origin"], cwd: clone });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone } = await import("../src/sync-clone.js");
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "cursor-sync",
+      });
+      expect(adopted.branch).toBe("grok-build");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBe("fabervi/ide-sync-data");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "adopts grok-build from ls-remote when origin/HEAD is missing and leftover main exists",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-no-head-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "host", "on grok-build");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["checkout", "-B", "main"], cwd: seed });
+      await commitFile(runGit, seed, "virgin.txt", "virgin", "recreated main");
+      await runGit({ args: ["push", "origin", "HEAD:main"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      await runGit({ args: ["fetch", "origin"], cwd: clone });
+      await runGit({ args: ["remote", "set-head", "origin", "-d"], cwd: clone });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone } = await import("../src/sync-clone.js");
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "cursor-sync",
+      });
+      expect(adopted.branch).toBe("grok-build");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "promotes a legacy sync-data folder to ide-sync",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-discover-path-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await fs.mkdir(path.join(seed, "sync-data"), { recursive: true });
+      await fs.writeFile(
+        path.join(seed, "sync-data", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await runGit({ args: ["add", "sync-data/manifest.json"], cwd: seed });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "sync-data"],
+        cwd: seed,
+      });
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      const { maybeDiscoverDestinationPath } = await import("../src/sync-clone.js");
+      const discovered = await maybeDiscoverDestinationPath(clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "grok-build",
+        basePath: "ide-sync",
+      });
+      expect(discovered.basePath).toBe("ide-sync");
+      await fs.access(path.join(clone, "ide-sync", "manifest.json"));
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "still promotes legacy folders when destination.path was set locally",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-keep-path-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await fs.mkdir(path.join(seed, "sync-data"), { recursive: true });
+      await fs.writeFile(
+        path.join(seed, "sync-data", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await runGit({ args: ["add", "sync-data/manifest.json"], cwd: seed });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "sync-data"],
+        cwd: seed,
+      });
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      __setMockIdeConfig({ "destination.path": "cursor-sync" });
+      const { maybeDiscoverDestinationPath } = await import("../src/sync-clone.js");
+      const discovered = await maybeDiscoverDestinationPath(clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "grok-build",
+        basePath: "ide-sync",
+      });
+      expect(discovered.basePath).toBe("ide-sync");
+      await fs.access(path.join(clone, "ide-sync", "manifest.json"));
+      await expect(fs.access(path.join(clone, "sync-data"))).rejects.toThrow();
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "merges a rich legacy folder into a stub ide-sync and keeps unique files",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-merge-legacy-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await fs.mkdir(path.join(seed, "ide-sync"), { recursive: true });
+      await fs.mkdir(path.join(seed, "cursor-sync", "cursor-user"), { recursive: true });
+      await fs.writeFile(
+        path.join(seed, "ide-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "grokbuild", files: {} })
+      );
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "cursor-user", "settings.json"),
+        '{"only":"legacy"}'
+      );
+      await runGit({ args: ["add", "-A"], cwd: seed });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "mixed"],
+        cwd: seed,
+      });
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      const { maybeDiscoverDestinationPath } = await import("../src/sync-clone.js");
+      await maybeDiscoverDestinationPath(clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "grok-build",
+        basePath: "ide-sync",
+      });
+      expect(
+        await fs.readFile(
+          path.join(clone, "ide-sync", "grokbuild-user", "settings.json"),
+          "utf8"
+        )
+      ).toBe('{"only":"legacy"}');
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "re-promotes ide-sync after reset undoes an uncommitted rename",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-reset-promote-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await fs.mkdir(path.join(seed, "cursor-sync"), { recursive: true });
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await runGit({ args: ["add", "-A"], cwd: seed });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "legacy"],
+        cwd: seed,
+      });
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      const {
+        maybeDiscoverDestinationPath,
+        rediscoverCloneLayout,
+        resetCloneWorktree,
+      } = await import("../src/sync-clone.js");
+      const identity = {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "grok-build",
+        basePath: "ide-sync",
+      };
+      await maybeDiscoverDestinationPath(clone, identity);
+      await resetCloneWorktree(clone);
+      await expect(fs.access(path.join(clone, "ide-sync", "manifest.json"))).rejects.toThrow();
+      await rediscoverCloneLayout(clone, identity);
+      await fs.access(path.join(clone, "ide-sync", "manifest.json"));
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "commits a canonical-only clone without missing legacy pathspecs",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-commit-canon-"));
+      const clone = path.join(tmp, "clone");
+      await fs.mkdir(clone, { recursive: true });
+      await runGit({ args: ["init", "-b", "grok-build"], cwd: clone });
+      await fs.mkdir(path.join(clone, "ide-sync"), { recursive: true });
+      await fs.writeFile(
+        path.join(clone, "ide-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "grokbuild", files: {} })
+      );
+      await runGit({ args: ["add", "-A"], cwd: clone });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "init"],
+        cwd: clone,
+      });
+      await fs.writeFile(
+        path.join(clone, "ide-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "grokbuild", files: { a: 1 } })
+      );
+      const { commitCloneChanges } = await import("../src/sync-clone.js");
+      await expect(
+        commitCloneChanges({
+          clonePath: clone,
+          basePath: "ide-sync",
+          userName: "t",
+          userEmail: "t@t",
+        })
+      ).resolves.toBe(true);
+    }
+  );
+
+  it.skipIf(!gitAvailable()).each([
+    { appName: "Devin Desktop", hostBranch: "devin" },
+    { appName: "Antigravity IDE", hostBranch: "antigravity" },
+  ] as const)(
+    "adopts $hostBranch when leftover origin/main exists and the default is already a fleet branch",
+    async ({ appName, hostBranch }) => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), `ide-sync-leftover-${hostBranch}-`));
+      __setAppName(appName);
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "host", "on grok-build");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["checkout", "-B", hostBranch], cwd: seed });
+      await commitFile(runGit, seed, "host.txt", hostBranch, `on ${hostBranch}`);
+      await runGit({ args: ["push", "origin", `HEAD:${hostBranch}`], cwd: seed });
+      await runGit({ args: ["checkout", "-B", "main"], cwd: seed });
+      await commitFile(runGit, seed, "virgin.txt", "virgin", "recreated main");
+      await runGit({ args: ["push", "origin", "HEAD:main"], cwd: seed });
+      await runGit({
+        args: ["symbolic-ref", "HEAD", "refs/heads/grok-build"],
+        cwd: bare,
+      });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      await runGit({ args: ["fetch", "origin"], cwd: clone });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone } = await import("../src/sync-clone.js");
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "ide-sync",
+      });
+      expect(adopted.branch).toBe(hostBranch);
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "adopts the host branch even when the clone has unpublished commits",
     async () => {
       const { runGit } = await import("../src/git-cli.js");
       tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-unpub-main-"));
@@ -700,8 +1002,8 @@ describe("cloneHasOnlyPublishedCommits", () => {
         branch: "main",
         basePath: "sync-data",
       });
-      expect(adopted.branch).toBe("main");
-      expect(ctx.globalState.get("mainBranchMigratedFor")).toBeUndefined();
+      expect(adopted.branch).toBe("grok-build");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBe("fabervi/ide-sync-data");
     }
   );
 

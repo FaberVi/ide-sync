@@ -1,5 +1,4 @@
 import * as vscode from "vscode";
-import { detectSyncHost } from "./host-kind.js";
 
 type Inspected<T> = {
   defaultValue?: T;
@@ -35,26 +34,49 @@ function inspectConfig<T>(section: string, key: string): Inspected<T> | undefine
 /**
  * User value of `ideSync.<key>`, then user value of `cursorSync.<key>`, then the
  * contributed default. `get()` cannot tell an unset key from the package default.
- * Devin uses `devin-sync` only when `destination.path` has no user value.
+ * Every host uses `ide-sync` as the repository folder.
  * Callers whose configuration object has no `inspect` keep the `get()` result.
  */
 function isBlankDestinationPath(value: unknown): boolean {
   return typeof value === "string" && value.trim() === "";
 }
 
-/** Host default for destination.path, or undefined on the cursor host. */
-export function hostDefaultDestinationPath(): string | undefined {
-  const host = detectSyncHost(vscode.env.appName ?? "");
-  if (host === "devin") {
-    return "devin-sync";
+/** True when the user (or a leftover cursorSync alias) set destination.path. */
+export function hasExplicitDestinationPath(): boolean {
+  const ide = inspectConfig<string>("ideSync", "destination.path");
+  const fromIde = userValue(ide);
+  if (fromIde !== undefined && !isBlankDestinationPath(fromIde)) {
+    return true;
   }
-  if (host === "antigravity") {
-    return "antigravity-sync";
+  const legacy = inspectConfig<string>("cursorSync", "destination.path");
+  const fromLegacy = userValue(legacy);
+  return fromLegacy !== undefined && !isBlankDestinationPath(fromLegacy);
+}
+
+/** Canonical repository folder for every host. */
+export function hostDefaultDestinationPath(): string {
+  return "ide-sync";
+}
+
+/** Leftover user destination.path, if any. Runtime reads always use ide-sync. */
+export function readSavedDestinationPath(): string | undefined {
+  const ide = inspectConfig<string>("ideSync", "destination.path");
+  const fromIde = userValue(ide);
+  if (typeof fromIde === "string" && !isBlankDestinationPath(fromIde)) {
+    return fromIde.trim();
+  }
+  const legacy = inspectConfig<string>("cursorSync", "destination.path");
+  const fromLegacy = userValue(legacy);
+  if (typeof fromLegacy === "string" && !isBlankDestinationPath(fromLegacy)) {
+    return fromLegacy.trim();
   }
   return undefined;
 }
 
 export function readSyncSetting<T>(key: string): T | undefined {
+  if (key === "destination.path") {
+    return hostDefaultDestinationPath() as T;
+  }
   const ide = inspectConfig<T>("ideSync", key);
   const fromIde = userValue(ide);
   // A blank destination.path user value counts as unset, not as a folder
@@ -71,12 +93,7 @@ export function readSyncSetting<T>(key: string): T | undefined {
     return fromLegacy;
   }
   if (key === "destination.path") {
-    // No inspect available (fallback configurations) must still get the
-    // host default, not the contributed cursor-sync default.
-    const hostDefault = hostDefaultDestinationPath();
-    if (hostDefault !== undefined) {
-      return hostDefault as T;
-    }
+    return hostDefaultDestinationPath() as T;
   }
   if (ide?.defaultValue !== undefined) {
     return ide.defaultValue;
@@ -125,14 +142,10 @@ export function getSyncConfiguration(): vscode.WorkspaceConfiguration {
             return legacyInspect;
           }
           if (key === "destination.path") {
-            // Keep inspect().defaultValue consistent with get(): host-aware.
-            const hostDefault = hostDefaultDestinationPath();
-            if (hostDefault !== undefined) {
-              return {
-                ...(ideInspect ?? {}),
-                defaultValue: hostDefault as T,
-              };
-            }
+            return {
+              ...(ideInspect ?? {}),
+              defaultValue: hostDefaultDestinationPath() as T,
+            };
           }
           return ideInspect ?? legacyInspect;
         };

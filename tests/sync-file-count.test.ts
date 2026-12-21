@@ -140,7 +140,7 @@ describe("countFilesAsNextPushWould", () => {
 
     const clone = path.join(tmp, "clone");
     await writeText(
-      path.join(clone, "cursor-sync", "dot-cursor", "skills", "demo", "SKILL.md"),
+      path.join(clone, "cursor-sync", "dot-grokbuild", "skills", "demo", "SKILL.md"),
       "# from clone"
     );
 
@@ -157,12 +157,12 @@ describe("countFilesAsNextPushWould", () => {
     await runPushPresteps(clone, "cursor-sync");
     const enumerated = await enumerateActiveHostFiles();
     const keys = enumerated.map((entry) => entry.relativeSyncKey);
-    expect(keys).toContain("cursor-user/vsix/acme.demo-1.2.3.vsix");
-    expect(keys).toContain("dot-cursor/skills/demo/SKILL.md");
-    expect(keys).toContain("dot-cursor/skills/live/extra.md");
+    expect(keys).toContain("grokbuild-user/vsix/acme.demo-1.2.3.vsix");
+    expect(keys).toContain("dot-grokbuild/skills/demo/SKILL.md");
+    expect(keys).toContain("dot-grokbuild/skills/live/extra.md");
     expect(keys.some((key) => key.endsWith("/orphan.md"))).toBe(true);
     expect(keys.some((key) => key.includes("skill-snapshot"))).toBe(false);
-    expect(keys).not.toContain("dot-cursor/mcp.json");
+    expect(keys).not.toContain("dot-grokbuild/mcp.json");
     expect(predicted).toBe(enumerated.length);
   });
 

@@ -13,15 +13,19 @@ import {
 } from "./git-cli.js";
 import { throwIfAborted } from "./sync-abort.js";
 import {
+  ALL_HOST_BRANCHES,
   DEFAULT_REPO_BASE_PATH,
   DEFAULT_REPO_BRANCH,
+  LEGACY_REPO_BASE_PATHS,
   cloneIdentityKey,
   effectiveSyncBranch,
   hostSyncBranch,
   parseOwnerRepo,
   readDestinationSettings,
   repoIdentityId,
+  normalizeBasePath,
 } from "./remote/destination.js";
+import { readSavedDestinationPath } from "./ide-config.js";
 import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { repairUnrelatedBranchIfPreserved } from "./sync-branch-repair.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
@@ -130,8 +134,15 @@ async function configureCloneLocal(clonePath: string): Promise<void> {
   await runGit({ args: ["config", "core.autocrlf", "false"], cwd: clonePath });
 }
 
-async function setSparseCheckout(clonePath: string, basePath: string): Promise<void> {
-  await runGit({ args: ["sparse-checkout", "set", "--cone", basePath], cwd: clonePath });
+async function setSparseCheckout(
+  clonePath: string,
+  basePath: string | readonly string[]
+): Promise<void> {
+  const paths = typeof basePath === "string" ? [basePath] : [...basePath];
+  await runGit({
+    args: ["sparse-checkout", "set", "--cone", ...paths],
+    cwd: clonePath,
+  });
 }
 
 async function originUrl(clonePath: string): Promise<string | undefined> {
@@ -425,21 +436,64 @@ export async function resetHardToOrigin(
   await gitCleanFd(clonePath);
 }
 
+async function originDefaultBranch(clonePath: string): Promise<string | undefined> {
+  try {
+    const result = await runGit({
+      args: ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+      cwd: clonePath,
+    });
+    const short = result.stdout.trim();
+    return short.startsWith("origin/") ? short.slice("origin/".length) : short;
+  } catch {
+    return undefined;
+  }
+}
+
+async function remoteDefaultBranch(
+  clonePath: string,
+  pat?: string
+): Promise<string | undefined> {
+  try {
+    const result = await runGit({
+      args: ["ls-remote", "--symref", "origin", "HEAD"],
+      cwd: clonePath,
+      pat,
+    });
+    const match = /^ref:\s+refs\/heads\/(\S+)\s+HEAD/m.exec(result.stdout);
+    if (match?.[1]) {
+      return match[1];
+    }
+  } catch {
+    // Fall back to the local origin/HEAD ref written by clone.
+  }
+  return originDefaultBranch(clonePath);
+}
+
+function isFleetHostBranch(branch: string): boolean {
+  return (ALL_HOST_BRANCHES as readonly string[]).includes(branch);
+}
+
+/** Exported for tests and the push/pull guards. */
+export async function readOriginDefaultBranch(
+  clonePath: string,
+  pat?: string
+): Promise<string | undefined> {
+  return remoteDefaultBranch(clonePath, pat);
+}
+
 /**
- * A new machine still has destination.branch = main (and no migration flag),
- * but GitHub already deleted main. After fetch, origin/main is missing while
- * origin/<host> exists — adopt that host branch so Reset to Remote does not
- * `git reset` a missing ref. Persists the same migration flag Push uses.
+ * A new machine still has destination.branch = main (and no migration flag).
+ * Adopt this IDE's host branch when origin/main is gone, or when GitHub's
+ * default is already a host branch and a leftover/recreated main is not the
+ * fleet branch. Persists the same migration flag Push uses.
  */
 export async function maybeAdoptHostBranchWhenMainGone(
   context: vscode.ExtensionContext,
   clonePath: string,
-  identity: RepoIdentity
+  identity: RepoIdentity,
+  pat?: string
 ): Promise<RepoIdentity> {
   if (identity.branch !== DEFAULT_REPO_BRANCH) {
-    return identity;
-  }
-  if (await refExists(clonePath, `refs/remotes/origin/${identity.branch}`)) {
     return identity;
   }
   const hostBranch = hostSyncBranch();
@@ -451,21 +505,304 @@ export async function maybeAdoptHostBranchWhenMainGone(
   if (!(await refExists(clonePath, `refs/remotes/origin/${hostBranch}`))) {
     return identity;
   }
+  const mainExists = await refExists(
+    clonePath,
+    `refs/remotes/origin/${identity.branch}`
+  );
+  if (mainExists) {
+    const remoteDefault = await remoteDefaultBranch(clonePath, pat);
+    if (!remoteDefault) {
+      if (await anyFleetHostBranchExists(clonePath)) {
+        throw new Error(
+          `This repository already publishes ${hostBranch}, not ${DEFAULT_REPO_BRANCH}.`
+        );
+      }
+      return identity;
+    }
+    if (remoteDefault === DEFAULT_REPO_BRANCH) {
+      return identity;
+    }
+    if (!isFleetHostBranch(remoteDefault)) {
+      return identity;
+    }
+  }
   const repoId = repoIdentityId(identity.owner, identity.repo);
   const { cloneHasOnlyPublishedCommits, rememberMigration } = await import(
     "./migrate-host-branch.js"
   );
   if (!(await cloneHasOnlyPublishedCommits(clonePath))) {
+    // Adoption here only retargets identity and checks out the host branch.
+    // It does not reclone, so unpublished local commits stay on their branch
+    // and a later Push can publish them on the host branch.
     getLogger().appendLine(
-      `[${new Date().toISOString()}] origin/${identity.branch} is gone but the clone has unpublished commits; not adopting ${hostBranch}`
+      `[${new Date().toISOString()}] adopting ${hostBranch} with unpublished clone commits kept on their current branch`
     );
-    return identity;
   }
   await rememberMigration(context, repoId, hostBranch);
   getLogger().appendLine(
-    `[${new Date().toISOString()}] origin/${identity.branch} is gone; adopting host branch ${hostBranch}`
+    `[${new Date().toISOString()}] adopting host branch ${hostBranch} (origin/${identity.branch} is ${mainExists ? "a leftover default" : "gone"})`
   );
   return { ...identity, branch: hostBranch };
+}
+
+async function cloneHasManifest(
+  clonePath: string,
+  basePath: string
+): Promise<boolean> {
+  try {
+    await runGit({
+      args: ["cat-file", "-e", `HEAD:${basePath}/manifest.json`],
+      cwd: clonePath,
+    });
+    return true;
+  } catch (err) {
+    if (isMissingGitPath(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+function isMissingGitPath(err: unknown): boolean {
+  if (!(err instanceof GitError)) {
+    return false;
+  }
+  const text = `${err.stderr}\n${err.message}`;
+  return (
+    err.code === 1 ||
+    /does not exist|exists on disk, but not in|bad file|invalid object name/i.test(
+      text
+    )
+  );
+}
+
+async function worktreeHasManifest(
+  clonePath: string,
+  basePath: string
+): Promise<boolean> {
+  try {
+    await fs.access(path.join(clonePath, basePath, "manifest.json"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function mergeMissingTree(from: string, to: string): Promise<void> {
+  await fs.mkdir(to, { recursive: true });
+  const entries = await fs.readdir(from, { withFileTypes: true });
+  for (const entry of entries) {
+    const src = path.join(from, entry.name);
+    const dest = path.join(to, entry.name);
+    if (entry.isDirectory()) {
+      await mergeMissingTree(src, dest);
+      continue;
+    }
+    if (!entry.isFile()) {
+      continue;
+    }
+    try {
+      await fs.access(dest);
+    } catch {
+      await fs.copyFile(src, dest);
+    }
+  }
+}
+
+async function pathTrackedOrPresent(
+  clonePath: string,
+  relPath: string
+): Promise<boolean> {
+  if (await dirExists(path.join(clonePath, relPath))) {
+    return true;
+  }
+  try {
+    const listed = await runGit({
+      args: ["ls-files", "--", relPath],
+      cwd: clonePath,
+    });
+    if (listed.stdout.trim()) {
+      return true;
+    }
+  } catch {
+    // Fall through to HEAD.
+  }
+  try {
+    await runGit({
+      args: ["cat-file", "-e", `HEAD:${relPath}`],
+      cwd: clonePath,
+    });
+    return true;
+  } catch (err) {
+    if (isMissingGitPath(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function existingCloneStagePaths(
+  clonePath: string,
+  candidates: readonly string[]
+): Promise<string[]> {
+  const present: string[] = [];
+  for (const candidate of candidates) {
+    if (await pathTrackedOrPresent(clonePath, candidate)) {
+      present.push(candidate);
+    }
+  }
+  return present;
+}
+
+async function anyFleetHostBranchExists(clonePath: string): Promise<boolean> {
+  for (const branch of ALL_HOST_BRANCHES) {
+    if (await refExists(clonePath, `refs/remotes/origin/${branch}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function originHasFleetHostBranch(
+  clonePath: string
+): Promise<boolean> {
+  return anyFleetHostBranchExists(clonePath);
+}
+
+function isSafeRepoFolderName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    name !== "." &&
+    name !== ".." &&
+    name !== ".git"
+  );
+}
+
+async function legacyFoldersToPromote(clonePath: string): Promise<string[]> {
+  const names = new Set<string>(LEGACY_REPO_BASE_PATHS);
+  const saved = readSavedDestinationPath();
+  if (saved) {
+    const normalized = normalizeBasePath(saved);
+    if (
+      isSafeRepoFolderName(normalized) &&
+      normalized !== DEFAULT_REPO_BASE_PATH
+    ) {
+      names.add(normalized);
+    }
+  }
+  const found: string[] = [];
+  for (const name of names) {
+    if (
+      (await cloneHasManifest(clonePath, name)) ||
+      (await worktreeHasManifest(clonePath, name))
+    ) {
+      found.push(name);
+    }
+  }
+  return found;
+}
+
+/**
+ * Every host branch publishes `ide-sync/`. If this clone still has a legacy
+ * folder (`sync-data`, `cursor-sync`, `devin-sync`, `antigravity-sync`),
+ * merge it into `ide-sync` so the next Push writes the uniform layout.
+ */
+export async function maybeDiscoverDestinationPath(
+  clonePath: string,
+  identity: RepoIdentity
+): Promise<RepoIdentity> {
+  const canonical = DEFAULT_REPO_BASE_PATH;
+  const legacyFolders = await legacyFoldersToPromote(clonePath);
+  const cone = [canonical, ...legacyFolders, ...LEGACY_REPO_BASE_PATHS];
+  await setSparseCheckout(clonePath, [...new Set(cone)]);
+  const canonicalAbs = path.join(clonePath, canonical);
+  const canonicalReady =
+    (await cloneHasManifest(clonePath, canonical)) ||
+    (await worktreeHasManifest(clonePath, canonical)) ||
+    (await dirExists(canonicalAbs));
+  if (!canonicalReady && legacyFolders.length === 1) {
+    const only = legacyFolders[0]!;
+    await fs.rename(path.join(clonePath, only), canonicalAbs);
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] promoted legacy sync folder ${only} to ${canonical}`
+    );
+  } else {
+    await fs.mkdir(canonicalAbs, { recursive: true });
+    for (const legacy of legacyFolders) {
+      const from = path.join(clonePath, legacy);
+      if (!(await dirExists(from))) {
+        continue;
+      }
+      await mergeMissingTree(from, canonicalAbs);
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] merged legacy sync folder ${legacy} into ${canonical}`
+      );
+    }
+  }
+  for (const legacy of new Set([...legacyFolders, ...LEGACY_REPO_BASE_PATHS])) {
+    await fs.rm(path.join(clonePath, legacy), { recursive: true, force: true });
+  }
+  await promoteLegacyGrokBuildPrefixes(clonePath, canonical);
+  return { ...identity, basePath: canonical };
+}
+
+export async function rediscoverCloneLayout(
+  clonePath: string,
+  identity: RepoIdentity
+): Promise<RepoIdentity> {
+  return maybeDiscoverDestinationPath(clonePath, identity);
+}
+
+async function promoteLegacyGrokBuildPrefixes(
+  clonePath: string,
+  basePath: string
+): Promise<void> {
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ["cursor-user", "grokbuild-user"],
+    ["dot-cursor", "dot-grokbuild"],
+  ];
+  for (const [legacy, canonical] of pairs) {
+    const from = path.join(clonePath, basePath, legacy);
+    const to = path.join(clonePath, basePath, canonical);
+    try {
+      await fs.access(from);
+    } catch {
+      continue;
+    }
+    if (await dirExists(to)) {
+      await mergeMissingTree(from, to);
+      await fs.rm(from, { recursive: true, force: true });
+    } else {
+      await fs.rename(from, to);
+    }
+  }
+}
+
+async function assertHostBranchAdopted(
+  clonePath: string,
+  identity: RepoIdentity,
+  pat?: string
+): Promise<void> {
+  if (identity.branch !== DEFAULT_REPO_BRANCH) {
+    return;
+  }
+  const remoteDefault = await remoteDefaultBranch(clonePath, pat);
+  if (!remoteDefault && (await anyFleetHostBranchExists(clonePath))) {
+    throw new Error(
+      `This repository already publishes ${hostSyncBranch()}, not ${DEFAULT_REPO_BRANCH}.`
+    );
+  }
+  if (
+    remoteDefault &&
+    remoteDefault !== DEFAULT_REPO_BRANCH &&
+    isFleetHostBranch(remoteDefault)
+  ) {
+    throw new Error(
+      `This repository already publishes ${hostSyncBranch()}, not ${DEFAULT_REPO_BRANCH}.`
+    );
+  }
 }
 
 export async function hasNestedSyncFiles(
@@ -606,10 +943,21 @@ export async function ensureSyncClone(
     }
     await cloneNonEmpty(clonePath, identity, pat);
     const requestedBranch = identity.branch;
-    identity = await maybeAdoptHostBranchWhenMainGone(context, clonePath, identity);
+    identity = await maybeAdoptHostBranchWhenMainGone(
+      context,
+      clonePath,
+      identity,
+      pat
+    );
     if (identity.branch !== requestedBranch) {
       await checkoutBranch(clonePath, identity.branch, pat);
     }
+    identity = await maybeDiscoverDestinationPath(clonePath, identity);
+    await setSparseCheckout(clonePath, [
+      identity.basePath,
+      ...LEGACY_REPO_BASE_PATHS,
+    ]);
+    await assertHostBranchAdopted(clonePath, identity, pat);
     await clearCompletedFileSyncOnIdentityChange(context, identity);
     return { clonePath, identity, empty: false };
   }
@@ -621,9 +969,19 @@ export async function ensureSyncClone(
   }
 
   await fetchOrigin(clonePath, pat);
-  identity = await maybeAdoptHostBranchWhenMainGone(context, clonePath, identity);
-  await setSparseCheckout(clonePath, identity.basePath);
+  identity = await maybeAdoptHostBranchWhenMainGone(
+    context,
+    clonePath,
+    identity,
+    pat
+  );
   await checkoutBranch(clonePath, identity.branch, pat);
+  identity = await maybeDiscoverDestinationPath(clonePath, identity);
+  await setSparseCheckout(clonePath, [
+    identity.basePath,
+    ...LEGACY_REPO_BASE_PATHS,
+  ]);
+  await assertHostBranchAdopted(clonePath, identity, pat);
   await clearCompletedFileSyncOnIdentityChange(context, identity);
   return { clonePath, identity, empty: false };
 }
@@ -636,12 +994,19 @@ export async function commitCloneChanges(options: {
 }): Promise<boolean> {
   assertGitIdentity(options);
   throwIfAborted();
+  const stagedPaths = await existingCloneStagePaths(options.clonePath, [
+    options.basePath,
+    ...LEGACY_REPO_BASE_PATHS,
+  ]);
+  if (stagedPaths.length === 0) {
+    return false;
+  }
   await runGit({
-    args: ["add", "-A", "--", options.basePath],
+    args: ["add", "-A", "--sparse", "--", ...stagedPaths],
     cwd: options.clonePath,
   });
   const status = await runGit({
-    args: ["status", "--porcelain", "--", options.basePath],
+    args: ["status", "--porcelain", "--", ...stagedPaths],
     cwd: options.clonePath,
   });
   if (!status.stdout.trim()) {

@@ -61,18 +61,18 @@ describe("renderSyncConfirmHtml", () => {
   const incoming = {
     subjects: ["ide-sync: sync from VincenzoMSI"],
     incomingSyncKeys: [
-      "cursor-user/extensions.json",
-      "dot-cursor/agents/plan-reviewer.md",
-      "dot-cursor/agents/post-task-reviewer.md",
-      "dot-cursor/agents/precise-image-generator.md",
-      "dot-cursor/rules/coding-principles.mdc",
-      "dot-cursor/rules/direttive-core.mdc",
-      "dot-cursor/rules/post-task-review.mdc",
-      "dot-cursor/skills/fhub-adversarial-review-workspace/SKILL.md",
-      "dot-cursor/skills/extra-one.md",
-      "dot-cursor/skills/extra-two.md",
-      "dot-cursor/skills/extra-three.md",
-      "dot-cursor/skills/extra-four.md",
+      "grokbuild-user/extensions.json",
+      "dot-grokbuild/agents/plan-reviewer.md",
+      "dot-grokbuild/agents/post-task-reviewer.md",
+      "dot-grokbuild/agents/precise-image-generator.md",
+      "dot-grokbuild/rules/coding-principles.mdc",
+      "dot-grokbuild/rules/direttive-core.mdc",
+      "dot-grokbuild/rules/post-task-review.mdc",
+      "dot-grokbuild/skills/fhub-adversarial-review-workspace/SKILL.md",
+      "dot-grokbuild/skills/extra-one.md",
+      "dot-grokbuild/skills/extra-two.md",
+      "dot-grokbuild/skills/extra-three.md",
+      "dot-grokbuild/skills/extra-four.md",
     ],
     incomingDisplayNames: ["foo"],
   };
@@ -81,8 +81,8 @@ describe("renderSyncConfirmHtml", () => {
     const model = buildSyncConfirmModel({
       mode: "syncNow",
       incoming,
-      localOnlyKeys: ["dot-cursor/skills/precise-image-gen/SKILL.md"],
-      conflictKeys: ["cursor-user/settings.json"],
+      localOnlyKeys: ["dot-grokbuild/skills/precise-image-gen/SKILL.md"],
+      conflictKeys: ["grokbuild-user/settings.json"],
       n: 68,
       m: 0,
     });
@@ -106,7 +106,7 @@ describe("renderSyncConfirmHtml", () => {
     expect(html).toContain("extra-four.md");
     expect(html).toContain("precise-image-gen");
     expect(html).toContain("settings.json");
-    expect(html).toContain('data-sync-key="cursor-user/settings.json"');
+    expect(html).toContain('data-sync-key="grokbuild-user/settings.json"');
     expect(html).toContain('role="button"');
     expect(html).toContain('id="proceed"');
     expect(html).not.toContain('id="proceed" disabled');
@@ -124,10 +124,10 @@ describe("renderSyncConfirmHtml", () => {
           incomingDisplayNames: [],
         },
         deleteKeys: [
-          "dot-cursor/skills/bar/SKILL.md",
-          "cursor-user/extensions.json",
+          "dot-grokbuild/skills/bar/SKILL.md",
+          "grokbuild-user/extensions.json",
         ],
-        localOnlyKeys: ["dot-cursor/skills/bar/SKILL.md"],
+        localOnlyKeys: ["dot-grokbuild/skills/bar/SKILL.md"],
         n: 2,
         m: 2,
         k: 3,
@@ -153,10 +153,10 @@ describe("renderSyncConfirmHtml", () => {
         mode: "pullMirror",
         incoming: emptyIncoming(),
         writeKeys: [
-          "dot-cursor/skills/fhub-skill-forge/SKILL.md",
-          "cursor-user/settings.json",
+          "dot-grokbuild/skills/fhub-skill-forge/SKILL.md",
+          "grokbuild-user/settings.json",
         ],
-        localOnlyKeys: ["dot-cursor/skills/fhub-adversarial-review/SKILL.md"],
+        localOnlyKeys: ["dot-grokbuild/skills/fhub-adversarial-review/SKILL.md"],
         n: 2,
         m: 0,
       }),
@@ -180,7 +180,7 @@ describe("renderSyncConfirmHtml", () => {
       model: buildSyncConfirmModel({
         mode: "syncNow",
         incoming: emptyIncoming(),
-        intentionalDeletionKeys: ["dot-cursor/rules/old.mdc"],
+        intentionalDeletionKeys: ["dot-grokbuild/rules/old.mdc"],
         n: 0,
         m: 0,
       }),

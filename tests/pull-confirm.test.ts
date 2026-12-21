@@ -12,11 +12,17 @@ import {
 describe("cloneDiffPathToSyncKey", () => {
   it("maps nested clone paths under basePath", () => {
     expect(
-      cloneDiffPathToSyncKey("cursor-sync/dot-cursor/skills/foo/SKILL.md", "cursor-sync")
-    ).toBe("dot-cursor/skills/foo/SKILL.md");
+      cloneDiffPathToSyncKey("cursor-sync/dot-grokbuild/skills/foo/SKILL.md", "cursor-sync")
+    ).toBe("dot-grokbuild/skills/foo/SKILL.md");
     expect(
       cloneDiffPathToSyncKey("cursor-sync/manifest.json", "cursor-sync")
     ).toBeUndefined();
+    expect(
+      cloneDiffPathToSyncKey("ide-sync/dot-cursor/skills/foo/SKILL.md", "ide-sync")
+    ).toBe("dot-grokbuild/skills/foo/SKILL.md");
+    expect(
+      cloneDiffPathToSyncKey("ide-sync/cursor-user/settings.json", "ide-sync")
+    ).toBe("grokbuild-user/settings.json");
   });
 });
 
@@ -24,10 +30,10 @@ describe("syncKeysFromDiffNameOnly", () => {
   it("maps clone paths and skips manifest", () => {
     expect(
       syncKeysFromDiffNameOnly(
-        "cursor-sync/dot-cursor/skills/foo/SKILL.md\ncursor-sync/manifest.json\n",
+        "cursor-sync/dot-grokbuild/skills/foo/SKILL.md\ncursor-sync/manifest.json\n",
         "cursor-sync"
       )
-    ).toEqual(["dot-cursor/skills/foo/SKILL.md"]);
+    ).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
   });
 });
 
@@ -35,18 +41,18 @@ describe("listLocalOnlyKeys", () => {
   it("keeps keys absent from remote and previous remote", () => {
     expect(
       listLocalOnlyKeys({
-        localKeys: ["dot-cursor/skills/bar/SKILL.md", "cursor-user/settings.json"],
-        remoteChecksums: { "cursor-user/settings.json": "x" },
-        previousRemoteChecksums: { "cursor-user/settings.json": "x" },
+        localKeys: ["dot-grokbuild/skills/bar/SKILL.md", "grokbuild-user/settings.json"],
+        remoteChecksums: { "grokbuild-user/settings.json": "x" },
+        previousRemoteChecksums: { "grokbuild-user/settings.json": "x" },
       })
-    ).toEqual(["dot-cursor/skills/bar/SKILL.md"]);
+    ).toEqual(["dot-grokbuild/skills/bar/SKILL.md"]);
   });
 });
 
 describe("buildSyncConfirmModel", () => {
   const incoming = {
     subjects: ["add skill foo"],
-    incomingSyncKeys: ["dot-cursor/skills/foo/SKILL.md"],
+    incomingSyncKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
     incomingDisplayNames: ["foo"],
   };
 
@@ -54,14 +60,14 @@ describe("buildSyncConfirmModel", () => {
     const model = buildSyncConfirmModel({
       mode: "syncNow",
       incoming,
-      localOnlyKeys: ["dot-cursor/skills/bar/SKILL.md"],
-      conflictKeys: ["cursor-user/settings.json"],
+      localOnlyKeys: ["dot-grokbuild/skills/bar/SKILL.md"],
+      conflictKeys: ["grokbuild-user/settings.json"],
       n: 2,
       m: 0,
     });
     expect(model.mode).toBe("syncNow");
-    expect(model.localOnlyKeys).toEqual(["dot-cursor/skills/bar/SKILL.md"]);
-    expect(model.conflictKeys).toEqual(["cursor-user/settings.json"]);
+    expect(model.localOnlyKeys).toEqual(["dot-grokbuild/skills/bar/SKILL.md"]);
+    expect(model.conflictKeys).toEqual(["grokbuild-user/settings.json"]);
     expect(model.intentionalDeletionKeys).toEqual([]);
     expect(model.n).toBe(2);
     expect(model.k).toBe(0);
@@ -71,13 +77,13 @@ describe("buildSyncConfirmModel", () => {
     const model = buildSyncConfirmModel({
       mode: "pullMirror",
       incoming,
-      localOnlyKeys: ["dot-cursor/skills/bar/SKILL.md"],
+      localOnlyKeys: ["dot-grokbuild/skills/bar/SKILL.md"],
       n: 2,
       m: 1,
       k: 3,
     });
     expect(model.mode).toBe("pullMirror");
-    expect(model.localOnlyKeys).toEqual(["dot-cursor/skills/bar/SKILL.md"]);
+    expect(model.localOnlyKeys).toEqual(["dot-grokbuild/skills/bar/SKILL.md"]);
     expect(model.k).toBe(3);
   });
 
