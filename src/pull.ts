@@ -243,11 +243,31 @@ async function doPull(
   // Sync Now already ran the migration interactively; a bare Pull (or Reset
   // to Remote) checks it here. Mirroring from the wrong branch must never
   // start while this host still resolves to the legacy saved branch on an
-  // already-migrated repository.
+  // already-migrated repository. Reset to Remote is already a "take remote"
+  // action: adopt a missing host branch on its own (main is already gone)
+  // instead of blocking a virgin machine on the same modal Push uses. Moving
+  // and deleting main still waits for an interactive Push / Sync Now.
   if (trigger !== "syncNow") {
     const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
-    const migration = await migrateMainBranchIfNeeded(context, { interactive: true });
-    if (migration.status === "cancelled" || migration.status === "failed") {
+    const migration = await migrateMainBranchIfNeeded(context, {
+      interactive: !resetToRemote,
+    });
+    if (migration.status === "cancelled") {
+      return false;
+    }
+    if (migration.status === "failed") {
+      // Reset runs the migration non-interactively, so it never showed the
+      // migration error toast. Surface it through the pull failure path.
+      // Interactive Pull already toasted inside migrateMainBranchIfNeeded.
+      if (resetToRemote) {
+        return failSync(
+          context,
+          "pull",
+          trigger,
+          migration.message ?? "Branch migration failed.",
+          "UNKNOWN"
+        );
+      }
       return false;
     }
   }

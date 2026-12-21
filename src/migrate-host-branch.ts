@@ -676,7 +676,7 @@ async function dirExists(target: string): Promise<boolean> {
   }
 }
 
-async function rememberMigration(
+export async function rememberMigration(
   context: vscode.ExtensionContext,
   repoId: string,
   hostBranch: string

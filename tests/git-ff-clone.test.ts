@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
+import { __setAppName } from "./__mocks__/vscode.js";
 
 const gitIdentity = {
   GIT_AUTHOR_NAME: "Cursor Sync Test",
@@ -559,11 +560,54 @@ describe("cloneHasOnlyPublishedCommits", () => {
   });
 
   afterEach(async () => {
+    __setAppName("Cursor");
     if (tmp) {
       await fs.rm(tmp, { recursive: true, force: true });
       tmp = "";
     }
   });
+
+  async function migratedCloneWithoutMain(): Promise<string> {
+    const { runGit } = await import("../src/git-cli.js");
+    const { bare } = await createUnrelatedHostBranchRepo(runGit, tmp);
+    const clone = path.join(tmp, "clone");
+    await runGit({ args: ["clone", fileUrl(bare), clone] });
+    await runGit({ args: ["checkout", "-B", "main"], cwd: clone });
+    await runGit({ args: ["fetch", "origin"], cwd: clone });
+    return clone;
+  }
+
+  async function migratedCloneWithOnlyHost(hostBranch: string): Promise<string> {
+    const { runGit } = await import("../src/git-cli.js");
+    const bare = path.join(tmp, "origin.git");
+    const seed = path.join(tmp, "seed");
+    const clone = path.join(tmp, "clone");
+    await runGit({ args: ["init", "--bare", "-b", hostBranch, bare] });
+    await runGit({ args: ["clone", fileUrl(bare), seed] });
+    await commitFile(runGit, seed, "readme.txt", hostBranch, `${hostBranch} content`);
+    await runGit({ args: ["push", "-u", "origin", `HEAD:${hostBranch}`], cwd: seed });
+    await runGit({ args: ["clone", fileUrl(bare), clone] });
+    await runGit({ args: ["checkout", "-B", "main"], cwd: clone });
+    await runGit({ args: ["fetch", "origin"], cwd: clone });
+    return clone;
+  }
+
+  function mockContext(storage: string): import("vscode").ExtensionContext {
+    const store = new Map<string, string>();
+    return {
+      globalStorageUri: { fsPath: storage },
+      globalState: {
+        get: (key: string) => store.get(key),
+        update: async (key: string, value: string | undefined) => {
+          if (value === undefined) {
+            store.delete(key);
+          } else {
+            store.set(key, value);
+          }
+        },
+      },
+    } as unknown as import("vscode").ExtensionContext;
+  }
 
   it.skipIf(!gitAvailable())(
     "is true for a fallback clone whose commits are all published, false with a local-only commit",
@@ -594,6 +638,193 @@ describe("cloneHasOnlyPublishedCommits", () => {
 
       await commitFile(runGit, clone, "local.txt", "in-flight", "staged deletion in flight");
       expect(await cloneHasOnlyPublishedCommits(clone)).toBe(false);
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "resetHardToOrigin does not pass a missing origin/main to git",
+    async () => {
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-reset-main-"));
+      const clone = await migratedCloneWithoutMain();
+      const { resetHardToOrigin } = await import("../src/sync-clone.js");
+
+      await expect(resetHardToOrigin(clone, "main", "unused")).rejects.toThrow(
+        /origin\/main does not exist/i
+      );
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "does not adopt when origin/main still exists",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-keep-main-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      await runGit({ args: ["init", "--bare", "-b", "main", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "main", "on main");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:main"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      await runGit({ args: ["fetch", "origin"], cwd: clone });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone } = await import("../src/sync-clone.js");
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "sync-data",
+      });
+      expect(adopted.branch).toBe("main");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBeUndefined();
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "does not adopt when the clone has unpublished commits",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-unpub-main-"));
+      const clone = await migratedCloneWithoutMain();
+      await commitFile(runGit, clone, "local.txt", "in-flight", "staged deletion in flight");
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone } = await import("../src/sync-clone.js");
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "sync-data",
+      });
+      expect(adopted.branch).toBe("main");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBeUndefined();
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "adopts grok-build, not the empty origin/devin placeholder, when origin/main is gone on Grok Build",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-adopt-main-"));
+      const clone = await migratedCloneWithoutMain();
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      const ctx = mockContext(storage);
+      const {
+        checkoutBranch,
+        maybeAdoptHostBranchWhenMainGone,
+        resetHardToOrigin,
+      } = await import("../src/sync-clone.js");
+
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "sync-data",
+      });
+      expect(adopted.branch).toBe("grok-build");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBe("fabervi/ide-sync-data");
+
+      await checkoutBranch(clone, adopted.branch);
+      await resetHardToOrigin(clone, adopted.branch, "unused");
+      const head = (await runGit({ args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: clone }))
+        .stdout.trim();
+      expect(head).toBe("grok-build");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "adopts origin/devin, not grok-build, when origin/main is gone on Devin Desktop",
+    async () => {
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-adopt-devin-"));
+      __setAppName("Devin Desktop");
+      const clone = await migratedCloneWithoutMain();
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone } = await import("../src/sync-clone.js");
+
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "sync-data",
+      });
+      expect(adopted.branch).toBe("devin");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBe("fabervi/ide-sync-data");
+    }
+  );
+
+  it.skipIf(!gitAvailable()).each([
+    { appName: "Grok Build", hostBranch: "grok-build" },
+    { appName: "Devin Desktop", hostBranch: "devin" },
+    { appName: "Windsurf", hostBranch: "devin" },
+    { appName: "Antigravity IDE", hostBranch: "antigravity" },
+  ] as const)(
+    "adopts $hostBranch when origin/main is gone on $appName so reset can match origin",
+    async ({ appName, hostBranch }) => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), `cursor-sync-adopt-${hostBranch}-`));
+      __setAppName(appName);
+      const clone = await migratedCloneWithOnlyHost(hostBranch);
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      const ctx = mockContext(storage);
+      const {
+        checkoutBranch,
+        maybeAdoptHostBranchWhenMainGone,
+        resetHardToOrigin,
+      } = await import("../src/sync-clone.js");
+
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "sync-data",
+      });
+      expect(adopted.branch).toBe(hostBranch);
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBe("fabervi/ide-sync-data");
+
+      await checkoutBranch(clone, adopted.branch);
+      await resetHardToOrigin(clone, adopted.branch, "unused");
+      const head = (await runGit({ args: ["rev-parse", "--abbrev-ref", "HEAD"], cwd: clone }))
+        .stdout.trim();
+      expect(head).toBe(hostBranch);
+    }
+  );
+
+  it.skipIf(!gitAvailable()).each([
+    { appName: "Devin Desktop", otherBranch: "grok-build" },
+    { appName: "Antigravity IDE", otherBranch: "grok-build" },
+    { appName: "Cursor", otherBranch: "devin" },
+  ] as const)(
+    "does not adopt origin/$otherBranch when running as $appName and this host's branch is missing",
+    async ({ appName, otherBranch }) => {
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-adopt-other-"));
+      __setAppName(appName);
+      const clone = await migratedCloneWithOnlyHost(otherBranch);
+      const storage = path.join(tmp, "storage");
+      await fs.mkdir(storage, { recursive: true });
+      const ctx = mockContext(storage);
+      const { maybeAdoptHostBranchWhenMainGone, resetHardToOrigin } = await import(
+        "../src/sync-clone.js"
+      );
+
+      const adopted = await maybeAdoptHostBranchWhenMainGone(ctx, clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "main",
+        basePath: "sync-data",
+      });
+      expect(adopted.branch).toBe("main");
+      expect(ctx.globalState.get("mainBranchMigratedFor")).toBeUndefined();
+      await expect(resetHardToOrigin(clone, "main", "unused")).rejects.toThrow(
+        /origin\/main does not exist/i
+      );
     }
   );
 });

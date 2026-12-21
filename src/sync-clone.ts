@@ -14,10 +14,13 @@ import {
 import { throwIfAborted } from "./sync-abort.js";
 import {
   DEFAULT_REPO_BASE_PATH,
+  DEFAULT_REPO_BRANCH,
   cloneIdentityKey,
   effectiveSyncBranch,
+  hostSyncBranch,
   parseOwnerRepo,
   readDestinationSettings,
+  repoIdentityId,
 } from "./remote/destination.js";
 import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { repairUnrelatedBranchIfPreserved } from "./sync-branch-repair.js";
@@ -411,8 +414,58 @@ export async function resetHardToOrigin(
   pat: string
 ): Promise<void> {
   await fetchOrigin(clonePath, pat);
-  await gitResetHard(clonePath, `refs/remotes/origin/${branch}`);
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  if (!(await refExists(clonePath, remoteRef))) {
+    const hostBranch = hostSyncBranch();
+    throw new Error(
+      `Remote branch origin/${branch} does not exist. After host-branch migration this repository publishes ${hostBranch}, not ${branch}.`
+    );
+  }
+  await gitResetHard(clonePath, remoteRef);
   await gitCleanFd(clonePath);
+}
+
+/**
+ * A new machine still has destination.branch = main (and no migration flag),
+ * but GitHub already deleted main. After fetch, origin/main is missing while
+ * origin/<host> exists — adopt that host branch so Reset to Remote does not
+ * `git reset` a missing ref. Persists the same migration flag Push uses.
+ */
+export async function maybeAdoptHostBranchWhenMainGone(
+  context: vscode.ExtensionContext,
+  clonePath: string,
+  identity: RepoIdentity
+): Promise<RepoIdentity> {
+  if (identity.branch !== DEFAULT_REPO_BRANCH) {
+    return identity;
+  }
+  if (await refExists(clonePath, `refs/remotes/origin/${identity.branch}`)) {
+    return identity;
+  }
+  const hostBranch = hostSyncBranch();
+  if (hostBranch === identity.branch) {
+    return identity;
+  }
+  // Only this IDE's host branch. Another host's ref (grok-build while this
+  // machine is Devin, and the other way around) is not a stand-in for main.
+  if (!(await refExists(clonePath, `refs/remotes/origin/${hostBranch}`))) {
+    return identity;
+  }
+  const repoId = repoIdentityId(identity.owner, identity.repo);
+  const { cloneHasOnlyPublishedCommits, rememberMigration } = await import(
+    "./migrate-host-branch.js"
+  );
+  if (!(await cloneHasOnlyPublishedCommits(clonePath))) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] origin/${identity.branch} is gone but the clone has unpublished commits; not adopting ${hostBranch}`
+    );
+    return identity;
+  }
+  await rememberMigration(context, repoId, hostBranch);
+  getLogger().appendLine(
+    `[${new Date().toISOString()}] origin/${identity.branch} is gone; adopting host branch ${hostBranch}`
+  );
+  return { ...identity, branch: hostBranch };
 }
 
 export async function hasNestedSyncFiles(
@@ -519,7 +572,7 @@ export async function ensureSyncClone(
   context: vscode.ExtensionContext,
   pat: string
 ): Promise<EnsuredClone> {
-  const identity = await loadRepoIdentity(context);
+  let identity = await loadRepoIdentity(context);
   if (!identity) {
     throw new Error("Repository destination is not configured (owner/name).");
   }
@@ -552,6 +605,12 @@ export async function ensureSyncClone(
       return { clonePath, identity, empty: true };
     }
     await cloneNonEmpty(clonePath, identity, pat);
+    const requestedBranch = identity.branch;
+    identity = await maybeAdoptHostBranchWhenMainGone(context, clonePath, identity);
+    if (identity.branch !== requestedBranch) {
+      await checkoutBranch(clonePath, identity.branch, pat);
+    }
+    await clearCompletedFileSyncOnIdentityChange(context, identity);
     return { clonePath, identity, empty: false };
   }
 
@@ -562,8 +621,10 @@ export async function ensureSyncClone(
   }
 
   await fetchOrigin(clonePath, pat);
+  identity = await maybeAdoptHostBranchWhenMainGone(context, clonePath, identity);
   await setSparseCheckout(clonePath, identity.basePath);
   await checkoutBranch(clonePath, identity.branch, pat);
+  await clearCompletedFileSyncOnIdentityChange(context, identity);
   return { clonePath, identity, empty: false };
 }
 

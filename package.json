@@ -2,7 +2,7 @@
   "name": "cursor-sync",
   "displayName": "IDE Sync",
   "description": "Sync Grok Build, Devin Desktop, or Antigravity IDE settings, extensions, hooks, MCP, subagents, rules, and skills to a private GitHub repository. VSIX package ide-sync; marketplace extension id stays fabervi.cursor-sync.",
-  "version": "3.2.2",
+  "version": "3.2.3",
   "icon": "assets/icon.png",
   "publisher": "FaberVi",
   "author": {
@@ -471,6 +471,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "minimatch": "^11.0.17"
+    "minimatch": "^11.0.20"
   }
 }

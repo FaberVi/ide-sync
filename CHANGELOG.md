@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.2.3
+
+### Fixed
+- Reset to Remote on a new machine no longer dies with `fatal: ambiguous argument 'refs/remotes/origin/main'` when the repository has already left `main` for the host branch. Grok Build adopts `grok-build`, Devin Desktop and Windsurf adopt `devin`, and Antigravity IDE adopts `antigravity` — never another host's branch, even if that is the only remote ref left. The reset persists the migration flag so later Push/Pull stay on it, and refuses a git reset onto a missing remote-tracking ref instead of passing it to git.
+
+### Changed
+- `minimatch` is now `^11.0.20`.
+
 ## v3.2.2
 
 ### Fixed
