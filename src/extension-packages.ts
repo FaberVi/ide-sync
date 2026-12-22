@@ -26,6 +26,65 @@ export function privateExtensionPackageKey(id: string, version: string): string 
   return `vsix/${id}-${safeVersion}.vsix`;
 }
 
+const PRIVATE_VSIX_HOST_PREFIXES = [
+  "grokbuild-user/",
+  "cursor-user/",
+  "devin-ide/",
+  "antigravity-user/",
+] as const;
+
+const PRIVATE_VSIX_FILE_RE =
+  /^([A-Za-z0-9][A-Za-z0-9_-]*\.[A-Za-z0-9][A-Za-z0-9_-]*)-(\d+\.\d+\.\d+.*)\.vsix$/;
+
+/** Host-prefixed private package key, or undefined when the name is not `<id>-<semver>.vsix`. */
+export function parsePrivateVsixSyncKey(
+  key: string
+): { prefix: string; id: string; version: string } | undefined {
+  for (const prefix of PRIVATE_VSIX_HOST_PREFIXES) {
+    const head = `${prefix}vsix/`;
+    if (!key.startsWith(head)) {
+      continue;
+    }
+    const name = key.slice(head.length);
+    if (!name || name.includes("/")) {
+      return undefined;
+    }
+    const match = PRIVATE_VSIX_FILE_RE.exec(name);
+    if (!match || !EXTENSION_ID_RE.test(match[1] ?? "")) {
+      return undefined;
+    }
+    return { prefix, id: match[1]!, version: match[2]! };
+  }
+  return undefined;
+}
+
+/**
+ * True when a leftover backup still holds an older/other package of an
+ * extension whose current `.vsix` is already on this machine. Pull restores
+ * that leftover package, then pack/prune deletes it because the installed
+ * version differs. The leftover Push guard must not treat that prune as an
+ * unrestored backup.
+ */
+export function leftoverPrivateVsixReplacedLocally(
+  leftoverKey: string,
+  localKeys: ReadonlySet<string>
+): boolean {
+  const leftover = parsePrivateVsixSyncKey(leftoverKey);
+  if (!leftover) {
+    return false;
+  }
+  for (const localKey of localKeys) {
+    if (localKey === leftoverKey) {
+      continue;
+    }
+    const local = parsePrivateVsixSyncKey(localKey);
+    if (local && local.prefix === leftover.prefix && local.id === leftover.id) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Gallery entries stay id + version + source. VSIX entries also name the synced package. */
 export function annotateExtensionPackages(
   entries: readonly ExtensionEntry[]

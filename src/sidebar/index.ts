@@ -16,6 +16,11 @@ export function refreshSidebar(): void {
   sidebarProviderInstance?.refresh();
 }
 
+/** Same as {@link refreshSidebar}, but resolves after the pane is posted. */
+export async function refreshSidebarAndWait(): Promise<void> {
+  await sidebarProviderInstance?.refreshAndWait();
+}
+
 export function isSidebarVisible(): boolean {
   return sidebarProviderInstance?.isVisible() === true;
 }
@@ -110,6 +115,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
   refresh(): void {
     void this._update();
+  }
+
+  refreshAndWait(): Promise<void> {
+    return this._update();
   }
 
   isVisible(): boolean {

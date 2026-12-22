@@ -4,7 +4,11 @@ import * as vscode from "vscode";
 import { t } from "./sidebar/i18n.js";
 import { resolveSyncRoots } from "./paths.js";
 import { pathIsInsideDirectory } from "./rollback.js";
-import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
+import {
+  getSyncClonePath,
+  readRepoIdentity,
+  resolveReadableCloneBasePath,
+} from "./sync-clone.js";
 import { cloneAbsForSyncKey, cloneBaseAbs } from "./sync-copy.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
 import { activeHostKind, activeHostScopeRoots } from "./host-profile.js";
@@ -149,7 +153,13 @@ export async function openSyncKeyFile(
   const identity = context ? readRepoIdentity() : undefined;
   const clone =
     context && identity
-      ? { clonePath: getSyncClonePath(context), basePath: identity.basePath }
+      ? {
+          clonePath: getSyncClonePath(context),
+          basePath: await resolveReadableCloneBasePath(
+            getSyncClonePath(context),
+            identity.basePath
+          ),
+        }
       : undefined;
   const candidates = syncKeyOpenCandidates(syncKey, resolveSyncRoots(), clone);
   let sawOutsideRoots = false;

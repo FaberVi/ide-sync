@@ -14,12 +14,17 @@ import { t, webviewI18nPayload } from "./i18n.js";
 import { escapeHtml } from "./sync-tab.js";
 import { countFilesAsNextPushWould } from "../sync-file-count.js";
 import { findUnsyncedBulkDirs } from "../unsynced-bulk.js";
-import { getSyncClonePath, readRepoIdentity } from "../sync-clone.js";
+import {
+  getSyncClonePath,
+  readRepoIdentity,
+  resolveReadableCloneBasePath,
+} from "../sync-clone.js";
 import {
   getRemoteAheadCache,
   syncStatusBarWithRemoteAheadCache,
 } from "../remote-ahead.js";
 import { getPendingConflictCount } from "../conflict-panel.js";
+import { refreshFirstSyncUiContext } from "./first-sync-ui.js";
 import {
   computeCursorDiffers,
   getLocalDiffersCache,
@@ -49,6 +54,7 @@ function buildSyncTabStateShell(context: vscode.ExtensionContext): SyncTabState 
     historyLoading: true,
     behindCount: undefined,
     conflictCount: 0,
+    firstSyncOnly: true,
   };
 }
 
@@ -65,20 +71,25 @@ export async function buildSyncTabState(
     (syncState
       ? normalizeSyncStateDestination(syncState, destSettings).destination?.type
       : undefined) ?? destSettings.type;
+  const firstSyncOnly = await refreshFirstSyncUiContext(context);
   const cursorDiffers = await resolveCursorDiffersForTab(context, deferHeavyMetrics);
   let fileCount = syncState ? Object.keys(syncState.localChecksums).length : 0;
   if (!deferHeavyMetrics) {
     if (syncState) {
       try {
         const identity = readRepoIdentity();
-        fileCount = await countFilesAsNextPushWould(
-          identity
-            ? {
-                clonePath: getSyncClonePath(context),
-                basePath: identity.basePath,
-              }
-            : {}
-        );
+        if (identity) {
+          const clonePath = getSyncClonePath(context);
+          fileCount = await countFilesAsNextPushWould({
+            clonePath,
+            basePath: await resolveReadableCloneBasePath(
+              clonePath,
+              identity.basePath
+            ),
+          });
+        } else {
+          fileCount = await countFilesAsNextPushWould();
+        }
       } catch {
         // Keep syncState checksum count fallback
       }
@@ -115,6 +126,7 @@ export async function buildSyncTabState(
       extensionVersion,
       history,
       unsyncedBulk,
+      firstSyncOnly,
     },
     { hasSyncState: Boolean(syncState), cursorDiffers }
   );

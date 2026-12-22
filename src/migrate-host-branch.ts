@@ -876,7 +876,7 @@ export async function migrateMainBranchIfNeeded(
       try {
         await fetchOrigin(clonePath, token);
         const head = await gitRevParse(clonePath, "HEAD");
-        const dirty = await gitStatusPorcelain(clonePath);
+        const dirty = await gitStatusPorcelain(clonePath, token);
         if (head === sha) {
           if (dirty.length > 0) {
             return { ok: false, message: t("migrateCloneNotHost", { branch: hostBranch }) };
@@ -912,7 +912,7 @@ export async function migrateMainBranchIfNeeded(
         const head = await gitRevParse(clonePath, "HEAD");
         const originMain = await gitRevParse(clonePath, "origin/main");
         const relation = await relationToOrigin(clonePath, "main");
-        const dirty = await gitStatusPorcelain(clonePath);
+        const dirty = await gitStatusPorcelain(clonePath, token);
         if (head !== originMain || relation !== "equal" || dirty.length > 0) {
           return { ok: false, message: t("migrateNotAligned") };
         }

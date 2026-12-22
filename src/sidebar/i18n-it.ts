@@ -13,7 +13,7 @@ export const IT: Record<MessageKey, string> = {
   pull: "Pull",
   resetToRemote: "Reset dal remoto",
   resetToRemoteHint:
-    "Scarta i commit locali del clone e sostituisce i file {product} syncati con origin",
+    "Elimina il clone git locale, clona di nuovo origin e sostituisce i file {product} syncati con il remoto",
   openSyncClone: "Apri clone",
   openSyncCloneHint: "Apre il clone git locale nel file manager per ispezionarlo o sistemarlo a mano",
   syncNowHint:
@@ -37,6 +37,9 @@ export const IT: Record<MessageKey, string> = {
   fileTracked: "file tracciato",
   notLinked: "Non collegato",
   syncNow: "Sincronizza ora",
+  firstSync: "Avvia prima sincronizzazione",
+  firstSyncHint:
+    "Clona il repository e completa la prima sincronizzazione di questa macchina. Le altre azioni compaiono dopo il successo.",
   actions: "Azioni",
   folders: "Cartelle",
   history: "Cronologia",

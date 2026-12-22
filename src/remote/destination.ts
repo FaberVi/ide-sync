@@ -12,6 +12,24 @@ export const LEGACY_REPO_BASE_PATHS = [
   "devin-sync",
   "antigravity-sync",
 ] as const;
+
+/** Last per-host folder this IDE published before the uniform `ide-sync/` layout. */
+export function previousHostRepoFolder(appName?: string): string {
+  const host = detectSyncHost(appName ?? vscode.env.appName);
+  switch (host) {
+    case "devin":
+      return "devin-sync";
+    case "antigravity":
+      return "antigravity-sync";
+    case "cursor":
+    case "unsupported":
+      return "cursor-sync";
+    default: {
+      const exhaustive: never = host;
+      throw new Error(`Unknown sync host kind: ${String(exhaustive)}`);
+    }
+  }
+}
 export const HOST_BRANCH_GROK_BUILD = "grok-build";
 export const HOST_BRANCH_DEVIN = "devin";
 export const HOST_BRANCH_ANTIGRAVITY = "antigravity";

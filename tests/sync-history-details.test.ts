@@ -246,6 +246,8 @@ describe("renderSyncPane loading shell", () => {
     expect(html).not.toContain("Never");
     expect(html).not.toContain("Not linked");
     expect(html).not.toContain("No sync history yet");
+    expect(html).not.toContain('data-command="syncNow"');
+    expect(html).not.toContain('data-command="push"');
   });
 });
 

@@ -19,6 +19,8 @@ vi.mock("../src/paths.js", () => ({
 vi.mock("../src/sync-clone.js", () => ({
   readRepoIdentity: () => cloneHolder.identity,
   getSyncClonePath: () => cloneHolder.path,
+  resolveReadableCloneBasePath: async (_clonePath: string, preferred: string) =>
+    preferred,
 }));
 
 import * as vscode from "vscode";

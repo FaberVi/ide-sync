@@ -261,8 +261,8 @@ async function doPush(
 
   const { clone, token } = prepared;
   const preSha = (await currentHeadSha(clone.clonePath)) ?? "HEAD";
-  await resetCloneWorktree(clone.clonePath);
-  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity);
+  await resetCloneWorktree(clone.clonePath, token);
+  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity, token);
   setSyncFileJournal({
     backupEntries: [],
     createdPaths: [],
@@ -613,10 +613,11 @@ export async function stageDeletionsAndRebase(
     return { status: "skipped" };
   }
   const preSha = resolvedPreSha;
-  await resetCloneWorktree(prepared.clone.clonePath);
+  await resetCloneWorktree(prepared.clone.clonePath, prepared.token);
   prepared.clone.identity = await rediscoverCloneLayout(
     prepared.clone.clonePath,
-    prepared.clone.identity
+    prepared.clone.identity,
+    prepared.token
   );
   progress.report({ message: "Recording local deletions…" });
   // TOCTOU recheck immediately before deleting: a file recreated locally
@@ -666,17 +667,26 @@ export async function stageDeletionsAndRebase(
   if (!committed) {
     // Symmetrically with the other stage failure exits: discard the
     // uncommitted clone deletions so the worktree is not left dirty.
-    await gitResetHard(prepared.clone.clonePath, preSha).catch(() => undefined);
+    await gitResetHard(prepared.clone.clonePath, preSha, {
+      pat: prepared.token,
+    }).catch(() => undefined);
     return { status: "skipped" };
   }
   try {
     progress.report({ message: "Replaying local deletions onto origin…" });
-    await rebaseOntoOrigin(prepared.clone.clonePath, prepared.clone.identity.branch, {
-      userName: prepared.userName,
-      userEmail: prepared.userEmail,
-    });
+    await rebaseOntoOrigin(
+      prepared.clone.clonePath,
+      prepared.clone.identity.branch,
+      {
+        userName: prepared.userName,
+        userEmail: prepared.userEmail,
+      },
+      prepared.token
+    );
   } catch {
-    await gitResetHard(prepared.clone.clonePath, preSha);
+    await gitResetHard(prepared.clone.clonePath, preSha, {
+      pat: prepared.token,
+    });
     return { status: "skipped" };
   }
   const relationAfterRebase = await relationToOrigin(
@@ -684,7 +694,9 @@ export async function stageDeletionsAndRebase(
     prepared.clone.identity.branch
   );
   if (relationAfterRebase !== "ahead") {
-    await gitResetHard(prepared.clone.clonePath, preSha);
+    await gitResetHard(prepared.clone.clonePath, preSha, {
+      pat: prepared.token,
+    });
     return { status: "skipped" };
   }
   return {

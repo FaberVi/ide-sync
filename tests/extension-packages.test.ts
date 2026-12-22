@@ -7,6 +7,8 @@ import { inflateRawSync } from "node:zlib";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 import {
+  leftoverPrivateVsixReplacedLocally,
+  parsePrivateVsixSyncKey,
   privateExtensionPackageKey,
   syncPrivateExtensionPackages,
 } from "../src/extension-packages.js";
@@ -16,6 +18,35 @@ describe("private extension packages", () => {
     expect(privateExtensionPackageKey("domo.local", "1.0.0+build")).toBe(
       "vsix/domo.local-1.0.0_build.vsix"
     );
+  });
+
+  it("treats a leftover private vsix as replaced when the installed package is local", () => {
+    expect(
+      parsePrivateVsixSyncKey("grokbuild-user/vsix/fabervi.cursor-sync-3.2.1.vsix")
+    ).toEqual({
+      prefix: "grokbuild-user/",
+      id: "fabervi.cursor-sync",
+      version: "3.2.1",
+    });
+    const local = new Set([
+      "grokbuild-user/vsix/fabervi.cursor-sync-3.3.0.vsix",
+      "grokbuild-user/settings.json",
+    ]);
+    expect(
+      leftoverPrivateVsixReplacedLocally(
+        "grokbuild-user/vsix/fabervi.cursor-sync-3.2.1.vsix",
+        local
+      )
+    ).toBe(true);
+    expect(
+      leftoverPrivateVsixReplacedLocally(
+        "grokbuild-user/vsix/fabervi.cursor-sync-3.2.1.vsix",
+        new Set(["grokbuild-user/settings.json"])
+      )
+    ).toBe(false);
+    expect(
+      leftoverPrivateVsixReplacedLocally("cursor-user/vsix/stub.vsix", local)
+    ).toBe(false);
   });
 
   it("packs a local extension folder and leaves store extensions unpacked", async () => {

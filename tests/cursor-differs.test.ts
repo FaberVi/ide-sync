@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
@@ -170,5 +173,25 @@ describe("computeCursorDiffers", () => {
     await expect(
       computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")
     ).rejects.toThrow("io");
+  });
+
+  it("hashes the leftover host folder when ide-sync is not on the clone yet", async () => {
+    const clonePath = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-differs-"));
+    try {
+      await fs.mkdir(path.join(clonePath, "cursor-sync"), { recursive: true });
+      await fs.writeFile(
+        path.join(clonePath, "cursor-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      const hashes = { "grokbuild-user/settings.json": "aaa" };
+      vi.spyOn(copy, "hashCursorSyncFiles").mockResolvedValue(hashes);
+      const cloneHash = vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue(hashes);
+      expect(await computeCursorDiffers(context(), clonePath, "ide-sync")).toBe(
+        false
+      );
+      expect(cloneHash).toHaveBeenCalledWith(clonePath, "cursor-sync");
+    } finally {
+      await fs.rm(clonePath, { recursive: true, force: true });
+    }
   });
 });

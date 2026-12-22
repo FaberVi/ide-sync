@@ -80,6 +80,8 @@ export async function executeReset(context: vscode.ExtensionContext): Promise<vo
 
     await vscode.commands.executeCommand("setContext", "cursorSync.configured", false);
     await vscode.commands.executeCommand("setContext", "ideSync.configured", false);
+    await vscode.commands.executeCommand("setContext", "cursorSync.firstSyncComplete", false);
+    await vscode.commands.executeCommand("setContext", "ideSync.firstSyncComplete", false);
     updateStatusBar("unconfigured");
     refreshSidebar();
     notifySidebarSettingsResetRefresh();

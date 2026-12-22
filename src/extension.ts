@@ -10,7 +10,11 @@ import { startScheduler, stopScheduler } from "./scheduler.js";
 import { migrateAndLogSkillArtifacts } from "./skill-artifacts-migrate.js";
 import { restoreVacantSkillFoldersFromClone } from "./restore-vacant-skill-folders.js";
 import { unlinkCreatedFiles } from "./rollback.js";
-import { getSyncClonePath, readRepoIdentity } from "./sync-clone.js";
+import {
+  getSyncClonePath,
+  readRepoIdentity,
+  resolveReadableCloneBasePath,
+} from "./sync-clone.js";
 import { initializeSidebar, revealSidebar } from "./sidebar/index.js";
 import { initializeStatusBar, updateStatusBar } from "./statusbar.js";
 import { getOrCreateClientId } from "./analytics.js";
@@ -143,9 +147,10 @@ async function runActivationRefill(
     }
     const identity = readRepoIdentity();
     if (identity) {
+      const clonePath = getSyncClonePath(context);
       const restored = await restoreVacantSkillFoldersFromClone({
-        clonePath: getSyncClonePath(context),
-        basePath: identity.basePath,
+        clonePath,
+        basePath: await resolveReadableCloneBasePath(clonePath, identity.basePath),
         createdPaths,
       });
       if (restored.length > 0) {
@@ -295,6 +300,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   await guardActivationStep("updateConfiguredContext", () =>
     updateConfiguredContext(context)
   );
+  await guardActivationStep("refreshFirstSyncUiContext", async () => {
+    const { refreshFirstSyncUiContext } = await import("./sidebar/first-sync-ui.js");
+    await refreshFirstSyncUiContext(context);
+  });
   await guardActivationStep("restorePendingCloneResetIfAny", () =>
     restorePendingCloneResetIfAny(context)
   );

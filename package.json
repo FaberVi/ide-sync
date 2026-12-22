@@ -17,6 +17,7 @@
     "url": "https://github.com/FaberVi/ide-sync/issues"
   },
   "license": "MIT",
+  "packageManager": "pnpm@10.26.1",
   "engines": {
     "vscode": "^1.107.0"
   },
@@ -51,7 +52,7 @@
       "view/title": [
         {
           "command": "cursorSync.refreshSyncStatus",
-          "when": "view == cursorSync.sidebar && cursorSync.configured",
+          "when": "view == cursorSync.sidebar && cursorSync.configured && cursorSync.firstSyncComplete",
           "group": "navigation"
         }
       ],
@@ -471,6 +472,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "minimatch": "^11.0.20"
+    "minimatch": "^11.0.21"
   }
 }

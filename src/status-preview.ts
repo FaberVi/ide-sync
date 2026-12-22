@@ -8,7 +8,11 @@ import {
   syncKeysFromDiffNameOnly,
 } from "./pull-confirm.js";
 import { getRemoteAheadCache } from "./remote-ahead.js";
-import { getSyncClonePath, loadRepoIdentity } from "./sync-clone.js";
+import {
+  getSyncClonePath,
+  loadRepoIdentity,
+  resolveReadableCloneBasePath,
+} from "./sync-clone.js";
 import { hashCloneSyncFiles, hashCursorSyncFiles } from "./sync-copy.js";
 import {
   listHashDiffs,
@@ -57,13 +61,17 @@ export async function listStatusPreviewEntries(
     return [];
   }
   const clonePath = getSyncClonePath(context);
+  const basePath = await resolveReadableCloneBasePath(
+    clonePath,
+    identity.basePath
+  );
   const originRef = `origin/${identity.branch}`;
 
   if (kind === "incoming") {
     try {
       const keys = await gitDiffSyncKeys(
         clonePath,
-        identity.basePath,
+        basePath,
         `HEAD...${originRef}`
       );
       return keys.map((syncKey) => ({
@@ -81,7 +89,7 @@ export async function listStatusPreviewEntries(
         args: ["diff", "--name-only", "HEAD", originRef],
         cwd: clonePath,
       });
-      return syncKeysFromDiffNameOnly(diff.stdout, identity.basePath).map((syncKey) => ({
+      return syncKeysFromDiffNameOnly(diff.stdout, basePath).map((syncKey) => ({
         syncKey,
         change: "modified" as const,
       }));
@@ -92,13 +100,13 @@ export async function listStatusPreviewEntries(
 
   await ensureExtensionsJsonOnDisk();
   const localHashes = await hashCursorSyncFiles();
-  const cloneHashes = await hashCloneSyncFiles(clonePath, identity.basePath);
+  const cloneHashes = await hashCloneSyncFiles(clonePath, basePath);
 
   if (kind === "localOnly") {
     const syncState = await loadSyncState(context);
     const originKeys = await readOriginTreeSyncKeys({
       clonePath,
-      basePath: identity.basePath,
+      basePath,
       branch: identity.branch,
     });
     const remoteChecksums: Record<string, string> = { ...cloneHashes };
@@ -118,7 +126,7 @@ export async function listStatusPreviewEntries(
   }
   const relation = getRemoteAheadCache()?.relation;
   if (relation === "ahead" || relation === "empty") {
-    return listUnpushedEntries(clonePath, identity.basePath, identity.branch);
+    return listUnpushedEntries(clonePath, basePath, identity.branch);
   }
   return diffs;
 }

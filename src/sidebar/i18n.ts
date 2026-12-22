@@ -39,6 +39,8 @@ export type MessageKey =
   | "fileTracked"
   | "notLinked"
   | "syncNow"
+  | "firstSync"
+  | "firstSyncHint"
   | "actions"
   | "folders"
   | "history"
@@ -346,6 +348,8 @@ export function webviewI18nPayload(lang: UiLanguage = readUiLanguage()): Record<
     "next",
     "clear",
     "syncNow",
+    "firstSync",
+    "firstSyncHint",
     "push",
     "pull",
     "resetToRemote",

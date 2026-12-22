@@ -869,6 +869,129 @@ describe("cloneHasOnlyPublishedCommits", () => {
   );
 
   it.skipIf(!gitAvailable())(
+    "promotes the live host folder and leaves a stale sync-data backup unmerged",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-live-legacy-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await fs.mkdir(path.join(seed, "sync-data"), { recursive: true });
+      await fs.mkdir(path.join(seed, "cursor-sync", "cursor-user"), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(seed, "sync-data", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await fs.writeFile(
+        path.join(seed, "sync-data", "stale.txt"),
+        "old-backup"
+      );
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "cursor-user", "settings.json"),
+        '{"live":true}'
+      );
+      await runGit({ args: ["add", "-A"], cwd: seed });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "both"],
+        cwd: seed,
+      });
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      const { maybeDiscoverDestinationPath } = await import("../src/sync-clone.js");
+      await maybeDiscoverDestinationPath(clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "grok-build",
+        basePath: "ide-sync",
+      });
+      expect(
+        await fs.readFile(
+          path.join(clone, "ide-sync", "grokbuild-user", "settings.json"),
+          "utf8"
+        )
+      ).toBe('{"live":true}');
+      await expect(
+        fs.access(path.join(clone, "ide-sync", "stale.txt"))
+      ).rejects.toThrow();
+      await expect(fs.access(path.join(clone, "sync-data"))).rejects.toThrow();
+      await expect(fs.access(path.join(clone, "cursor-sync"))).rejects.toThrow();
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "merges a richer sync-data leftover into a stub live host folder",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-rich-legacy-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await fs.mkdir(path.join(seed, "sync-data", "dot-cursor", "skills", "keep"), {
+        recursive: true,
+      });
+      await fs.mkdir(path.join(seed, "cursor-sync", "cursor-user"), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(seed, "sync-data", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await fs.writeFile(
+        path.join(seed, "sync-data", "dot-cursor", "skills", "keep", "SKILL.md"),
+        "keep-me"
+      );
+      await fs.writeFile(
+        path.join(seed, "sync-data", "dot-cursor", "hooks.json"),
+        "{}"
+      );
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "manifest.json"),
+        JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
+      );
+      await fs.writeFile(
+        path.join(seed, "cursor-sync", "cursor-user", "settings.json"),
+        '{"live":true}'
+      );
+      await runGit({ args: ["add", "-A"], cwd: seed });
+      await runGit({
+        args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "stub-and-rich"],
+        cwd: seed,
+      });
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      const { maybeDiscoverDestinationPath } = await import("../src/sync-clone.js");
+      await maybeDiscoverDestinationPath(clone, {
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "grok-build",
+        basePath: "ide-sync",
+      });
+      expect(
+        await fs.readFile(
+          path.join(clone, "ide-sync", "grokbuild-user", "settings.json"),
+          "utf8"
+        )
+      ).toBe('{"live":true}');
+      expect(
+        await fs.readFile(
+          path.join(clone, "ide-sync", "dot-grokbuild", "skills", "keep", "SKILL.md"),
+          "utf8"
+        )
+      ).toBe("keep-me");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
     "re-promotes ide-sync after reset undoes an uncommitted rename",
     async () => {
       const { runGit } = await import("../src/git-cli.js");

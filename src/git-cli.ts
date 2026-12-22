@@ -306,11 +306,12 @@ function runGitProcess(
 export async function gitResetHard(
   cwd: string,
   ref: string,
-  options?: { allowWhenAborted?: boolean }
+  options?: { allowWhenAborted?: boolean; pat?: string }
 ): Promise<void> {
   await runGit({
     args: ["reset", "--hard", ref],
     cwd,
+    pat: options?.pat,
     allowWhenAborted: options?.allowWhenAborted,
   });
 }

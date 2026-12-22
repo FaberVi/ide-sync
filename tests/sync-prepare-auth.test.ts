@@ -71,10 +71,20 @@ const ensureSyncCloneMock = vi.hoisted(() =>
   })
 );
 const replayMock = vi.hoisted(() => vi.fn().mockResolvedValue("proceeded"));
+const removeSyncCloneMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const clearStagedAbortMarkerMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined)
+);
+const clearPendingCloneResetMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined)
+);
 vi.mock("../src/sync-clone.js", () => ({
   ensureSyncClone: ensureSyncCloneMock,
   relationToOrigin: vi.fn().mockResolvedValue("equal"),
   replayStagedAbortMarkerIfNeeded: replayMock,
+  removeSyncClone: removeSyncCloneMock,
+  clearStagedAbortMarker: clearStagedAbortMarkerMock,
+  clearPendingCloneReset: clearPendingCloneResetMock,
   divergedMessage: () => "diverged",
   originAheadMessage: () => "behind",
 }));
@@ -317,6 +327,43 @@ describe("prepareRepoSync quietAuthFailure", () => {
     expect(prepared?.token).toBe("tok");
     expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "tok");
     expect(clientCtorArgs).toContainEqual(["tok", "AcMe", "BackUp"]);
+  });
+
+  it("freshClone removes the local clone only after auth and before recloning", async () => {
+    authMocks.validateStoredTokenDetailed.mockResolvedValue({
+      outcome: "valid",
+      token: "fresh-detailed",
+    });
+    loginMock.mockResolvedValue({ ok: true, data: "acme" });
+    const prepared = await prepareRepoSync(
+      fakeContext(),
+      "pull",
+      "manual",
+      progress,
+      { freshClone: true }
+    );
+    expect(prepared?.token).toBe("fresh-detailed");
+    expect(replayMock).not.toHaveBeenCalled();
+    expect(clearStagedAbortMarkerMock).toHaveBeenCalledTimes(1);
+    expect(removeSyncCloneMock).toHaveBeenCalledTimes(1);
+    expect(ensureSyncCloneMock).toHaveBeenCalledTimes(1);
+    expect(removeSyncCloneMock.mock.invocationCallOrder[0]).toBeLessThan(
+      ensureSyncCloneMock.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it("does not remove the local clone when freshClone auth is rejected", async () => {
+    authMocks.validateStoredTokenDetailed.mockResolvedValue({ outcome: "rejected" });
+    const prepared = await prepareRepoSync(
+      fakeContext(),
+      "pull",
+      "manual",
+      progress,
+      { freshClone: true }
+    );
+    expect(prepared).toBeUndefined();
+    expect(removeSyncCloneMock).not.toHaveBeenCalled();
+    expect(ensureSyncCloneMock).not.toHaveBeenCalled();
   });
 
   it("interactive valid path uses the detailed-validated token without a second requireToken", async () => {

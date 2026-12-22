@@ -117,6 +117,33 @@ describe("remote-ahead", () => {
     expect(fetchOrigin).not.toHaveBeenCalled();
   });
 
+  it("waits for an in-flight probe when asked, then fetches again", async () => {
+    isRepoDestinationConfigured.mockReturnValue(true);
+    isSyncLocked.mockReturnValue(false);
+    getPendingConflictCount.mockReturnValue(0);
+    getToken.mockResolvedValue("tok");
+    relationToOrigin.mockResolvedValue("equal");
+    let releaseFirst: (() => void) | undefined;
+    fetchOrigin.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        })
+    );
+    fetchOrigin.mockResolvedValue(undefined);
+
+    const first = probeRemoteAhead(context());
+    await vi.waitFor(() => {
+      expect(fetchOrigin).toHaveBeenCalledTimes(1);
+    });
+    const skipped = probeRemoteAhead(context());
+    const waited = probeRemoteAhead(context(), { waitIfBusy: true });
+    expect(fetchOrigin).toHaveBeenCalledTimes(1);
+    releaseFirst?.();
+    await Promise.all([first, skipped, waited]);
+    expect(fetchOrigin).toHaveBeenCalledTimes(2);
+  });
+
   it("records cache after a successful fetch", async () => {
     isRepoDestinationConfigured.mockReturnValue(true);
     isSyncLocked.mockReturnValue(false);
@@ -200,6 +227,16 @@ describe("syncStatusBarWithRemoteAheadCache", () => {
     recordRemoteRelation({ relation: "equal" });
     expect(spy).not.toHaveBeenCalled();
     syncStatusBarWithRemoteAheadCache(undefined, { includeSyncing: true });
+    expect(spy).toHaveBeenCalledWith("ok", undefined);
+  });
+
+  it("keeps a sync error until includeError is set", () => {
+    vi.spyOn(statusbar, "getStatusBarState").mockReturnValue("error");
+    const spy = vi.spyOn(statusbar, "updateStatusBar");
+    recordLocalDiffers(false);
+    recordRemoteRelation({ relation: "equal" });
+    expect(spy).not.toHaveBeenCalled();
+    syncStatusBarWithRemoteAheadCache(undefined, { includeError: true });
     expect(spy).toHaveBeenCalledWith("ok", undefined);
   });
 });

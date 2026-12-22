@@ -1,5 +1,5 @@
 import type * as vscode from "vscode";
-import type { GitRelation } from "./sync-clone.js";
+import { resolveReadableCloneBasePath, type GitRelation } from "./sync-clone.js";
 import { ensureExtensionsJsonOnDisk } from "./extensions.js";
 import { hashCloneSyncFiles, hashCursorSyncFiles } from "./sync-copy.js";
 
@@ -76,7 +76,8 @@ export async function computeCursorDiffers(
 ): Promise<boolean> {
   await ensureExtensionsJsonOnDisk();
   const localHashes = await hashCursorSyncFiles();
-  const cloneHashes = await hashCloneSyncFiles(clonePath, basePath);
+  const readableBasePath = await resolveReadableCloneBasePath(clonePath, basePath);
+  const cloneHashes = await hashCloneSyncFiles(clonePath, readableBasePath);
   return listHashDiffs(localHashes, cloneHashes).length > 0;
 }
 

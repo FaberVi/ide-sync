@@ -26,6 +26,11 @@ export interface SyncTabState {
   conflictCount?: number;
   /** Large workspace-copy folders that this sync does not include. */
   unsyncedBulk?: { label: string; fileCount: number; capped: boolean }[];
+  /**
+   * True until the local sync folder exists and the first sync succeeded.
+   * The pane then shows only Start first sync.
+   */
+  firstSyncOnly?: boolean;
 }
 
 export function relativeTime(isoString: string): string {
@@ -306,6 +311,43 @@ export function renderHistorySection(
     ${renderHistoryPager(history.length, safePage)}`;
 }
 
+function renderSyncActionButtons(
+  state: SyncTabState,
+  isLoading: boolean,
+  product: string
+): string {
+  if (isLoading) {
+    return "";
+  }
+  if (state.firstSyncOnly === true) {
+    return `<button class="sync-now-btn" data-command="syncNow" title="${escapeHtml(t("firstSyncHint"))}">
+    <span class="codicon codicon-sync" aria-hidden="true"></span>
+    <span class="sync-now-label">${escapeHtml(t("firstSync"))}</span>
+  </button>`;
+  }
+  return `<button class="sync-now-btn" data-command="syncNow" title="${escapeHtml(t("syncNowHint"))}">
+    <span class="codicon codicon-sync" aria-hidden="true"></span>
+    <span class="sync-now-label">${escapeHtml(t("syncNow"))}</span>
+  </button>
+
+  <div class="section">
+    <div class="section-header">${escapeHtml(t("actions"))}</div>
+    <div class="action-grid">
+      <button class="action-btn" data-command="push" title="${escapeHtml(t("pushHint", { product }))}"><span class="codicon codicon-cloud-upload"></span> ${escapeHtml(t("push"))}</button>
+      <button class="action-btn" data-command="pull" title="${escapeHtml(t("pullHint", { product }))}"><span class="codicon codicon-cloud-download"></span> ${escapeHtml(t("pull"))}</button>
+      <button class="action-btn action-btn-span" data-command="resetToRemote" title="${escapeHtml(t("resetToRemoteHint", { product }))}"><span class="codicon codicon-discard"></span> ${escapeHtml(t("resetToRemote"))}</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">${escapeHtml(t("folders"))}</div>
+    <div class="shortcut-row">
+      <button class="shortcut-btn" data-command="openSyncClone" title="${escapeHtml(t("openSyncCloneHint"))}"><span class="codicon codicon-repo"></span> ${escapeHtml(t("openSyncClone"))}</button>
+      <button class="shortcut-btn" data-command="openCursorFolder" title="${escapeHtml(t("openCursorFolderHint", { product }))}"><span class="codicon codicon-folder-opened"></span> ${escapeHtml(t("openCursorFolder", { product }))}</button>
+    </div>
+  </div>`;
+}
+
 export function renderSyncPane(state: SyncTabState, historyPage: number = 0): string {
   const isLoading = state.status === "loading";
   const statusIconMap = {
@@ -444,27 +486,7 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
     </div>
   </div>
 
-  <button class="sync-now-btn" data-command="syncNow" title="${escapeHtml(t("syncNowHint"))}">
-    <span class="codicon codicon-sync" aria-hidden="true"></span>
-    <span class="sync-now-label">${escapeHtml(t("syncNow"))}</span>
-  </button>
-
-  <div class="section">
-    <div class="section-header">${escapeHtml(t("actions"))}</div>
-    <div class="action-grid">
-      <button class="action-btn" data-command="push" title="${escapeHtml(t("pushHint", { product }))}"><span class="codicon codicon-cloud-upload"></span> ${escapeHtml(t("push"))}</button>
-      <button class="action-btn" data-command="pull" title="${escapeHtml(t("pullHint", { product }))}"><span class="codicon codicon-cloud-download"></span> ${escapeHtml(t("pull"))}</button>
-      <button class="action-btn action-btn-span" data-command="resetToRemote" title="${escapeHtml(t("resetToRemoteHint", { product }))}"><span class="codicon codicon-discard"></span> ${escapeHtml(t("resetToRemote"))}</button>
-    </div>
-  </div>
-
-  <div class="section">
-    <div class="section-header">${escapeHtml(t("folders"))}</div>
-    <div class="shortcut-row">
-      <button class="shortcut-btn" data-command="openSyncClone" title="${escapeHtml(t("openSyncCloneHint"))}"><span class="codicon codicon-repo"></span> ${escapeHtml(t("openSyncClone"))}</button>
-      <button class="shortcut-btn" data-command="openCursorFolder" title="${escapeHtml(t("openCursorFolderHint", { product }))}"><span class="codicon codicon-folder-opened"></span> ${escapeHtml(t("openCursorFolder", { product }))}</button>
-    </div>
-  </div>
+  ${renderSyncActionButtons(state, isLoading, product)}
 
   <div class="section">
     <div class="section-header history-section-header">

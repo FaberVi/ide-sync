@@ -26,6 +26,7 @@ import { getLogger } from "./diagnostics.js";
 import {
   MANIFEST_NAME,
   cloneAbsForSyncKey,
+  cloneKeyInSyncSet,
   cloneManifestAbs,
   indexCloneSyncFiles,
   readCloneBuffer,
@@ -34,6 +35,7 @@ import {
   writeAtomic,
 } from "./clone-sync-files.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { leftoverPrivateVsixReplacedLocally } from "./extension-packages.js";
 
 export {
   cloneAbsForSyncKey,
@@ -171,6 +173,23 @@ export async function copyCursorToClone(options: {
   const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
   const previousManifest = await readCloneManifest(options.clonePath, options.basePath);
   const cloneKeysAll = [...index.nested.keys(), ...index.dashed.keys()];
+  const { listHeadRicherLeftoverSyncKeys } = await import("./sync-clone.js");
+  const leftoverKeys = await listHeadRicherLeftoverSyncKeys(options.clonePath);
+  if (leftoverKeys.size > 0) {
+    const localKeys = new Set(entries.map((entry) => entry.relativeSyncKey));
+    const unrestored = [...leftoverKeys].filter(
+      (key) =>
+        cloneKeyInSyncSet(key) &&
+        !localKeys.has(key) &&
+        !isToggleOffPreservedSyncKey(key) &&
+        !leftoverPrivateVsixReplacedLocally(key, localKeys)
+    );
+    if (unrestored.length > 0) {
+      throw new Error(
+        `Push refused: the remote still has a leftover backup with files that are not on this machine (${unrestored.slice(0, 8).join(", ")}${unrestored.length > 8 ? ", …" : ""}). Pull or Reset to remote first.`
+      );
+    }
+  }
   const absentPrefixes = enumeration.absentPrefixes ?? [];
   if (absentPrefixes.length > 0) {
     const blockedPrefix = absentPrefixes.find((prefix) =>

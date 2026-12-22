@@ -5,13 +5,21 @@
 ### Changed
 - Every host branch now uses the same repository layout: `README.md` plus `ide-sync/manifest.json` and the host's sync prefixes. Grok Build no longer publishes `cursor-sync/` or `sync-data/`, Devin no longer publishes `devin-sync/`, and Antigravity no longer publishes `antigravity-sync/`. A clone that still has one of those legacy folders renames it to `ide-sync/` and the next Push deletes the old folder. Empty placeholder branches use the same `README.md` + `ide-sync/.gitkeep` skeleton.
 - Grok Build clone keys are now `grokbuild-user/` and `dot-grokbuild/`, and `manifest.json` records `"host": "grokbuild"`. Existing backups with `cursor-user/`, `dot-cursor/`, or `"host": "cursor"` are still read and rewritten on the next Push. Local folders stay `%APPDATA%\\Cursor\\User` and `~/.cursor` because that is still where Grok Build stores them.
+- On a machine with no local sync folder, the Sync tab shows only **Start first sync**. Push, Pull, Reset, folder shortcuts, and Refresh appear after that folder exists and the first sync has succeeded.
+- `minimatch` is now `^11.0.21`.
 
 ### Fixed
+- Reset to remote deletes the local git clone after the GitHub token is accepted, then clones origin again. A dirty, partial, or leftover clone is not reused.
+- Pull no longer fails with `could not fetch … from promisor remote` when the local clone is blobless and Git needs a missing file. Manifest probes, sparse-checkout, reset, and merge now use the stored GitHub token instead of asking for credentials with prompts disabled.
+- When the remote still has both the live host folder (`cursor-sync`, `devin-sync`, or `antigravity-sync`) and a richer leftover such as `sync-data`, promotion copies files that exist only in the richer leftover and replaces overlapping stub copies such as `settings.json` and `extensions.json`. The canonical `manifest.json` is re-attested for those files, so Pull and Reset to remote restore the historical settings and extension list instead of the 3-file stub. A later 3-file `cursor-sync` no longer hides the full historical backup, and Reset to remote no longer mirrors that stub over local skills, hooks, MCP, settings, or extensions.
+- Push no longer fails with `pathspec 'sync-data' did not match any files` after promotion removes leftover folders from a sparse clone. While those leftover folders are still on HEAD, Push also refuses to publish a machine that is missing files the merged backup still holds.
+- After Pull restores a leftover backup, Push no longer refuses because a superseded private `.vsix` was pruned in favor of the package already installed on this machine. A stub machine that is still missing the backup files stays refused.
 - Pull, Reset, and Push re-apply the `ide-sync` promotion after `git reset --hard` / `git clean`, so a legacy clone is not left looking at a folder the reset just removed.
 - Legacy folders and mixed `cursor-user` / `dot-cursor` trees are merged into the canonical layout before any delete. A stub `ide-sync` no longer wipes a richer leftover folder.
 - `git add` no longer fails on a canonical-only clone when the legacy folder names were never in the repository.
 - Leftover `main` adoption covers Devin and Antigravity, missing host branches, matching SHAs, and unpublished clone commits. Pull reports a failed migration instead of returning silently.
 - Extension install after Pull/Reset reads `extensions.json` through the clone index, including leftover `cursor-user` copies. Sync-state checksums rewrite legacy Grok Build keys on load.
+- Refresh sync status waits for the remote probe, then redraws the sidebar from the folder that is actually on the clone (`cursor-sync` until `ide-sync` is promoted). A previous sync error no longer sticks on the status bar after a successful refresh.
 
 ## v3.2.5
 

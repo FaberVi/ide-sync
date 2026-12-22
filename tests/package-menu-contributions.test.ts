@@ -102,7 +102,7 @@ describe("package menu contributions", () => {
     expect(viewTitle).toEqual([
       {
         command: "cursorSync.refreshSyncStatus",
-        when: "view == cursorSync.sidebar && cursorSync.configured",
+        when: "view == cursorSync.sidebar && cursorSync.configured && cursorSync.firstSyncComplete",
         group: "navigation",
       },
     ]);

@@ -32,7 +32,7 @@ export type RemoteAheadCache = {
 let cache: RemoteAheadCache | undefined;
 let toastedEpisode: "behind" | "diverged" | undefined;
 let timer: ReturnType<typeof setInterval> | undefined;
-let probing = false;
+let probeInFlight: Promise<void> | undefined;
 
 export function getRemoteAheadCache(): RemoteAheadCache | undefined {
   return cache;
@@ -41,7 +41,7 @@ export function getRemoteAheadCache(): RemoteAheadCache | undefined {
 export function __resetRemoteAheadForTests(): void {
   cache = undefined;
   toastedEpisode = undefined;
-  probing = false;
+  probeInFlight = undefined;
   stopRemoteAheadWatch();
 }
 
@@ -63,11 +63,29 @@ export function recordRemoteRelation(
 }
 
 export async function probeRemoteAhead(
+  context: vscode.ExtensionContext,
+  options?: { waitIfBusy?: boolean }
+): Promise<void> {
+  while (probeInFlight) {
+    if (!options?.waitIfBusy) {
+      return;
+    }
+    await probeInFlight.catch(() => undefined);
+  }
+  const run = runProbeRemoteAhead(context);
+  probeInFlight = run;
+  try {
+    await run;
+  } finally {
+    if (probeInFlight === run) {
+      probeInFlight = undefined;
+    }
+  }
+}
+
+async function runProbeRemoteAhead(
   context: vscode.ExtensionContext
 ): Promise<void> {
-  if (probing) {
-    return;
-  }
   if (!isRepoDestinationConfigured()) {
     return;
   }
@@ -82,7 +100,6 @@ export async function probeRemoteAhead(
     return;
   }
 
-  probing = true;
   try {
     const identity = await loadRepoIdentity(context);
     if (!identity) {
@@ -126,8 +143,6 @@ export async function probeRemoteAhead(
     getLogger().appendLine(
       `[${new Date().toISOString()}] remote-ahead probe failed: ${msg}`
     );
-  } finally {
-    probing = false;
   }
 }
 
@@ -153,10 +168,14 @@ export async function maybeToastRemoteAhead(): Promise<void> {
 
 export function syncStatusBarWithRemoteAheadCache(
   lastSync?: Date,
-  options?: { includeUnconfigured?: boolean; includeSyncing?: boolean }
+  options?: {
+    includeUnconfigured?: boolean;
+    includeSyncing?: boolean;
+    includeError?: boolean;
+  }
 ): void {
   const bar = getStatusBarState();
-  if (bar === "error") {
+  if (bar === "error" && !options?.includeError) {
     return;
   }
   if (bar === "syncing" && !options?.includeSyncing) {

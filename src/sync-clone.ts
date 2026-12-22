@@ -12,6 +12,7 @@ import {
   runGit,
 } from "./git-cli.js";
 import { throwIfAborted } from "./sync-abort.js";
+import { removePathWithRetry } from "./remove-path-with-retry.js";
 import {
   ALL_HOST_BRANCHES,
   DEFAULT_REPO_BASE_PATH,
@@ -20,6 +21,7 @@ import {
   cloneIdentityKey,
   effectiveSyncBranch,
   hostSyncBranch,
+  previousHostRepoFolder,
   parseOwnerRepo,
   readDestinationSettings,
   repoIdentityId,
@@ -29,6 +31,12 @@ import { readSavedDestinationPath } from "./ide-config.js";
 import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { repairUnrelatedBranchIfPreserved } from "./sync-branch-repair.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
+import { computeChecksum } from "./packaging.js";
+import {
+  canonicalManifestFiles,
+  canonicalSyncKey,
+} from "./sync-key-canon.js";
+import type { Manifest, ManifestFileEntry } from "./types.js";
 
 export const SYNC_CLONE_DIR = "sync-repo";
 
@@ -76,7 +84,7 @@ export async function loadRepoIdentity(
 
 export async function removeSyncClone(context: vscode.ExtensionContext): Promise<void> {
   const clonePath = getSyncClonePath(context);
-  await fs.rm(clonePath, { recursive: true, force: true });
+  await removePathWithRetry(clonePath, { recursive: true });
 }
 
 export async function clearCompletedFileSyncOnIdentityChange(
@@ -136,12 +144,14 @@ async function configureCloneLocal(clonePath: string): Promise<void> {
 
 async function setSparseCheckout(
   clonePath: string,
-  basePath: string | readonly string[]
+  basePath: string | readonly string[],
+  pat?: string
 ): Promise<void> {
   const paths = typeof basePath === "string" ? [basePath] : [...basePath];
   await runGit({
     args: ["sparse-checkout", "set", "--cone", ...paths],
     cwd: clonePath,
+    pat,
   });
 }
 
@@ -187,8 +197,15 @@ export async function checkoutBranch(
   await runGit({ args: ["checkout", "-B", branch], cwd: clonePath, pat });
 }
 
-export async function gitStatusPorcelain(clonePath: string): Promise<string> {
-  const result = await runGit({ args: ["status", "--porcelain"], cwd: clonePath });
+export async function gitStatusPorcelain(
+  clonePath: string,
+  pat?: string
+): Promise<string> {
+  const result = await runGit({
+    args: ["status", "--porcelain"],
+    cwd: clonePath,
+    pat,
+  });
   return result.stdout.trim();
 }
 
@@ -209,10 +226,13 @@ export async function currentHeadSha(clonePath: string): Promise<string | undefi
   }
 }
 
-export async function resetCloneWorktree(clonePath: string): Promise<void> {
+export async function resetCloneWorktree(
+  clonePath: string,
+  pat?: string
+): Promise<void> {
   const sha = await currentHeadSha(clonePath);
   if (sha) {
-    await gitResetHard(clonePath, "HEAD");
+    await gitResetHard(clonePath, "HEAD", { pat });
   }
   try {
     await gitCleanFd(clonePath);
@@ -305,7 +325,8 @@ export function assertGitIdentity(identity: {
 export async function rebaseOntoOrigin(
   clonePath: string,
   branch: string,
-  identity: { userName: string; userEmail: string }
+  identity: { userName: string; userEmail: string },
+  pat?: string
 ): Promise<void> {
   assertGitIdentity(identity);
   throwIfAborted();
@@ -326,6 +347,7 @@ export async function rebaseOntoOrigin(
         `refs/remotes/origin/${branch}`,
       ],
       cwd: clonePath,
+      pat,
     });
   } catch (err) {
     // Abort cleanup must run even when the failure cause is cancellation
@@ -352,6 +374,7 @@ export async function rebaseOntoOrigin(
         await runGit({
           args: ["rebase", "--abort"],
           cwd: clonePath,
+          pat,
           allowWhenAborted: true,
         });
       } catch (abortErr) {
@@ -361,6 +384,7 @@ export async function rebaseOntoOrigin(
           await runGit({
             args: ["rebase", "--quit"],
             cwd: clonePath,
+            pat,
             allowWhenAborted: true,
           });
           // --quit drops sequencer state but leaves HEAD wherever the
@@ -378,6 +402,7 @@ export async function rebaseOntoOrigin(
                 await runGit({
                   args: ["reset", "--hard", preRebaseHead],
                   cwd: clonePath,
+                  pat,
                   allowWhenAborted: true,
                 });
                 quitNote += `; HEAD had moved during the failed replay and was reset to the pre-rebase commit`;
@@ -401,7 +426,8 @@ export async function rebaseOntoOrigin(
 
 export async function ffMergeFromOrigin(
   clonePath: string,
-  branch: string
+  branch: string,
+  pat?: string
 ): Promise<void> {
   throwIfAborted();
   const relation = await relationToOrigin(clonePath, branch);
@@ -416,6 +442,7 @@ export async function ffMergeFromOrigin(
   await runGit({
     args: ["merge", "--ff-only", `refs/remotes/origin/${branch}`],
     cwd: clonePath,
+    pat,
   });
 }
 
@@ -432,7 +459,7 @@ export async function resetHardToOrigin(
       `Remote branch origin/${branch} does not exist. After host-branch migration this repository publishes ${hostBranch}, not ${branch}.`
     );
   }
-  await gitResetHard(clonePath, remoteRef);
+  await gitResetHard(clonePath, remoteRef, { pat });
   await gitCleanFd(clonePath);
 }
 
@@ -547,12 +574,14 @@ export async function maybeAdoptHostBranchWhenMainGone(
 
 async function cloneHasManifest(
   clonePath: string,
-  basePath: string
+  basePath: string,
+  pat?: string
 ): Promise<boolean> {
   try {
     await runGit({
       args: ["cat-file", "-e", `HEAD:${basePath}/manifest.json`],
       cwd: clonePath,
+      pat,
     });
     return true;
   } catch (err) {
@@ -588,14 +617,164 @@ async function worktreeHasManifest(
   }
 }
 
+/**
+ * Folder whose worktree currently holds the backup. Status and other
+ * read-only paths follow a leftover host folder until the next clone
+ * update promotes it to `ide-sync/`.
+ */
+export async function resolveReadableCloneBasePath(
+  clonePath: string,
+  preferred: string
+): Promise<string> {
+  if (await worktreeHasManifest(clonePath, preferred)) {
+    return preferred;
+  }
+  const hostPrev = previousHostRepoFolder();
+  if (hostPrev !== preferred && (await worktreeHasManifest(clonePath, hostPrev))) {
+    return hostPrev;
+  }
+  for (const legacy of LEGACY_REPO_BASE_PATHS) {
+    if (
+      legacy !== preferred &&
+      legacy !== hostPrev &&
+      (await worktreeHasManifest(clonePath, legacy))
+    ) {
+      return legacy;
+    }
+  }
+  return preferred;
+}
+
+/** True when this machine already has a local clone with a backup folder. */
+export async function localSyncFolderPresent(
+  context: vscode.ExtensionContext
+): Promise<boolean> {
+  const clonePath = getSyncClonePath(context);
+  if (!(await gitDirExists(clonePath))) {
+    return false;
+  }
+  const identity = readRepoIdentity();
+  const preferred = identity?.basePath || DEFAULT_REPO_BASE_PATH;
+  const readable = await resolveReadableCloneBasePath(clonePath, preferred);
+  return worktreeHasManifest(clonePath, readable);
+}
+
 async function mergeMissingTree(from: string, to: string): Promise<void> {
+  await mergeTree(from, to, false);
+}
+
+/**
+ * Richer leftover files replace overlapping stub copies. A later 3-file
+ * host folder still has settings.json and extensions.json, so keeping the
+ * live copy would hide the historical backup of those two files.
+ */
+async function mergeOverwriteTree(from: string, to: string): Promise<void> {
+  await mergeTree(from, to, true);
+}
+
+async function mergeTree(
+  from: string,
+  to: string,
+  overwrite: boolean
+): Promise<void> {
   await fs.mkdir(to, { recursive: true });
   const entries = await fs.readdir(from, { withFileTypes: true });
   for (const entry of entries) {
     const src = path.join(from, entry.name);
     const dest = path.join(to, entry.name);
     if (entry.isDirectory()) {
-      await mergeMissingTree(src, dest);
+      await mergeTree(src, dest, overwrite);
+      continue;
+    }
+    if (!entry.isFile()) {
+      continue;
+    }
+    if (entry.name === "manifest.json" && overwrite) {
+      continue;
+    }
+    if (!overwrite) {
+      try {
+        await fs.access(dest);
+        continue;
+      } catch {
+        // dest missing
+      }
+    }
+    await fs.copyFile(src, dest);
+  }
+}
+
+function jsonObjectKeyCount(text: string): number | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return undefined;
+    }
+    return Object.keys(parsed).length;
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonArrayLength(text: string): number | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return Array.isArray(parsed) ? parsed.length : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fileRichness(abs: string, kind: "settings" | "extensions"): Promise<number> {
+  try {
+    const text = await fs.readFile(abs, "utf8");
+    if (kind === "settings") {
+      return jsonObjectKeyCount(text) ?? Buffer.byteLength(text);
+    }
+    return jsonArrayLength(text) ?? 0;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * After prefix promotion, `grokbuild-user` may already hold the stub copies
+ * while the richer leftover landed under `cursor-user`. Keep the richer
+ * settings.json / extensions.json so the stub cannot hide the backup.
+ */
+async function preferRicherPrefixFile(
+  fromAbs: string,
+  toAbs: string,
+  kind: "settings" | "extensions"
+): Promise<void> {
+  const fromScore = await fileRichness(fromAbs, kind);
+  const toScore = await fileRichness(toAbs, kind);
+  if (fromScore > toScore) {
+    await fs.copyFile(fromAbs, toAbs);
+    return;
+  }
+  if (fromScore < toScore) {
+    return;
+  }
+  try {
+    const fromSize = (await fs.stat(fromAbs)).size;
+    const toSize = (await fs.stat(toAbs)).size;
+    if (fromSize > toSize) {
+      await fs.copyFile(fromAbs, toAbs);
+    }
+  } catch {
+    // keep dest
+  }
+}
+
+async function mergePrefixTree(from: string, to: string): Promise<void> {
+  await fs.mkdir(to, { recursive: true });
+  const entries = await fs.readdir(from, { withFileTypes: true });
+  for (const entry of entries) {
+    const src = path.join(from, entry.name);
+    const dest = path.join(to, entry.name);
+    if (entry.isDirectory()) {
+      await mergePrefixTree(src, dest);
       continue;
     }
     if (!entry.isFile()) {
@@ -605,13 +784,184 @@ async function mergeMissingTree(from: string, to: string): Promise<void> {
       await fs.access(dest);
     } catch {
       await fs.copyFile(src, dest);
+      continue;
+    }
+    if (entry.name === "settings.json") {
+      await preferRicherPrefixFile(src, dest, "settings");
+    } else if (entry.name === "extensions.json") {
+      await preferRicherPrefixFile(src, dest, "extensions");
     }
   }
 }
 
+async function readFolderManifest(
+  folderAbs: string
+): Promise<Manifest | undefined> {
+  try {
+    const raw = await fs.readFile(path.join(folderAbs, "manifest.json"), "utf8");
+    const parsed = JSON.parse(raw) as Manifest;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return undefined;
+    }
+    if (!parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) {
+      parsed.files = {};
+    }
+    parsed.files = canonicalManifestFiles(parsed.files);
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeFolderManifest(
+  folderAbs: string,
+  manifest: Manifest
+): Promise<void> {
+  await fs.mkdir(folderAbs, { recursive: true });
+  await fs.writeFile(
+    path.join(folderAbs, "manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`
+  );
+}
+
+/**
+ * Copy leftover manifest entries for files that landed in the canonical
+ * folder. Live host entries stay; missing leftover files would otherwise
+ * fail pull closed because the stub manifest does not attest them.
+ */
+async function mergeMissingManifestEntries(
+  fromAbs: string,
+  toAbs: string,
+  overwrite = false
+): Promise<void> {
+  const source = await readFolderManifest(fromAbs);
+  if (!source) {
+    return;
+  }
+  const dest =
+    (await readFolderManifest(toAbs)) ??
+    ({
+      schemaVersion: 1,
+      syncProfileName: source.syncProfileName ?? "default",
+      createdAt: source.createdAt ?? new Date().toISOString(),
+      sourceMachineId: source.sourceMachineId ?? "",
+      sourceOS: source.sourceOS ?? (process.platform as Manifest["sourceOS"]),
+      host: source.host,
+      files: {},
+    } satisfies Manifest);
+  let changed = false;
+  for (const [key, entry] of Object.entries(source.files)) {
+    if (dest.files[key] && !overwrite) {
+      continue;
+    }
+    dest.files[key] = entry;
+    changed = true;
+  }
+  if (changed || !(await worktreeHasManifest(path.dirname(toAbs), path.basename(toAbs)))) {
+    await writeFolderManifest(toAbs, dest);
+  }
+}
+
+async function attestCanonicalCloneManifest(
+  clonePath: string,
+  basePath: string
+): Promise<void> {
+  const baseAbs = path.join(clonePath, basePath);
+  const dest =
+    (await readFolderManifest(baseAbs)) ??
+    ({
+      schemaVersion: 1,
+      syncProfileName: "default",
+      createdAt: new Date().toISOString(),
+      sourceMachineId: "",
+      sourceOS: process.platform as Manifest["sourceOS"],
+      files: {},
+    } satisfies Manifest);
+  dest.files = canonicalManifestFiles(dest.files);
+  const files = await listFilesRecursive(baseAbs);
+  let changed = false;
+  for (const abs of files) {
+    const rel = path.relative(baseAbs, abs).split(path.sep).join("/");
+    if (!rel || rel === "manifest.json") {
+      continue;
+    }
+    const key = canonicalSyncKey(rel);
+    const existing = dest.files[key];
+    const buf = await fs.readFile(abs);
+    const checksum = computeChecksum(buf);
+    if (
+      existing &&
+      typeof existing.checksum === "string" &&
+      existing.checksum === checksum &&
+      existing.sizeBytes === buf.length
+    ) {
+      continue;
+    }
+    const entry: ManifestFileEntry = {
+      checksum,
+      sizeBytes: buf.length,
+    };
+    dest.files[key] = entry;
+    changed = true;
+  }
+  if (changed) {
+    await writeFolderManifest(baseAbs, dest);
+  }
+}
+
+/**
+ * Sync keys still stored on HEAD under leftover folders other than this
+ * host's previous live folder. Those files are the historical backup a
+ * stub `cursor-sync` / `devin-sync` / `antigravity-sync` must not hide.
+ */
+export async function listHeadRicherLeftoverSyncKeys(
+  clonePath: string,
+  pat?: string
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  try {
+    await gitRevParse(clonePath, "HEAD");
+  } catch {
+    return keys;
+  }
+  const hostPrev = previousHostRepoFolder();
+  for (const legacy of LEGACY_REPO_BASE_PATHS) {
+    if (legacy === hostPrev) {
+      continue;
+    }
+    let listed: { stdout: string };
+    try {
+      listed = await runGit({
+        args: ["ls-tree", "-r", "--name-only", "HEAD", legacy],
+        cwd: clonePath,
+        pat,
+      });
+    } catch (err) {
+      if (isMissingGitPath(err)) {
+        continue;
+      }
+      throw err;
+    }
+    const prefix = `${legacy}/`;
+    for (const line of listed.stdout.split(/\r?\n/)) {
+      const rel = line.trim();
+      if (
+        !rel.startsWith(prefix) ||
+        rel.endsWith("/manifest.json") ||
+        rel === `${legacy}/manifest.json`
+      ) {
+        continue;
+      }
+      keys.add(canonicalSyncKey(rel.slice(prefix.length)));
+    }
+  }
+  return keys;
+}
+
 async function pathTrackedOrPresent(
   clonePath: string,
-  relPath: string
+  relPath: string,
+  pat?: string
 ): Promise<boolean> {
   if (await dirExists(path.join(clonePath, relPath))) {
     return true;
@@ -631,6 +981,7 @@ async function pathTrackedOrPresent(
     await runGit({
       args: ["cat-file", "-e", `HEAD:${relPath}`],
       cwd: clonePath,
+      pat,
     });
     return true;
   } catch (err) {
@@ -639,19 +990,6 @@ async function pathTrackedOrPresent(
     }
     throw err;
   }
-}
-
-async function existingCloneStagePaths(
-  clonePath: string,
-  candidates: readonly string[]
-): Promise<string[]> {
-  const present: string[] = [];
-  for (const candidate of candidates) {
-    if (await pathTrackedOrPresent(clonePath, candidate)) {
-      present.push(candidate);
-    }
-  }
-  return present;
 }
 
 async function anyFleetHostBranchExists(clonePath: string): Promise<boolean> {
@@ -680,7 +1018,10 @@ function isSafeRepoFolderName(name: string): boolean {
   );
 }
 
-async function legacyFoldersToPromote(clonePath: string): Promise<string[]> {
+async function legacyFoldersToPromote(
+  clonePath: string,
+  pat?: string
+): Promise<string[]> {
   const names = new Set<string>(LEGACY_REPO_BASE_PATHS);
   const saved = readSavedDestinationPath();
   if (saved) {
@@ -692,10 +1033,16 @@ async function legacyFoldersToPromote(clonePath: string): Promise<string[]> {
       names.add(normalized);
     }
   }
+  const hostPrev = previousHostRepoFolder();
+  names.add(hostPrev);
+  const ordered = [
+    hostPrev,
+    ...[...names].filter((name) => name !== hostPrev),
+  ];
   const found: string[] = [];
-  for (const name of names) {
+  for (const name of ordered) {
     if (
-      (await cloneHasManifest(clonePath, name)) ||
+      (await cloneHasManifest(clonePath, name, pat)) ||
       (await worktreeHasManifest(clonePath, name))
     ) {
       found.push(name);
@@ -704,55 +1051,137 @@ async function legacyFoldersToPromote(clonePath: string): Promise<string[]> {
   return found;
 }
 
+async function countCloneFolderFiles(
+  clonePath: string,
+  folder: string,
+  pat?: string
+): Promise<number> {
+  try {
+    const listed = await runGit({
+      args: ["ls-tree", "-r", "--name-only", "HEAD", folder],
+      cwd: clonePath,
+      pat,
+    });
+    return listed.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.length > 0 &&
+          line !== `${folder}/manifest.json` &&
+          !line.endsWith("/manifest.json")
+      ).length;
+  } catch {
+    return 0;
+  }
+}
+
+function pickPrimaryLegacyFolder(found: readonly string[]): string | undefined {
+  const hostPrev = previousHostRepoFolder();
+  if (found.includes(hostPrev)) {
+    return hostPrev;
+  }
+  const saved = readSavedDestinationPath();
+  if (saved) {
+    const normalized = normalizeBasePath(saved);
+    if (found.includes(normalized)) {
+      return normalized;
+    }
+  }
+  if (found.includes("sync-data")) {
+    return "sync-data";
+  }
+  return found[0];
+}
+
 /**
  * Every host branch publishes `ide-sync/`. If this clone still has a legacy
  * folder (`sync-data`, `cursor-sync`, `devin-sync`, `antigravity-sync`),
  * merge it into `ide-sync` so the next Push writes the uniform layout.
+ * The live host folder wins on overlapping files unless a leftover folder
+ * is richer. A richer leftover such as `sync-data` replaces overlapping
+ * stub copies and also contributes files the host folder does not have,
+ * so a later 3-file `cursor-sync` cannot hide the full historical backup
+ * of settings, extensions, skills, hooks, or MCP.
  */
 export async function maybeDiscoverDestinationPath(
   clonePath: string,
-  identity: RepoIdentity
+  identity: RepoIdentity,
+  pat?: string
 ): Promise<RepoIdentity> {
   const canonical = DEFAULT_REPO_BASE_PATH;
-  const legacyFolders = await legacyFoldersToPromote(clonePath);
-  const cone = [canonical, ...legacyFolders, ...LEGACY_REPO_BASE_PATHS];
-  await setSparseCheckout(clonePath, [...new Set(cone)]);
+  const legacyFolders = await legacyFoldersToPromote(clonePath, pat);
+  const folderCounts = new Map<string, number>();
+  for (const name of legacyFolders) {
+    folderCounts.set(name, await countCloneFolderFiles(clonePath, name, pat));
+  }
+  const primaryLegacy = pickPrimaryLegacyFolder(legacyFolders);
+  const primaryCount = primaryLegacy ? (folderCounts.get(primaryLegacy) ?? 0) : 0;
+  const richerLeftovers = legacyFolders.filter(
+    (name) => name !== primaryLegacy && (folderCounts.get(name) ?? 0) > primaryCount
+  );
   const canonicalAbs = path.join(clonePath, canonical);
-  const canonicalReady =
-    (await cloneHasManifest(clonePath, canonical)) ||
-    (await worktreeHasManifest(clonePath, canonical)) ||
-    (await dirExists(canonicalAbs));
-  if (!canonicalReady && legacyFolders.length === 1) {
-    const only = legacyFolders[0]!;
-    await fs.rename(path.join(clonePath, only), canonicalAbs);
+  const canonicalHasManifest =
+    (await cloneHasManifest(clonePath, canonical, pat)) ||
+    (await worktreeHasManifest(clonePath, canonical));
+  const canonicalReady = canonicalHasManifest || (await dirExists(canonicalAbs));
+  const materialize = [canonical, ...legacyFolders];
+  await setSparseCheckout(clonePath, [...new Set(materialize)], pat);
+  if (!canonicalReady && primaryLegacy) {
+    await fs.rename(path.join(clonePath, primaryLegacy), canonicalAbs);
     getLogger().appendLine(
-      `[${new Date().toISOString()}] promoted legacy sync folder ${only} to ${canonical}`
+      `[${new Date().toISOString()}] promoted legacy sync folder ${primaryLegacy} to ${canonical}`
     );
   } else {
     await fs.mkdir(canonicalAbs, { recursive: true });
-    for (const legacy of legacyFolders) {
-      const from = path.join(clonePath, legacy);
-      if (!(await dirExists(from))) {
-        continue;
+    const mergeFrom =
+      canonicalReady && legacyFolders.includes(previousHostRepoFolder())
+        ? previousHostRepoFolder()
+        : !canonicalHasManifest
+          ? primaryLegacy
+          : undefined;
+    if (mergeFrom) {
+      const from = path.join(clonePath, mergeFrom);
+      if (await dirExists(from)) {
+        await mergeMissingTree(from, canonicalAbs);
+        await mergeMissingManifestEntries(from, canonicalAbs);
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] merged legacy sync folder ${mergeFrom} into ${canonical}`
+        );
       }
-      await mergeMissingTree(from, canonicalAbs);
+    }
+  }
+  for (const extra of richerLeftovers) {
+    const from = path.join(clonePath, extra);
+    if (await dirExists(from)) {
+      await mergeOverwriteTree(from, canonicalAbs);
+      await mergeMissingManifestEntries(from, canonicalAbs, true);
       getLogger().appendLine(
-        `[${new Date().toISOString()}] merged legacy sync folder ${legacy} into ${canonical}`
+        `[${new Date().toISOString()}] merged richer leftover sync folder ${extra} into ${canonical}`
       );
+    }
+  }
+  if (primaryLegacy && canonicalReady) {
+    const from = path.join(clonePath, primaryLegacy);
+    if (await dirExists(from)) {
+      await mergeMissingManifestEntries(from, canonicalAbs);
     }
   }
   for (const legacy of new Set([...legacyFolders, ...LEGACY_REPO_BASE_PATHS])) {
     await fs.rm(path.join(clonePath, legacy), { recursive: true, force: true });
   }
+  await setSparseCheckout(clonePath, [canonical], pat);
   await promoteLegacyGrokBuildPrefixes(clonePath, canonical);
+  await attestCanonicalCloneManifest(clonePath, canonical);
   return { ...identity, basePath: canonical };
 }
 
 export async function rediscoverCloneLayout(
   clonePath: string,
-  identity: RepoIdentity
+  identity: RepoIdentity,
+  pat?: string
 ): Promise<RepoIdentity> {
-  return maybeDiscoverDestinationPath(clonePath, identity);
+  return maybeDiscoverDestinationPath(clonePath, identity, pat);
 }
 
 async function promoteLegacyGrokBuildPrefixes(
@@ -772,7 +1201,7 @@ async function promoteLegacyGrokBuildPrefixes(
       continue;
     }
     if (await dirExists(to)) {
-      await mergeMissingTree(from, to);
+      await mergePrefixTree(from, to);
       await fs.rm(from, { recursive: true, force: true });
     } else {
       await fs.rename(from, to);
@@ -893,7 +1322,7 @@ export async function cloneNonEmpty(
     timeoutMs: 180_000,
   });
   await configureCloneLocal(clonePath);
-  await setSparseCheckout(clonePath, identity.basePath);
+  await setSparseCheckout(clonePath, identity.basePath, pat);
   await checkoutBranch(clonePath, identity.branch, pat);
 }
 
@@ -952,11 +1381,8 @@ export async function ensureSyncClone(
     if (identity.branch !== requestedBranch) {
       await checkoutBranch(clonePath, identity.branch, pat);
     }
-    identity = await maybeDiscoverDestinationPath(clonePath, identity);
-    await setSparseCheckout(clonePath, [
-      identity.basePath,
-      ...LEGACY_REPO_BASE_PATHS,
-    ]);
+    identity = await maybeDiscoverDestinationPath(clonePath, identity, pat);
+    await setSparseCheckout(clonePath, identity.basePath, pat);
     await assertHostBranchAdopted(clonePath, identity, pat);
     await clearCompletedFileSyncOnIdentityChange(context, identity);
     return { clonePath, identity, empty: false };
@@ -976,11 +1402,8 @@ export async function ensureSyncClone(
     pat
   );
   await checkoutBranch(clonePath, identity.branch, pat);
-  identity = await maybeDiscoverDestinationPath(clonePath, identity);
-  await setSparseCheckout(clonePath, [
-    identity.basePath,
-    ...LEGACY_REPO_BASE_PATHS,
-  ]);
+  identity = await maybeDiscoverDestinationPath(clonePath, identity, pat);
+  await setSparseCheckout(clonePath, identity.basePath, pat);
   await assertHostBranchAdopted(clonePath, identity, pat);
   await clearCompletedFileSyncOnIdentityChange(context, identity);
   return { clonePath, identity, empty: false };
@@ -994,17 +1417,45 @@ export async function commitCloneChanges(options: {
 }): Promise<boolean> {
   assertGitIdentity(options);
   throwIfAborted();
-  const stagedPaths = await existingCloneStagePaths(options.clonePath, [
-    options.basePath,
-    ...LEGACY_REPO_BASE_PATHS,
-  ]);
+  const candidates = [options.basePath, ...LEGACY_REPO_BASE_PATHS];
+  const addPaths: string[] = [];
+  const removePaths: string[] = [];
+  for (const candidate of candidates) {
+    if (await dirExists(path.join(options.clonePath, candidate))) {
+      addPaths.push(candidate);
+      continue;
+    }
+    if (await pathTrackedOrPresent(options.clonePath, candidate)) {
+      removePaths.push(candidate);
+    }
+  }
+  const stagedPaths = [...addPaths, ...removePaths];
   if (stagedPaths.length === 0) {
     return false;
   }
-  await runGit({
-    args: ["add", "-A", "--sparse", "--", ...stagedPaths],
-    cwd: options.clonePath,
-  });
+  if (addPaths.length > 0) {
+    await runGit({
+      args: ["add", "-A", "--sparse", "--", ...addPaths],
+      cwd: options.clonePath,
+    });
+  }
+  for (const legacy of removePaths) {
+    // Sparse clones keep deleted legacy folders as skip-worktree index
+    // entries. `git add` then fails with "pathspec did not match"; `git rm
+    // --sparse --cached` stages the deletion so the next Push can drop them.
+    await runGit({
+      args: [
+        "rm",
+        "-r",
+        "--sparse",
+        "--cached",
+        "--ignore-unmatch",
+        "--",
+        legacy,
+      ],
+      cwd: options.clonePath,
+    });
+  }
   const status = await runGit({
     args: ["status", "--porcelain", "--", ...stagedPaths],
     cwd: options.clonePath,

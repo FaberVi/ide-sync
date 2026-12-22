@@ -8,10 +8,13 @@ import { GitHubRepoClient, githubCommitIdentity } from "./github-repo.js";
 import { ensureRepoExistsInteractive } from "./remote/ensure-repo.js";
 import { parseOwnerRepo, readDestinationSettings } from "./remote/destination.js";
 import {
+  clearPendingCloneReset,
+  clearStagedAbortMarker,
   divergedMessage,
   ensureSyncClone,
   originAheadMessage,
   relationToOrigin,
+  removeSyncClone,
   replayStagedAbortMarkerIfNeeded,
   type EnsuredClone,
   type GitRelation,
@@ -136,7 +139,7 @@ export async function prepareRepoSync(
   direction: "push" | "pull",
   trigger: SyncOpTrigger,
   progress: vscode.Progress<SyncProgressReport>,
-  options?: { quietAuthFailure?: boolean }
+  options?: { quietAuthFailure?: boolean; freshClone?: boolean }
 ): Promise<PreparedRepoSync | undefined> {
   const authFailedMessage = "GitHub token not configured. Configure your token to sync.";
   const tokenRejectedMessage = "GitHub token was rejected by GitHub. Reconfigure your token to sync.";
@@ -304,12 +307,24 @@ export async function prepareRepoSync(
   // A staged-deletion commit left ahead by an aborted Sync Now must be
   // replayed/reset before ANY trigger (manual or scheduled push included)
   // can publish it. Quiet staging probes also stop here (log-only path).
-  const replay = await replayStagedAbortMarkerIfNeeded(context);
-  if (replay === "stop") {
-    return failPrepare(
-      "Staged deletion recovery required: a previous Sync Now left a staged deletion commit in the clone that could not be verified or reset. Run Sync Now to replay the recovery, or inspect the clone manually.",
-      "UNKNOWN"
+  // Reset to remote discards the local clone, so recovery against that
+  // clone is skipped and the marker is cleared with the wipe.
+  if (options?.freshClone) {
+    await clearStagedAbortMarker(context);
+    await clearPendingCloneReset(context);
+    progress.report({ message: "Removing local git clone…" });
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Reset to remote: removing local git clone before recloning`
     );
+    await removeSyncClone(context);
+  } else {
+    const replay = await replayStagedAbortMarkerIfNeeded(context);
+    if (replay === "stop") {
+      return failPrepare(
+        "Staged deletion recovery required: a previous Sync Now left a staged deletion commit in the clone that could not be verified or reset. Run Sync Now to replay the recovery, or inspect the clone manually.",
+        "UNKNOWN"
+      );
+    }
   }
 
   progress.report({ message: "Updating local git clone…" });

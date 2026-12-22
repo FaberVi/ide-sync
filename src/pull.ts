@@ -45,9 +45,11 @@ import {
 } from "./sync-copy.js";
 import {
   currentHeadSha,
+  ensureSyncClone,
   ffMergeFromOrigin,
   persistPendingCloneReset,
   clearPendingCloneReset,
+  relationToOrigin,
   resetCloneWorktree,
   resetHardToOrigin,
   rediscoverCloneLayout,
@@ -247,7 +249,7 @@ async function doPull(
   // action: adopt a missing host branch on its own (main is already gone)
   // instead of blocking a virgin machine on the same modal Push uses. Moving
   // and deleting main still waits for an interactive Push / Sync Now.
-  if (trigger !== "syncNow") {
+  const runMigration = async (): Promise<boolean> => {
     const { migrateMainBranchIfNeeded } = await import("./migrate-host-branch.js");
     const migration = await migrateMainBranchIfNeeded(context, {
       // Pull and Reset only need the non-destructive adopt path on a
@@ -259,19 +261,54 @@ async function doPull(
       return false;
     }
     if (migration.status === "failed") {
-      return failSync(
+      await failSync(
         context,
         "pull",
         trigger,
         migration.message ?? "Branch migration failed.",
         "UNKNOWN"
       );
+      return false;
+    }
+    return true;
+  };
+
+  // Reset to remote must not inspect a dirty leftover clone: wipe and
+  // reclone first, then adopt the host branch on the fresh clone.
+  if (trigger !== "syncNow" && !resetToRemote) {
+    if (!(await runMigration())) {
+      return false;
     }
   }
 
-  const prepared = await prepareRepoSync(context, "pull", trigger, progress);
+  const prepared = await prepareRepoSync(context, "pull", trigger, progress, {
+    freshClone: resetToRemote,
+  });
   if (!prepared) {
     return false;
+  }
+  if (trigger !== "syncNow" && resetToRemote) {
+    if (!(await runMigration())) {
+      return false;
+    }
+    try {
+      prepared.clone = await ensureSyncClone(context, prepared.token);
+      prepared.relation = prepared.clone.empty
+        ? "empty"
+        : await relationToOrigin(
+            prepared.clone.clonePath,
+            prepared.clone.identity.branch
+          );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return failSync(
+        context,
+        "pull",
+        trigger,
+        `Could not update local git clone: ${message}`,
+        /401|403|auth/i.test(message) ? "AUTH_FAILED" : "NETWORK_ERROR"
+      );
+    }
   }
   const hostBlock = await blockReasonForClone(
     prepared.clone.clonePath,
@@ -300,8 +337,8 @@ async function doPull(
   }
 
   const preSha = (await currentHeadSha(clone.clonePath)) ?? "HEAD";
-  await resetCloneWorktree(clone.clonePath);
-  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity);
+  await resetCloneWorktree(clone.clonePath, token);
+  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity, token);
   const priorJournal = getSyncFileJournal();
   setSyncFileJournal({
     backupEntries: priorJournal?.backupEntries ?? [],
@@ -315,9 +352,9 @@ async function doPull(
     await resetHardToOrigin(clone.clonePath, clone.identity.branch, token);
   } else {
     progress.report({ message: "Fast-forwarding clone…" });
-    await ffMergeFromOrigin(clone.clonePath, clone.identity.branch);
+    await ffMergeFromOrigin(clone.clonePath, clone.identity.branch, token);
   }
-  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity);
+  clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity, token);
 
   await persistPendingCloneReset(context, {
     clonePath: clone.clonePath,
