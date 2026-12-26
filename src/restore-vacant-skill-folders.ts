@@ -14,6 +14,7 @@ import {
   resolveCloneAbs,
 } from "./sync-copy.js";
 import {
+  intentionallyRemovedSkillPrefixes,
   isSafeSkillFolderPath,
   isVacantSkillDirectory,
   keyUnderSkillPrefix,
@@ -87,6 +88,9 @@ export async function restoreVacantSkillFoldersFromClone(options: {
    * files written before a later confirmation was given.
    */
   createdPaths?: string[];
+  /** Sync-state checksums before this run; enables offline-deletion detection. */
+  previousLocalChecksums?: Record<string, string>;
+  pendingDeletions?: readonly string[];
 }): Promise<string[]> {
   const roots = options.roots ?? resolveSyncRoots();
   const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
@@ -107,6 +111,13 @@ export async function restoreVacantSkillFoldersFromClone(options: {
     byPrefix.set(prefix, keys);
   }
 
+  const skipRefillPrefixes = await intentionallyRemovedSkillPrefixes({
+    cloneSkillPrefixes: byPrefix.keys(),
+    roots,
+    previousLocalChecksums: options.previousLocalChecksums,
+    pendingDeletions: options.pendingDeletions,
+  });
+
   const scopeRoots = [
     roots.cursorUser,
     roots.dotCursor,
@@ -116,6 +127,9 @@ export async function restoreVacantSkillFoldersFromClone(options: {
 
   const restored: string[] = [];
   for (const [prefix, keys] of byPrefix) {
+    if (skipRefillPrefixes.has(prefix)) {
+      continue;
+    }
    for (const skillDir of skillFolderAbsolutePaths(prefix, roots)) {
     if (!isSafeSkillFolderPath(skillDir, roots)) {
       continue;
@@ -387,6 +401,8 @@ export async function listVacantSkillRestoreKeys(options: {
   clonePath: string;
   basePath: string;
   roots?: SyncRoots;
+  previousLocalChecksums?: Record<string, string>;
+  pendingDeletions?: readonly string[];
 }): Promise<string[]> {
   const roots = options.roots ?? resolveSyncRoots();
   let index: Awaited<ReturnType<typeof indexCloneSyncFiles>>;
@@ -414,6 +430,12 @@ export async function listVacantSkillRestoreKeys(options: {
     keys.push(key);
     byPrefix.set(prefix, keys);
   }
+  const skipRefillPrefixes = await intentionallyRemovedSkillPrefixes({
+    cloneSkillPrefixes: byPrefix.keys(),
+    roots,
+    previousLocalChecksums: options.previousLocalChecksums,
+    pendingDeletions: options.pendingDeletions,
+  });
   const scopeRoots = [
     roots.cursorUser,
     roots.dotCursor,
@@ -422,6 +444,9 @@ export async function listVacantSkillRestoreKeys(options: {
   ];
   const restored: string[] = [];
   for (const [prefix, keys] of byPrefix) {
+    if (skipRefillPrefixes.has(prefix)) {
+      continue;
+    }
    for (const skillDir of skillFolderAbsolutePaths(prefix, roots)) {
     if (!isSafeSkillFolderPath(skillDir, roots)) {
       continue;

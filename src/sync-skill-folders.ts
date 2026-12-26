@@ -360,6 +360,73 @@ export function skillConflictExtraLocalFiles(options: {
   return warnings;
 }
 
+/** True when sync state attests this skill prefix was published before. */
+export function skillPrefixHadSyncedFiles(
+  prefix: string,
+  previousLocalChecksums: Record<string, string> | undefined,
+  pendingDeletions?: readonly string[]
+): boolean {
+  if (pendingDeletions?.some((key) => keyUnderSkillPrefix(key, prefix))) {
+    return true;
+  }
+  if (!previousLocalChecksums) {
+    return false;
+  }
+  return Object.keys(previousLocalChecksums).some((key) =>
+    keyUnderSkillPrefix(key, prefix)
+  );
+}
+
+/**
+ * Skill prefixes the user removed while sync was offline: the canonical
+ * local folder is gone or vacant, but sync state still attests the prefix.
+ * Do not refill these from the clone on push/pull, and do not treat a
+ * vacant shell as mirror-delete protection.
+ */
+export async function intentionallyRemovedSkillPrefixes(options: {
+  cloneSkillPrefixes: Iterable<string>;
+  roots: SyncRoots;
+  previousLocalChecksums?: Record<string, string>;
+  pendingDeletions?: readonly string[];
+}): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const prefix of options.cloneSkillPrefixes) {
+    if (
+      !skillPrefixHadSyncedFiles(
+        prefix,
+        options.previousLocalChecksums,
+        options.pendingDeletions
+      )
+    ) {
+      continue;
+    }
+    const dirs = skillFolderAbsolutePaths(prefix, options.roots);
+    if (dirs.length === 0) {
+      continue;
+    }
+    let removed = false;
+    for (const skillDir of dirs) {
+      if (!isSafeSkillFolderPath(skillDir, options.roots)) {
+        continue;
+      }
+      if (await isVacantSkillDirectory(skillDir)) {
+        removed = true;
+        break;
+      }
+      try {
+        await fs.stat(skillDir);
+      } catch {
+        removed = true;
+        break;
+      }
+    }
+    if (removed) {
+      out.add(prefix);
+    }
+  }
+  return out;
+}
+
 /**
  * True when the skill directory exists and contains no files.
  * A missing directory is a real removal, not a vacant shell.

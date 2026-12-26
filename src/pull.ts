@@ -360,6 +360,7 @@ async function doPull(
 
   progress.report({ message: "Comparing clone to Grok Build folders…" });
   await ensureExtensionsJsonOnDisk();
+  const previousState = await loadSyncState(context);
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
   );
@@ -368,6 +369,8 @@ async function doPull(
     clonePath: clone.clonePath,
     basePath: clone.identity.basePath,
     createdPaths: vacantCreatedPaths,
+    previousLocalChecksums: previousState?.localChecksums,
+    pendingDeletions: previousState?.pendingDeletions,
   });
   // Journal the refill: cancelling at the confirm panel (or later) rolls
   // back through rollbackSyncFileJournal, which must also undo files this
@@ -380,7 +383,6 @@ async function doPull(
       }
     }
   }
-  const previousState = await loadSyncState(context);
   const previousChecksums = previousState?.localChecksums ?? {};
   const preserveLocalOnly = trigger === "syncNow" && !resetToRemote;
   let plan = await planCloneToCursor(clone.clonePath, clone.identity.basePath, {
