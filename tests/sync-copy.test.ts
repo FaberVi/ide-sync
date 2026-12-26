@@ -1415,6 +1415,68 @@ describe("agent store skill sync", () => {
     ).rejects.toThrow();
   });
 
+  it("push removes stale clone skills when offline deletion left a vacant canonical shell", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(roots.agentStoreFiles, "skills/keep/SKILL.md", "# keep\n");
+    await fs.mkdir(path.join(roots.agentStoreFiles, "skills", "gone"), {
+      recursive: true,
+    });
+    for (const name of ["keep", "gone"]) {
+      await writeLocal(clone, `ide-sync/dot-grokbuild/skills/${name}/SKILL.md`, `# ${name}\n`);
+    }
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/keep/SKILL.md": "# keep\n",
+      "dot-grokbuild/skills/gone/SKILL.md": "# gone\n",
+    });
+
+    const result = await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+      previousLocalChecksums: {
+        "dot-grokbuild/skills/keep/SKILL.md": "aa",
+        "dot-grokbuild/skills/gone/SKILL.md": "bb",
+      },
+    });
+    expect(result.deletedKeys).toContain("dot-grokbuild/skills/gone/SKILL.md");
+    await expect(
+      fs.access(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "gone", "SKILL.md")
+      )
+    ).rejects.toThrow();
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "keep", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("# keep\n");
+    await expect(
+      fs.access(path.join(roots.agentStoreFiles, "skills", "gone", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("still refills a vacant skill shell when sync state has never seen the prefix", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    const vacant = path.join(roots.agentStoreFiles, "skills", "new-remote");
+    await fs.mkdir(vacant, { recursive: true });
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/new-remote/SKILL.md", "# remote\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/new-remote/SKILL.md": "# remote\n",
+    });
+
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+      previousLocalChecksums: {
+        "dot-grokbuild/skills/other/SKILL.md": "x",
+      },
+    });
+    expect(
+      await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")
+    ).toBe("# remote\n");
+  });
+
   it("push refuses after a store-only rename leaves a remote-held shadow copy", async () => {
     const { roots, clone, writeLocal } = await fixture();
     await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "foo\n");

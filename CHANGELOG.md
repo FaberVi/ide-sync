@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Push and Sync no longer leave skills on the remote when a skill was removed while the IDE was closed: vacant-refill used to copy the remote skill back into an empty local shell before mirror-delete, and the vacant guard then skipped deleting it. Sync state now detects offline skill deletions (missing or vacant canonical folder with prior checksums or pending deletions) and publishes the removal instead of refilling.
+
 ## v3.3.0
 
 ### Added

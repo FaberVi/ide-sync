@@ -150,10 +150,13 @@ async function runActivationRefill(
     const identity = readRepoIdentity();
     if (identity) {
       const clonePath = getSyncClonePath(context);
+      const activationState = await loadSyncState(context);
       const restored = await restoreVacantSkillFoldersFromClone({
         clonePath,
         basePath: await resolveReadableCloneBasePath(clonePath, identity.basePath),
         createdPaths,
+        previousLocalChecksums: activationState?.localChecksums,
+        pendingDeletions: activationState?.pendingDeletions,
       });
       if (restored.length > 0) {
         try {

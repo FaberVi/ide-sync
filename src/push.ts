@@ -257,10 +257,11 @@ async function doPush(
   const preSha = (await currentHeadSha(clone.clonePath)) ?? "HEAD";
   await resetCloneWorktree(clone.clonePath, token);
   clone.identity = await rediscoverCloneLayout(clone.clonePath, clone.identity, token);
+  const previousState = await loadSyncState(context);
   setSyncFileJournal({
     backupEntries: [],
     createdPaths: [],
-    previousSyncState: await loadSyncState(context),
+    previousSyncState: previousState,
     cloneReset: { clonePath: clone.clonePath, sha: preSha },
   });
 
@@ -277,6 +278,8 @@ async function doPush(
     clonePath: clone.clonePath,
     basePath: clone.identity.basePath,
     profileName,
+    previousLocalChecksums: previousState?.localChecksums,
+    pendingDeletions: previousState?.pendingDeletions,
   });
 
   progress.report({ message: "Committing…" });
@@ -302,7 +305,6 @@ async function doPush(
   // instead of leaving it ahead of the saved base state. The boundary is
   // the state save below — a later history-write failure rolls back the
   // file journal but does not (and must not) reset an already-saved push.
-  const previousState = await loadSyncState(context);
   const cloneChecksums = await hashCloneSyncFiles(clone.clonePath, clone.identity.basePath);
   const next = buildRepoSyncState({
     previous: previousState,
@@ -440,12 +442,20 @@ export async function stageDeletionsAndRebase(
   // source the enumeration below reads (a fresh resolve inside restore
   // could disagree if the store mounts/unmounts between the two).
   const stageRoots = resolveSyncRoots();
+  let stagePreviousState: Awaited<ReturnType<typeof loadSyncState>>;
+  try {
+    stagePreviousState = await loadSyncState(context);
+  } catch {
+    stagePreviousState = undefined;
+  }
   try {
     await restoreVacantSkillFoldersFromClone({
       clonePath: prepared.clone.clonePath,
       basePath: prepared.clone.identity.basePath,
       roots: stageRoots,
       createdPaths: stageCreatedPaths,
+      previousLocalChecksums: stagePreviousState?.localChecksums,
+      pendingDeletions: stagePreviousState?.pendingDeletions,
     });
   } catch (err) {
     // Restore rolls back its own writes only when NO journal owns them;

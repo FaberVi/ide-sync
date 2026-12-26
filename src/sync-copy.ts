@@ -18,6 +18,7 @@ import {
   canonicalSkillSegmentKey,
   isSafeSkillFolderPath,
   partitionShadowBlockedKeys,
+  intentionallyRemovedSkillPrefixes,
   isVacantSkillDirectory,
   keyUnderSkillPrefix,
   skillFolderAbsolutePaths,
@@ -194,12 +195,15 @@ export async function copyCursorToClone(options: {
   clonePath: string;
   basePath: string;
   profileName: string;
+  previousLocalChecksums?: Record<string, string>;
+  pendingDeletions?: readonly string[];
 }): Promise<CursorToCloneResult> {
   throwIfAborted();
   if (activeHostKind() === "unsupported") {
     throw new Error(UNSUPPORTED_IDE_MESSAGE);
   }
   const roots = resolveSyncRoots();
+  const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
   const { restoreVacantSkillFoldersFromClone } = await import(
     "./restore-vacant-skill-folders.js"
   );
@@ -209,6 +213,8 @@ export async function copyCursorToClone(options: {
     basePath: options.basePath,
     roots,
     createdPaths: vacantCreatedPaths,
+    previousLocalChecksums: options.previousLocalChecksums,
+    pendingDeletions: options.pendingDeletions,
   });
   const journalAfterVacant = getSyncFileJournal();
   if (journalAfterVacant && vacantCreatedPaths.length > 0) {
@@ -258,11 +264,20 @@ export async function copyCursorToClone(options: {
       }
     }
   }
-  // Clone index + previous manifest load BEFORE any writes: every refusal
-  // below (absent root, oversized-with-clone-copy, corrupt manifest) must
-  // fail the push with the clone and its manifest untouched.
-  const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
+  // Clone index loaded before vacant refill; reload manifest before writes.
   const previousManifest = await readCloneManifest(options.clonePath, options.basePath);
+  const intentionalSkillRemovals = await intentionallyRemovedSkillPrefixes({
+    cloneSkillPrefixes: [
+      ...new Set(
+        [...index.nested.keys(), ...index.dashed.keys()]
+          .map((key) => skillFolderPrefix(key))
+          .filter((p): p is string => p !== undefined)
+      ),
+    ],
+    roots,
+    previousLocalChecksums: options.previousLocalChecksums,
+    pendingDeletions: options.pendingDeletions,
+  });
   const cloneKeysAll = [...index.nested.keys(), ...index.dashed.keys()];
   // Case-variant twins / skipped link entries at sync-key paths make
   // the clone bytes ambiguous: refuse before writing (a write would
@@ -506,6 +521,9 @@ export async function copyCursorToClone(options: {
       continue;
     }
     seenPrefixes.add(prefix);
+    if (intentionalSkillRemovals.has(prefix)) {
+      continue;
+    }
     // A folder vacant in the canonical local copy (after the refill
     // above, only when the refill could not land) must not
     // mirror-delete clone keys. Same for a partial refill residue:

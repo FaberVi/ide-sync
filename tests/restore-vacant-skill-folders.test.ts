@@ -168,6 +168,34 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     expect(await isVacantSkillDirectory(vacant)).toBe(false);
   });
 
+  it("does not refill a vacant shell when sync state shows the user deleted the skill offline", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-offline-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "gone-offline");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "gone-offline");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# gone\n");
+
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+      previousLocalChecksums: {
+        "dot-grokbuild/skills/gone-offline/SKILL.md": "deadbeef",
+      },
+    });
+    expect(restored).toEqual([]);
+    await expect(fs.access(path.join(vacant, "SKILL.md"))).rejects.toThrow();
+    expect(await isVacantSkillDirectory(vacant)).toBe(true);
+  });
+
   it("fails the restore when the rollback unlink itself fails (no partial folder published)", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-rb-"));
     const dotCursor = path.join(tmp, "dot");
