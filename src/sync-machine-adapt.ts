@@ -78,9 +78,13 @@ export function isPortablePathAdaptationSyncKey(syncKey: string): boolean {
   return false;
 }
 
-function isHookConfigSyncKey(syncKey: string): boolean {
+export function isHookConfigSyncKey(syncKey: string): boolean {
   const file = syncKey.split("/").pop()?.toLowerCase();
   return file === "hooks.json" || file === "hooks.v1.json";
+}
+
+function isDocTemplateProfileUsername(username: string): boolean {
+  return /[<>*?]/.test(username);
 }
 
 function bufferLooksBinary(buf: Buffer): boolean {
@@ -175,6 +179,9 @@ function adaptForeignProfilePaths(text: string, ctx: MachinePathContext): string
     for (let guard = 0; guard < 50; guard += 1) {
       const next = replaceFirst(out, winPat, "i", (match) => {
         const user = match[3]!;
+        if (isDocTemplateProfileUsername(user)) {
+          return match[0];
+        }
         if (user.toLowerCase() === currentUser.toLowerCase()) {
           return match[0];
         }
@@ -240,7 +247,13 @@ function profilePrefixToPlaceholder(text: string, ctx: MachinePathContext): stri
   let out = text;
   const winPat = "([A-Za-z]:)([/\\\\])Users\\2([^/\\\\]+)(?=[/\\\\]|$)";
   for (let guard = 0; guard < 50; guard += 1) {
-    const next = replaceFirst(out, winPat, "i", () => ph);
+    const next = replaceFirst(out, winPat, "i", (match) => {
+      const user = match[3]!;
+      if (isDocTemplateProfileUsername(user)) {
+        return match[0]!;
+      }
+      return ph;
+    });
     if (next === out) {
       break;
     }
@@ -484,18 +497,9 @@ function mergeHookDocuments(
   const applyMergeOnArray = (
     remoteArr: unknown[],
     localArr: unknown[],
-    label: string
+    _label: string
   ): unknown[] => {
-    const byFp = new Map<string, HookEntry>();
-    const passthrough: unknown[] = [];
-    for (const item of remoteArr) {
-      if (isHookEntry(item)) {
-        byFp.set(hookFingerprint(item, ctx), item);
-      } else {
-        passthrough.push(item);
-      }
-    }
-    const localFps = new Set<string>();
+    const localPortable = new Map<string, HookEntry>();
     for (const item of localArr) {
       if (!isHookEntry(item)) {
         continue;
@@ -504,25 +508,51 @@ function mergeHookDocuments(
         ...item,
         command: adaptTextPaths(item.command!, ctx, "toRemote"),
       };
-      const fp = hookFingerprint(portableLocal, ctx);
-      localFps.add(fp);
-      byFp.set(fp, portableLocal);
+      localPortable.set(hookFingerprint(portableLocal, ctx), portableLocal);
     }
-    for (const fp of [...byFp.keys()]) {
-      if (localFps.has(fp)) {
+    const emittedRemoteFp = new Set<string>();
+    const output: unknown[] = [];
+    for (const item of remoteArr) {
+      if (!isHookEntry(item)) {
+        output.push(item);
         continue;
       }
-      const item = byFp.get(fp)!;
+      const fp = hookFingerprint(item, ctx);
+      const localMatch = localPortable.get(fp);
+      if (localMatch) {
+        output.push(localMatch);
+        emittedRemoteFp.add(fp);
+        continue;
+      }
       const satisfiable = hookCommandSatisfiable(
         adaptTextPaths(item.command!, ctx, "toLocal"),
         ctx,
         probe
       );
-      if (satisfiable) {
-        byFp.delete(fp);
+      if (!satisfiable) {
+        output.push(item);
+        emittedRemoteFp.add(fp);
       }
     }
-    return [...passthrough, ...byFp.values()];
+    for (const [fp, item] of localPortable) {
+      if (!emittedRemoteFp.has(fp)) {
+        output.push(item);
+      }
+    }
+    for (const item of localArr) {
+      if (isHookEntry(item)) {
+        continue;
+      }
+      const serialized = JSON.stringify(item);
+      if (
+        !output.some(
+          (existing) => !isHookEntry(existing) && JSON.stringify(existing) === serialized
+        )
+      ) {
+        output.push(item);
+      }
+    }
+    return output;
   };
 
   if (Array.isArray(merged["hooks"]) || Array.isArray(localDoc["hooks"])) {

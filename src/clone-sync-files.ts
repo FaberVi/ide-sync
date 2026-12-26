@@ -13,6 +13,7 @@ import { enumerateActiveHostFiles, isBlockedActiveHostSyncKey } from "./host-pro
 import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
 import { isLegacyDashedRelative } from "./remote/path-map.js";
 import { transformForSyncRepository } from "./sync-transform.js";
+import { isHookConfigSyncKey } from "./sync-machine-adapt.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
@@ -532,22 +533,18 @@ export async function readCloneBuffer(
   return decoded;
 }
 
+export type CloneChecksumContext = {
+  clonePath: string;
+  basePath: string;
+};
+
 export async function hashCursorSyncFiles(
-  roots?: SyncRoots
+  roots?: SyncRoots,
+  clone?: CloneChecksumContext
 ): Promise<Record<string, string>> {
   const entries = roots ? await enumerateSyncFiles(roots) : await enumerateActiveHostFiles();
-  const out: Record<string, string> = {};
-  for (const entry of entries) {
-    try {
-      const buf = await fs.readFile(entry.absolutePath);
-      out[entry.relativeSyncKey] = computeChecksum(
-        transformForSyncRepository(buf, entry.relativeSyncKey, { roots })
-      );
-    } catch {
-      // skip unreadable
-    }
-  }
-  return out;
+  const { checksums } = await hashCursorSyncFilesWithFailures(entries, roots, clone);
+  return checksums;
 }
 
 /**
@@ -556,15 +553,41 @@ export async function hashCursorSyncFiles(
  */
 export async function hashCursorSyncFilesWithFailures(
   entries: readonly SyncFileEntry[],
-  roots?: SyncRoots
+  roots?: SyncRoots,
+  clone?: CloneChecksumContext
 ): Promise<{ checksums: Record<string, string>; failures: string[] }> {
   const checksums: Record<string, string> = {};
   const failures: string[] = [];
+  let cloneIndex: Awaited<ReturnType<typeof indexCloneSyncFiles>> | undefined;
+  let cloneManifest: Manifest | undefined;
+  if (clone) {
+    cloneIndex = await indexCloneSyncFiles(clone.clonePath, clone.basePath);
+    cloneManifest = await readCloneManifest(clone.clonePath, clone.basePath);
+  }
   for (const entry of entries) {
     try {
       const buf = await fs.readFile(entry.absolutePath);
+      let cloneBuf: Buffer | undefined;
+      if (clone && cloneIndex && isHookConfigSyncKey(entry.relativeSyncKey)) {
+        const abs = resolveCloneAbs(cloneIndex, entry.relativeSyncKey);
+        if (abs) {
+          const manifestEntry =
+            cloneManifest !== undefined
+              ? manifestEntryFor(cloneManifest, entry.relativeSyncKey)
+              : undefined;
+          try {
+            if (cloneManifest !== undefined && manifestEntry !== undefined) {
+              cloneBuf = await readCloneBuffer(abs, entry.relativeSyncKey, cloneManifest);
+            } else {
+              cloneBuf = await fs.readFile(abs);
+            }
+          } catch {
+            cloneBuf = undefined;
+          }
+        }
+      }
       checksums[entry.relativeSyncKey] = computeChecksum(
-        transformForSyncRepository(buf, entry.relativeSyncKey, { roots })
+        transformForSyncRepository(buf, entry.relativeSyncKey, { roots, cloneBuf })
       );
     } catch {
       failures.push(entry.relativeSyncKey);

@@ -9,6 +9,32 @@ export type FileIoProbe = {
 const OPTIONAL_DIR_FLAG =
   /^--(?:data-dir|data_dir|log-dir|cache-dir|config-dir|output-dir|storage-dir|db-path|state-dir)$/i;
 
+/** Interpreter flags that take a script/module path on the next token. */
+const SCRIPT_ARG_FLAGS = new Set(
+  [
+    "-r",
+    "--require",
+    "-i",
+    "--interactive",
+    "-m",
+    "--module",
+  ].map((s) => s.toLowerCase())
+);
+
+/** Flags that run inline code; no script file must exist afterward. */
+const INLINE_CODE_FLAGS = new Set(
+  [
+    "-e",
+    "--eval",
+    "-eval",
+    "-c",
+    "--command",
+    "-command",
+    "-encodedcommand",
+    "--encodedcommand",
+  ].map((s) => s.toLowerCase())
+);
+
 const SCRIPT_INTERPRETERS = new Set(
   [
     "node",
@@ -79,6 +105,12 @@ function isPathLikeToken(token: string): boolean {
   if (t.startsWith("./") || t.startsWith(".\\") || t.startsWith("../") || t.startsWith("..\\")) {
     return true;
   }
+  if (t.startsWith("~/") || t === "~") {
+    return true;
+  }
+  if (t.includes("%") && /%[A-Za-z_][A-Za-z0-9_]*%/.test(t)) {
+    return true;
+  }
   if (isWindowsPathLike(t)) {
     return true;
   }
@@ -91,8 +123,28 @@ function isPathLikeToken(token: string): boolean {
   return false;
 }
 
+function expandCommandPathTokens(raw: string, ctx: MachinePathContext): string {
+  let t = stripQuotes(raw);
+  if (ctx.platform === "win32") {
+    t = t.replace(/%([^%]+)%/g, (_, name: string) => process.env[name] ?? `%${name}%`);
+  }
+  const home = ctx.userProfile || ctx.home;
+  if (t.startsWith("~/")) {
+    const platPath = ctx.platform === "win32" ? path.win32 : path.posix;
+    return platPath.join(home, t.slice(2));
+  }
+  if (t === "~") {
+    return home;
+  }
+  const platPath = ctx.platform === "win32" ? path.win32 : path.posix;
+  if (t.includes("$HOME")) {
+    t = t.replace(/\$HOME\b/g, home);
+  }
+  return t;
+}
+
 function resolveHookFilesystemPath(raw: string, ctx: MachinePathContext): string {
-  const t = stripQuotes(raw);
+  const t = expandCommandPathTokens(raw, ctx);
   const platPath = ctx.platform === "win32" ? path.win32 : path.posix;
   if (platPath.isAbsolute(t)) {
     return platPath.normalize(t);
@@ -105,6 +157,13 @@ function interpreterBaseName(exe: string): string {
   const base = path.win32.basename(exe.replace(/"/g, ""));
   const dot = base.lastIndexOf(".");
   return (dot >= 0 ? base.slice(0, dot) : base).toLowerCase();
+}
+
+function pushRequiredPath(required: string[], raw: string, ctx: MachinePathContext): void {
+  const resolved = resolveHookFilesystemPath(raw, ctx);
+  if (!required.includes(resolved)) {
+    required.push(resolved);
+  }
 }
 
 /**
@@ -126,7 +185,7 @@ export function hookFilesystemDependencies(
   const exeInterp = interpreterBaseName(exe);
 
   if (isPathLikeToken(exeRaw)) {
-    required.push(resolveHookFilesystemPath(exe, ctx));
+    pushRequiredPath(required, exe, ctx);
   }
 
   let i = 1;
@@ -142,8 +201,11 @@ export function hookFilesystemDependencies(
       const t = stripQuotes(parts[i]!).toLowerCase();
       if (t === "/c" || t === "/k") {
         i += 1;
-        if (i < parts.length && isPathLikeToken(parts[i]!)) {
-          required.push(resolveHookFilesystemPath(stripQuotes(parts[i]!), ctx));
+        if (i < parts.length) {
+          const next = stripQuotes(parts[i]!);
+          if (isPathLikeToken(parts[i]!)) {
+            pushRequiredPath(required, next, ctx);
+          }
         }
         break;
       }
@@ -155,10 +217,14 @@ export function hookFilesystemDependencies(
   if (interp === "powershell" || interp === "pwsh") {
     while (i < parts.length) {
       const t = stripQuotes(parts[i]!);
+      const lower = t.toLowerCase();
+      if (INLINE_CODE_FLAGS.has(lower)) {
+        return required;
+      }
       if (t === "-File" || t === "-file") {
         i += 1;
         if (i < parts.length) {
-          required.push(resolveHookFilesystemPath(stripQuotes(parts[i]!), ctx));
+          pushRequiredPath(required, stripQuotes(parts[i]!), ctx);
         }
         break;
       }
@@ -171,8 +237,20 @@ export function hookFilesystemDependencies(
     while (i < parts.length) {
       const raw = parts[i]!;
       const token = stripQuotes(raw);
+      const lower = token.toLowerCase();
+      if (INLINE_CODE_FLAGS.has(lower)) {
+        return required;
+      }
       if (token.startsWith("-") && !isPathLikeToken(raw)) {
         if (OPTIONAL_DIR_FLAG.test(token)) {
+          i += 2;
+          continue;
+        }
+        if (SCRIPT_ARG_FLAGS.has(lower) && i + 1 < parts.length) {
+          const nextRaw = parts[i + 1]!;
+          if (isPathLikeToken(nextRaw) || SCRIPT_EXTENSIONS.test(stripQuotes(nextRaw))) {
+            pushRequiredPath(required, stripQuotes(nextRaw), ctx);
+          }
           i += 2;
           continue;
         }
@@ -180,7 +258,7 @@ export function hookFilesystemDependencies(
         continue;
       }
       if (SCRIPT_EXTENSIONS.test(token) || isPathLikeToken(raw)) {
-        required.push(resolveHookFilesystemPath(token, ctx));
+        pushRequiredPath(required, token, ctx);
         break;
       }
       i += 1;
@@ -188,7 +266,6 @@ export function hookFilesystemDependencies(
     return required;
   }
 
-  // Bare executable with arguments: only the executable must exist; optional dir flags skipped.
   while (i < parts.length) {
     const token = stripQuotes(parts[i]!);
     if (token.startsWith("-")) {
@@ -211,11 +288,50 @@ export function hookCommandNeedsPathOnPath(localizedCommand: string): string | u
     return undefined;
   }
   const exeRaw = parts[0]!;
-  const exe = stripQuotes(exeRaw);
   if (isPathLikeToken(exeRaw)) {
     return undefined;
   }
-  return exe;
+  return stripQuotes(exeRaw);
+}
+
+/** True when the command runs inline code and does not need a script file on disk. */
+export function hookCommandIsInlineInvocation(localizedCommand: string): boolean {
+  const parts = splitCommandLine(localizedCommand);
+  if (parts.length === 0) {
+    return false;
+  }
+  const exeInterp = interpreterBaseName(stripQuotes(parts[0]!));
+  let i = 1;
+  if (exeInterp === "cmd") {
+    while (i < parts.length) {
+      const t = stripQuotes(parts[i]!).toLowerCase();
+      if (t === "/c" || t === "/k") {
+        i += 1;
+        if (i >= parts.length) {
+          return true;
+        }
+        return !isPathLikeToken(parts[i]!);
+      }
+      i += 1;
+    }
+    return false;
+  }
+  if (exeInterp === "powershell" || exeInterp === "pwsh") {
+    for (; i < parts.length; i += 1) {
+      if (INLINE_CODE_FLAGS.has(stripQuotes(parts[i]!).toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (SCRIPT_INTERPRETERS.has(exeInterp)) {
+    for (; i < parts.length; i += 1) {
+      if (INLINE_CODE_FLAGS.has(stripQuotes(parts[i]!).toLowerCase())) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function hookCommandSatisfiableWithContext(
@@ -223,6 +339,17 @@ export function hookCommandSatisfiableWithContext(
   ctx: MachinePathContext,
   probe: FileIoProbe
 ): boolean {
+  if (hookCommandIsInlineInvocation(localizedCommand)) {
+    const pathExe = hookCommandNeedsPathOnPath(localizedCommand);
+    if (pathExe !== undefined && !probe.pathInPath(pathExe)) {
+      return false;
+    }
+    if (pathExe === undefined && isPathLikeToken(splitCommandLine(localizedCommand)[0] ?? "")) {
+      const deps = hookFilesystemDependencies(localizedCommand, ctx);
+      return deps.every((dep) => probe.existsSync(dep));
+    }
+    return pathExe === undefined || probe.pathInPath(pathExe);
+  }
   const pathExe = hookCommandNeedsPathOnPath(localizedCommand);
   if (pathExe !== undefined && !probe.pathInPath(pathExe)) {
     return false;

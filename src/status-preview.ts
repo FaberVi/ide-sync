@@ -198,6 +198,7 @@ export async function listStatusPreviewEntries(
   const enumeration = await enumerateActiveHostWithCompleteness(previewRoots);
   const cloneDetailed = await hashCloneSyncFilesDetailed(clonePath, basePath);
   const cloneHashes = cloneDetailed.checksums;
+  const cloneChecksumContext = { clonePath, basePath };
   const cloneHeldKeys = new Set([
     ...Object.keys(cloneHashes),
     ...cloneDetailed.unreadableKeys,
@@ -208,7 +209,11 @@ export async function listStatusPreviewEntries(
     cloneDetailed
   );
   const { checksums: localHashes, failures } =
-    await hashCursorSyncFilesWithFailures(enumeration.entries);
+    await hashCursorSyncFilesWithFailures(
+      enumeration.entries,
+      previewRoots,
+      cloneChecksumContext
+    );
   // Only divergent shadow keys with NO successfully hashed agent-store
   // counterpart block the preview (mirroring the Push guard): their
   // mirror-deletion would publish a loss. Keys the store also holds

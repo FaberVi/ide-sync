@@ -102,6 +102,7 @@ export type PullReplacePlan = {
    * canonical skills root and wipe/delete the wrong copy.
    */
   roots: ReturnType<typeof resolveSyncRoots>;
+  cloneChecksumContext?: { clonePath: string; basePath: string };
 };
 
 export type PullCloneToCursorOptions = {
@@ -181,8 +182,9 @@ export async function planCloneToCursor(
 
   // Hash the exact entries enumerated above (no second enumeration window);
   // read failures are reported like other incompleteness.
+  const cloneChecksumContext = { clonePath, basePath };
   const { checksums: localHashes, failures: hashFailures } =
-    await hashCursorSyncFilesWithFailures(localEntries, roots);
+    await hashCursorSyncFilesWithFailures(localEntries, roots, cloneChecksumContext);
   if (hashFailures.length > 0) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Pull local hashing incomplete (${hashFailures.length} file(s) unreadable): ${hashFailures.join(", ")}`
@@ -369,6 +371,7 @@ export async function planCloneToCursor(
     localAbsentPrefixes: enumeration.absentPrefixes ?? [],
     skippedKeys,
     roots,
+    cloneChecksumContext,
   };
 }
 

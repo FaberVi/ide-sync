@@ -89,15 +89,18 @@ export async function computeCursorDiffers(
   // otherwise ~/.cursor); a divergent shadow copy the clone still
   // holds blocks Push, so it must also read as not-synced below.
   const enumeration = await enumerateActiveHostWithCompleteness();
+  const readableBasePath = await resolveReadableCloneBasePath(clonePath, basePath);
   const { checksums: localHashes, failures } =
-    await hashCursorSyncFilesWithFailures(enumeration.entries);
+    await hashCursorSyncFilesWithFailures(enumeration.entries, undefined, {
+      clonePath,
+      basePath: readableBasePath,
+    });
   // Incomplete enumeration means some local files were skipped: their
   // absence from the hashes proves nothing, so report differs instead
   // of claiming Synced for a tree Push would refuse to publish.
   if (failures.length > 0 || enumeration.incompleteDirs.length > 0) {
     return true;
   }
-  const readableBasePath = await resolveReadableCloneBasePath(clonePath, basePath);
   const detailed = await hashCloneSyncFilesDetailed(clonePath, readableBasePath);
   if (detailed.degraded) {
     return true;

@@ -117,6 +117,40 @@ describe("sync-hook-command", () => {
     ).toBe(true);
   });
 
+  it("accepts node -r preload and main script when both exist", () => {
+    const profile = "C:\\Users\\v";
+    const dot = path.win32.join(profile, ".cursor");
+    const preload = path.win32.join(dot, "preload.js");
+    const main = path.win32.join(dot, "main.js");
+    const ctx = winCtx(profile, dot);
+    const cmd = `node -r ./preload.js ${main}`;
+    const deps = hookFilesystemDependencies(cmd, ctx);
+    expect(deps.length).toBe(2);
+    expect(
+      hookCommandSatisfiableWithContext(cmd, ctx, {
+        existsSync: (p) => {
+          const n = p.replace(/\\/g, "/");
+          return n.endsWith("preload.js") || n.endsWith("main.js");
+        },
+        pathInPath: (n) => n === "node",
+      })
+    ).toBe(true);
+  });
+
+  it("accepts powershell -File with backslash-relative path under .cursor", () => {
+    const profile = "C:\\Users\\v";
+    const dot = path.win32.join(profile, ".cursor");
+    const script = path.win32.join(dot, "hooks", "foo.ps1");
+    const ctx = winCtx(profile, dot);
+    const cmd = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ".\\hooks\\foo.ps1"`;
+    expect(
+      hookCommandSatisfiableWithContext(cmd, ctx, {
+        existsSync: (p) => p.replace(/\\/g, "/") === script.replace(/\\/g, "/"),
+        pathInPath: (n) => n === "powershell",
+      })
+    ).toBe(true);
+  });
+
   it("skips when pwsh exists but -File target is missing", () => {
     const profile = "C:\\Users\\v";
     const ctx = winCtx(profile, path.win32.join(profile, ".cursor"));

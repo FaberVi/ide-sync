@@ -557,7 +557,9 @@ async function doPull(
     for (let attempt = 0; attempt < 3; attempt++) {
       const freshEntries = await enumerateActiveHostFiles();
       const { checksums: freshHashes } = await hashCursorSyncFilesWithFailures(
-        freshEntries
+        freshEntries,
+        plan.roots,
+        plan.cloneChecksumContext
       );
       const plannedHashes = plan.localHashes ?? {};
       let localChanged = false;

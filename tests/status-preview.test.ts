@@ -352,7 +352,11 @@ describe("listStatusPreviewEntries", () => {
     hashCloneSyncFiles.mockResolvedValue({});
 
     const entries = await listStatusPreviewEntries(context(), "local");
-    expect(hashCursorSyncFilesWithFailures).toHaveBeenCalledWith(canonicalEntries);
+    expect(hashCursorSyncFilesWithFailures).toHaveBeenCalledWith(
+      canonicalEntries,
+      expect.objectContaining({ dotCursor: "/tmp/dot" }),
+      { clonePath: "/tmp/clone", basePath: "ide-sync" }
+    );
     expect(entries).toEqual([
       { syncKey: "dot-grokbuild/skills/foo/SKILL.md", change: "added" },
     ]);
