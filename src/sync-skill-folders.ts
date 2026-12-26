@@ -8,6 +8,11 @@ import {
   type SyncRoots,
 } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { platformFoldsCase } from "./sync-prefixes.js";
+import {
+  agentStoreCanonicalUnresolved,
+  agentStoreIsCanonicalSkillsRoot,
+} from "./agent-store.js";
 import {
   activeHostKind,
   activeHostScopeRoots,
@@ -66,7 +71,7 @@ export function skillFolderPrefix(syncKey: string): string | undefined {
     return undefined;
   }
   const parts = rest.split("/");
-  if (parts[0] !== "skills" || parts.length < 3) {
+  if (parts[0]?.toLowerCase() !== "skills" || parts.length < 3) {
     return undefined;
   }
   const name = parts[1];
@@ -76,9 +81,65 @@ export function skillFolderPrefix(syncKey: string): string | undefined {
   return `${keyPrefix}skills/${name}`;
 }
 
+/**
+ * Canonical comparison form for skill keys: fold the known prefix head
+ * (and the `windsurf` segment under `codeium-legacy/`) plus the
+ * structural `skills` segment to their canonical spelling, at their
+ * STRUCTURAL positions only (index 1 after the prefix head — or after
+ * an optional leading `ide-sync/` clone folder — and index 2 under
+ * `codeium-legacy/windsurf/`). Unknown structures are returned
+ * unfolded: a stray `skills` segment elsewhere must never make two
+ * distinct paths compare equal. The skill folder NAME folds only on
+ * win32: it is the one platform where differently-cased spellings are
+ * provably the same directory; APFS may be case-sensitive, so folding
+ * there could merge two distinct skills.
+ */
+export function canonicalSkillSegmentKey(key: string): string {
+  const segments = key.split("/");
+  let idx = 0;
+  if (segments[0]?.toLowerCase() === "ide-sync") {
+    idx = 1;
+  }
+  const head = segments[idx]?.toLowerCase();
+  const prefix = SYNC_KEY_PREFIXES.find(
+    (p) => p.slice(0, -1).toLowerCase() === head
+  );
+  if (!prefix) {
+    return key;
+  }
+  if (idx === 1) {
+    segments[0] = "ide-sync";
+  }
+  segments[idx] = prefix.slice(0, -1);
+  idx += 1;
+  if (
+    prefix === "codeium-legacy/" &&
+    segments[idx]?.toLowerCase() === "windsurf"
+  ) {
+    segments[idx] = "windsurf";
+    idx += 1;
+  }
+  if (segments[idx]?.toLowerCase() !== "skills") {
+    return segments.join("/");
+  }
+  segments[idx] = "skills";
+  // Folder-name fold follows the same volume rule as every other
+  // structural predicate (probe-backed on macOS): folding on a
+  // case-sensitive volume would merge distinct skill folders.
+  if (platformFoldsCase() && segments[idx + 1]) {
+    segments[idx + 1] = segments[idx + 1]!.toLowerCase();
+  }
+  return segments.join("/");
+}
+
 /** Exact folder match: `prefix` itself or `prefix/...`, never `prefix-workspace`. */
 export function keyUnderSkillPrefix(key: string, prefix: string): boolean {
-  return key === prefix || key.startsWith(`${prefix}/`);
+  const canonicalKey = canonicalSkillSegmentKey(key);
+  const canonicalPrefix = canonicalSkillSegmentKey(prefix);
+  return (
+    canonicalKey === canonicalPrefix ||
+    canonicalKey.startsWith(`${canonicalPrefix}/`)
+  );
 }
 
 export function skillFolderDisplayName(prefix: string): string {
@@ -88,19 +149,52 @@ export function skillFolderDisplayName(prefix: string): string {
 
 export function skillFolderAbsolutePath(
   prefix: string,
-  roots: { cursorUser: string; dotCursor: string }
+  roots: {
+    cursorUser: string;
+    dotCursor: string;
+    agentStoreFiles?: string;
+    agentStoreSkillsCanonical?: boolean;
+    agentStoreBlocked?: boolean;
+  }
 ): string | undefined {
   const dummy = syncKeyToAbsolutePath(`${prefix}/SKILL.md`, roots);
   return dummy ? path.dirname(dummy) : undefined;
 }
 
 /**
- * True only for `{cursorUser|dotCursor}/skills/{name}` — never the sync roots
- * or the `skills/` parent.
+ * The ONE local directory holding this skill folder: the canonical
+ * skills source only (agent store while cloud sync holds skills there,
+ * otherwise `~/.cursor`). The non-canonical shadow copy is never wiped,
+ * refilled, or read as sync content.
+ */
+export function skillFolderAbsolutePaths(
+  prefix: string,
+  roots: {
+    cursorUser: string;
+    dotCursor: string;
+    agentStoreFiles?: string;
+    agentStoreSkillsCanonical?: boolean;
+    agentStoreBlocked?: boolean;
+  }
+): string[] {
+  const dir = skillFolderAbsolutePath(prefix, roots);
+  return dir ? [dir] : [];
+}
+
+/**
+ * True only for `{cursorUser|canonicalSkillsRoot}/skills/{name}` —
+ * never the sync roots or the `skills/` parent, and never the
+ * non-canonical shadow skills root.
  */
 export function isSafeSkillFolderPath(
   absDir: string,
-  roots: { cursorUser: string; dotCursor: string }
+  roots: {
+    cursorUser: string;
+    dotCursor: string;
+    agentStoreFiles?: string;
+    agentStoreSkillsCanonical?: boolean;
+    agentStoreBlocked?: boolean;
+  }
 ): boolean {
   const resolved = path.resolve(absDir);
   const userRoot = path.resolve(roots.cursorUser);
@@ -111,6 +205,9 @@ export function isSafeSkillFolderPath(
   const parent = path.resolve(path.dirname(resolved));
   const skillsUser = path.resolve(userRoot, "skills");
   const skillsDot = path.resolve(dotRoot, "skills");
+  const skillsStore = roots.agentStoreFiles
+    ? path.resolve(roots.agentStoreFiles, "skills")
+    : undefined;
   const name = path.basename(resolved);
   if (!name || name === "." || name === "..") {
     return false;
@@ -125,7 +222,16 @@ export function isSafeSkillFolderPath(
       (skillsDir) => parent === path.resolve(skillsDir)
     );
   }
-  return parent === skillsUser || parent === skillsDot;
+  const storeIsCanonical = agentStoreIsCanonicalSkillsRoot(roots);
+  // A claimed-but-unresolvable canonical store makes the shadow dot
+  // container unsafe too: wiping/replacing there would destroy the
+  // non-canonical copy while the real skills location is unknown.
+  const unresolved = agentStoreCanonicalUnresolved(roots);
+  return (
+    parent === skillsUser ||
+    (!storeIsCanonical && !unresolved && parent === skillsDot) ||
+    (storeIsCanonical && skillsStore !== undefined && parent === skillsStore)
+  );
 }
 
 export function planSkillFolderWipes(options: {
@@ -133,40 +239,41 @@ export function planSkillFolderWipes(options: {
   localKeys: readonly string[];
   keepLocalKeys: ReadonlySet<string>;
 }): SkillFolderWipePlan {
-  const keepPrefixes = new Set<string>();
-  for (const key of options.keepLocalKeys) {
-    const prefix = skillFolderPrefix(key);
-    if (prefix) {
-      keepPrefixes.add(prefix);
+  // Index prefixes by canonical comparison form so case-variant
+  // spellings of the same folder (win32) dedupe into ONE plan entry
+  // instead of a replace plus a deleteLocalOnly for the same
+  // directory. Inputs are sorted first so the surviving exact
+  // spelling is deterministic; plan outputs keep real prefixes.
+  const indexPrefixes = (
+    keys: Iterable<string>
+  ): Map<string, string> => {
+    const byCanonical = new Map<string, string>();
+    for (const key of [...keys].sort()) {
+      const prefix = skillFolderPrefix(key);
+      if (!prefix) {
+        continue;
+      }
+      const canonical = canonicalSkillSegmentKey(prefix);
+      if (!byCanonical.has(canonical)) {
+        byCanonical.set(canonical, prefix);
+      }
     }
-  }
-
-  const remotePrefixes = new Set<string>();
-  for (const key of options.remoteKeys) {
-    const prefix = skillFolderPrefix(key);
-    if (prefix) {
-      remotePrefixes.add(prefix);
-    }
-  }
-
-  const localPrefixes = new Set<string>();
-  for (const key of options.localKeys) {
-    const prefix = skillFolderPrefix(key);
-    if (prefix) {
-      localPrefixes.add(prefix);
-    }
-  }
+    return byCanonical;
+  };
+  const keepPrefixes = indexPrefixes(options.keepLocalKeys);
+  const remotePrefixes = indexPrefixes(options.remoteKeys);
+  const localPrefixes = indexPrefixes(options.localKeys);
 
   const replace: string[] = [];
-  for (const prefix of remotePrefixes) {
-    if (!keepPrefixes.has(prefix)) {
+  for (const [canonical, prefix] of remotePrefixes) {
+    if (!keepPrefixes.has(canonical)) {
       replace.push(prefix);
     }
   }
 
   const deleteLocalOnly: string[] = [];
-  for (const prefix of localPrefixes) {
-    if (remotePrefixes.has(prefix) || keepPrefixes.has(prefix)) {
+  for (const [canonical, prefix] of localPrefixes) {
+    if (remotePrefixes.has(canonical) || keepPrefixes.has(canonical)) {
       continue;
     }
     deleteLocalOnly.push(prefix);
@@ -220,7 +327,12 @@ export function skillConflictExtraLocalFiles(options: {
   conflicts: readonly { relativeSyncKey: string }[];
   localSkillFileKeys: readonly string[];
 }): SkillConflictWarning[] {
-  const conflictKeys = new Set(options.conflicts.map((c) => c.relativeSyncKey));
+  // Canonical-form comparison: a conflict key spelled with different
+  // folder case than the enumerated local key is the same file, not
+  // an "extra" the wipe would destroy.
+  const conflictKeys = new Set(
+    options.conflicts.map((c) => canonicalSkillSegmentKey(c.relativeSyncKey))
+  );
   const prefixes = new Set<string>();
   for (const conflict of options.conflicts) {
     const prefix = skillFolderPrefix(conflict.relativeSyncKey);
@@ -236,7 +348,7 @@ export function skillConflictExtraLocalFiles(options: {
       if (!keyUnderSkillPrefix(key, prefix)) {
         continue;
       }
-      if (conflictKeys.has(key)) {
+      if (conflictKeys.has(canonicalSkillSegmentKey(key))) {
         continue;
       }
       extras.add(key);
@@ -334,13 +446,11 @@ export async function collectSkillConflictWarnings(
   }
 
   for (const prefix of prefixes) {
-    const abs = skillFolderAbsolutePath(prefix, resolved);
-    if (!abs) {
-      continue;
-    }
-    const rels = await listFilesRelativePosix(abs);
-    for (const rel of rels) {
-      localKeys.add(`${prefix}/${rel}`);
+    for (const abs of skillFolderAbsolutePaths(prefix, resolved)) {
+      const rels = await listFilesRelativePosix(abs);
+      for (const rel of rels) {
+        localKeys.add(`${prefix}/${rel}`);
+      }
     }
   }
 
@@ -376,7 +486,14 @@ function skillScopeRoots(resolved: SyncRoots): string[] {
   if (activeHostKind() === "devin") {
     return activeHostScopeRoots();
   }
-  return [resolved.cursorUser, resolved.dotCursor, ...activeHostScopeRoots()];
+  return [
+    resolved.cursorUser,
+    resolved.dotCursor,
+    ...(resolved.agentStoreFiles && agentStoreIsCanonicalSkillsRoot(resolved)
+      ? [resolved.agentStoreFiles]
+      : []),
+    ...activeHostScopeRoots(),
+  ];
 }
 
 export async function findLinkedSkillPaths(roots?: SyncRoots): Promise<string[]> {
@@ -389,6 +506,7 @@ export async function findLinkedSkillPathsDetailed(
   const resolved = roots ?? resolveSyncRoots();
   const containers: string[] = [];
   let scopeRoots: string[];
+  let canonicalStoreUnresolved = false;
   try {
     scopeRoots = skillScopeRoots(resolved);
     if (activeHostKind() === "devin") {
@@ -396,19 +514,38 @@ export async function findLinkedSkillPathsDetailed(
     } else if (activeHostKind() === "antigravity") {
       containers.push(...antigravitySkillDirectories(resolveAntigravityLayout()));
     } else {
+      containers.push(path.join(resolved.cursorUser, "skills"));
+      // Only the canonical skills container is scanned; links inside the
+      // non-canonical shadow copy are outside the sync perimeter by
+      // definition and must not block sync.
+      const storeIsCanonical = agentStoreIsCanonicalSkillsRoot(resolved);
+      if (agentStoreCanonicalUnresolved(resolved)) {
+        canonicalStoreUnresolved = true;
+      }
       containers.push(
-        path.join(resolved.cursorUser, "skills"),
-        path.join(resolved.dotCursor, "skills")
+        path.join(
+          storeIsCanonical && resolved.agentStoreFiles
+            ? resolved.agentStoreFiles
+            : resolved.dotCursor,
+          "skills"
+        )
       );
     }
   } catch (err) {
-    // Layout/home resolution failed: enumeration surfaces the root cause
-    // at its own layer; the link guard degrades loudly instead of
-    // bricking every sync with a bare layout error.
+    // Layout/home resolution failed: fail closed like the unresolved
+    // canonical store below. Returning "no links" would let a caller
+    // relying on this guard alone proceed past unverified skill
+    // content; the refusal names the cause in the log.
     getLogger().appendLine(
-      `[${new Date().toISOString()}] ERROR: skill link check degraded (layout resolution failed): ${err instanceof Error ? err.message : String(err)}`
+      `[${new Date().toISOString()}] ERROR: skill link check refused (layout resolution failed): ${err instanceof Error ? err.message : String(err)}`
     );
-    return { linked: [], truncated: [] };
+    return { linked: ["<agent-store-skills-unresolved>"], truncated: [] };
+  }
+  if (canonicalStoreUnresolved) {
+    // Canonical store claimed but unresolvable: scanning only the
+    // shadow container and reporting "no links" would fail open past
+    // unverified linked skill folders. Refuse like a linked path.
+    return { linked: ["<agent-store-skills-unresolved>"], truncated: [] };
   }
 
   const linked = new Set<string>();
@@ -492,6 +629,11 @@ export async function assertNoLinkedSkillPaths(roots?: SyncRoots): Promise<void>
   if (linked.length === 0) {
     return;
   }
+  if (linked.includes("<agent-store-skills-unresolved>")) {
+    throw new Error(
+      "Sync refused: the agent store skills root could not be resolved; restart the IDE or remove the stale sync roots, then retry."
+    );
+  }
   const resolved = roots ?? resolveSyncRoots();
   const rootsReal = await Promise.all(
     skillScopeRoots(resolved).map(async (root) => {
@@ -516,4 +658,39 @@ export async function assertNoLinkedSkillPaths(roots?: SyncRoots): Promise<void>
   throw new Error(
     `Sync refused: skill content is reachable through symlinks or junctions, which sync cannot safely update. Remove the linked entries or replace them with real folders, then retry:\n${shown}${extra}`
   );
+}
+
+/**
+ * Split divergent shadow skill keys by whether the canonical agent
+ * store holds its own copy of the key. Keys WITH a store counterpart
+ * are safe for Push to publish from the store (the shadow copy is a
+ * stale duplicate the store supersedes); keys WITHOUT one exist only
+ * in the shadow and possibly the remote, so a Push mirror-delete
+ * would publish their loss — those are the ones that must block.
+ * Matching mirrors the Push guard: exact, case-folding-platform
+ * whole-key fold, and structural `skills`-segment fold everywhere.
+ */
+export function partitionShadowBlockedKeys(
+  blockedKeys: readonly string[],
+  storeSyncKeys: readonly string[]
+): { deletable: string[]; missingStoreCounterpart: string[] } {
+  const foldKey = (key: string): string =>
+    platformFoldsCase() ? key.toLowerCase() : key;
+  const exact = new Set(storeSyncKeys);
+  const folded = new Set(storeSyncKeys.map(foldKey));
+  const structural = new Set(storeSyncKeys.map(canonicalSkillSegmentKey));
+  const deletable: string[] = [];
+  const missingStoreCounterpart: string[] = [];
+  for (const key of blockedKeys) {
+    if (
+      exact.has(key) ||
+      folded.has(foldKey(key)) ||
+      structural.has(canonicalSkillSegmentKey(key))
+    ) {
+      deletable.push(key);
+    } else {
+      missingStoreCounterpart.push(key);
+    }
+  }
+  return { deletable, missingStoreCounterpart };
 }

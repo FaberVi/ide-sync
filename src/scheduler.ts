@@ -8,6 +8,10 @@ import { sendEvent } from "./analytics.js";
 import { getSyncConfiguration } from "./ide-config.js";
 import { resolveScheduleInterval } from "./schedule-interval.js";
 import { isRepoDestinationConfigured } from "./remote/destination.js";
+import {
+  noteScheduledFailureKey,
+  resetScheduledFailureDedupe,
+} from "./sync-prepare.js";
 import { loadSyncState } from "./diagnostics.js";
 import {
   ensureSyncClone,
@@ -227,6 +231,9 @@ async function scheduledTickInner(
 
     switch (result.action) {
       case "none":
+        // A clean tick ends any deduped failure streak: a later
+        // recurrence of the same failure must record again.
+        resetScheduledFailureDedupe();
         logger.appendLine(
           `[${new Date().toISOString()}] Scheduled sync: already in sync, skipping`
         );
@@ -238,14 +245,18 @@ async function scheduledTickInner(
           "Remote updates available. Use Sync Now to download them without deleting local-only files, or Pull to fully mirror the remote.";
         logger.appendLine(`[${new Date().toISOString()}] Scheduled sync skipped: ${message}`);
         sendEvent(context, "scheduled_sync_skipped", { reason: "pull_required" });
-        await addSyncHistoryEntry(context, {
-          timestamp: new Date().toISOString(),
-          direction: "pull",
-          trigger: "scheduled",
-          fileCount: 0,
-          success: false,
-          error: "pull required",
-        });
+        // Same consecutive-identical dedupe as push/pull failures:
+        // origin-ahead ticking every interval must not flood history.
+        if (noteScheduledFailureKey("pull\npull_required\npull required")) {
+          await addSyncHistoryEntry(context, {
+            timestamp: new Date().toISOString(),
+            direction: "pull",
+            trigger: "scheduled",
+            fileCount: 0,
+            success: false,
+            error: "pull required",
+          });
+        }
         notifySyncQuiet(message);
         break;
       }
@@ -279,6 +290,22 @@ async function scheduledTickInner(
             `[${new Date().toISOString()}] Scheduled sync skipped: ${result.reason}`
           );
           sendEvent(context, "scheduled_sync_skipped", { reason: result.reason });
+          // One history entry per distinct reason (pre-direction tick
+          // failure; recorded under push as the tick's default op).
+          try {
+            await addSyncHistoryEntry(context, {
+              timestamp: new Date().toISOString(),
+              direction: "push",
+              trigger: "scheduled",
+              fileCount: 0,
+              success: false,
+              error: result.reason,
+            });
+          } catch (err) {
+            logger.appendLine(
+              `[${new Date().toISOString()}] Scheduled-sync error history write failed: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
         }
         break;
       }

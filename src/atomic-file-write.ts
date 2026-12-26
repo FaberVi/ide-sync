@@ -43,18 +43,31 @@ async function renameWithRetry(tmp: string, absPath: string): Promise<void> {
   }
 
   if (process.platform === "win32") {
+    // Copy fallback must never follow a symlink swapped in at the
+    // destination: it would write through the link outside the
+    // intended tree (the rename path replaces links instead).
+    let destIsLink = false;
     try {
-      await fs.copyFile(tmp, absPath);
-      await fs.unlink(tmp);
-      await syncParentDir(absPath);
-      return;
-    } catch (fallbackErr) {
-      throw lastErr ?? fallbackErr;
+      destIsLink = (await fs.lstat(absPath)).isSymbolicLink();
+    } catch {
+      destIsLink = false;
+    }
+    if (!destIsLink) {
+      try {
+        await fs.copyFile(tmp, absPath);
+        await fs.unlink(tmp);
+        await syncParentDir(absPath);
+        return;
+      } catch (fallbackErr) {
+        throw lastErr ?? fallbackErr;
+      }
     }
   }
 
   throw lastErr;
 }
+
+let tmpCounter = 0;
 
 async function writeAtomicFileOnce(
   absPath: string,
@@ -62,8 +75,23 @@ async function writeAtomicFileOnce(
   ensureParent: (absPath: string) => Promise<void>
 ): Promise<void> {
   await ensureParent(absPath);
-  const tmp = `${absPath}.tmp`;
-  await fs.writeFile(tmp, content);
+  // Unique, exclusively-created tmp: a fixed `.tmp` name already
+  // sitting in the tree as a symlink would be FOLLOWED by writeFile
+  // and truncate its target before the rename replaced anything.
+  let tmp = "";
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    tmpCounter += 1;
+    tmp = `${absPath}.${process.pid}.${tmpCounter}.tmp`;
+    try {
+      await fs.writeFile(tmp, content, { flag: "wx" });
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EEXIST" || attempt === 3) {
+        throw err;
+      }
+    }
+  }
   // Flush before the rename: without fsync a crash/power loss can leave
   // the renamed file empty or torn even though rename is atomic. Open
   // read-write so the flush is a real data flush, not a silent no-op.

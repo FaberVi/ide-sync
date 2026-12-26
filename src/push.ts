@@ -15,11 +15,8 @@ import { syncStatusBarWithRemoteAheadCache } from "./remote-ahead.js";
 import { refreshSidebar } from "./sidebar/index.js";
 import { sendEvent } from "./analytics.js";
 import {
-  buildSyncDebugFailure,
-  showSyncFailureWithDebug,
-} from "./sync-debug.js";
-import {
   assertNoLinkedSkillPaths,
+  canonicalSkillSegmentKey,
   isVacantSkillDirectory,
   skillFolderAbsolutePath,
   skillFolderPrefix,
@@ -29,6 +26,7 @@ import {
   resolveSyncRoots,
 } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { platformFoldsCase } from "./sync-prefixes.js";
 import { createSidebarSyncProgress } from "./sync-progress-events.js";
 import type { SyncProgressReport } from "./sync-progress-events.js";
 import { formatElapsedPrecise } from "./elapsed.js";
@@ -92,7 +90,7 @@ import {
 import { shouldStageDeletionsBeforePull } from "./sync-action.js";
 import { readOriginTreeSyncKeys } from "./pull-confirm.js";
 import { gitResetHard } from "./git-cli.js";
-import { blockOnRelation, failSync, prepareRepoSync, type SyncOpTrigger } from "./sync-prepare.js";
+import { blockOnRelation, failSync, prepareRepoSync, recordSyncFailure, resetScheduledFailureDedupe, type SyncOpTrigger } from "./sync-prepare.js";
 import { isSyncLocked, leaveSyncLock } from "./sync-lock.js";
 import { acquireSyncOperationLock } from "./sync-lock-acquire.js";
 
@@ -175,13 +173,9 @@ export async function executePush(
     updateStatusBar("error", new Date());
     refreshSidebar();
     const errMessage = err instanceof Error ? err.message : String(err);
-    void showSyncFailureWithDebug(
-      context,
-      buildSyncDebugFailure("push", trigger, errMessage, {
-        direction: "push",
-      }),
-      { title: `Push failed: ${errMessage}` }
-    );
+    // Shared failure recording: history + telemetry always, toast only
+    // for non-scheduled triggers (see recordSyncFailure).
+    await recordSyncFailure(context, "push", trigger, errMessage);
     return false;
   } finally {
     leaveSyncLock(lockHold);
@@ -386,6 +380,9 @@ async function doPush(
       `[${new Date().toISOString()}] Push post-save notification failed (push already saved): ${err instanceof Error ? err.message : String(err)}`
     );
   }
+  // A successful run ends any scheduled-failure dedupe streak: the
+  // same failure recurring later must be recorded again.
+  resetScheduledFailureDedupe();
   return true;
 }
 
@@ -438,10 +435,16 @@ export async function stageDeletionsAndRebase(
     "./restore-vacant-skill-folders.js"
   );
   const stageCreatedPaths: string[] = [];
+  // One roots snapshot for the whole staging pass — resolved BEFORE the
+  // vacant refill so the refill writes into the same canonical skills
+  // source the enumeration below reads (a fresh resolve inside restore
+  // could disagree if the store mounts/unmounts between the two).
+  const stageRoots = resolveSyncRoots();
   try {
     await restoreVacantSkillFoldersFromClone({
       clonePath: prepared.clone.clonePath,
       basePath: prepared.clone.identity.basePath,
+      roots: stageRoots,
       createdPaths: stageCreatedPaths,
     });
   } catch (err) {
@@ -480,11 +483,14 @@ export async function stageDeletionsAndRebase(
   // Deletion staging must never run on a partial enumeration: an
   // unreadable synced file would otherwise be staged as a local deletion
   // and pushed to origin after the pull.
+  // Enumeration, vacant checks, absence proofs and the TOCTOU recheck
+  // all use the stageRoots snapshot resolved above (before the refill).
   const {
     entries: stageEntries,
     incompleteDirs: stageIncomplete,
     absentPrefixes: stageAbsentPrefixes,
-  } = await enumerateActiveHostWithCompleteness();
+    shadowedSkillKeys: stageShadowedSkillKeys,
+  } = await enumerateActiveHostWithCompleteness(stageRoots);
   if (stageIncomplete.length > 0) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Sync Now: deletion staging skipped; local enumeration incomplete (${stageIncomplete.length} subtree(s))`
@@ -509,6 +515,33 @@ export async function stageDeletionsAndRebase(
     // absence is a deletion to stage, not a silent pass.
     cloneHashes[key] = "";
   }
+  // Shadow-divergence guard, mirroring copyCursorToClone on plain Push:
+  // a divergent shadow skill file the clone still holds must never be
+  // staged as a deletion (its canonical path merely looks absent).
+  {
+    const cloneHeldKeys = new Set([
+      ...Object.keys(cloneHashes),
+      ...cloneDetailed.unreadableKeys,
+    ]);
+    const fold = (key: string): string =>
+      platformFoldsCase() ? key.toLowerCase() : key;
+    const cloneHeldFolded = new Set([...cloneHeldKeys].map(fold));
+    const cloneHeldStructural = new Set(
+      [...cloneHeldKeys].map(canonicalSkillSegmentKey)
+    );
+    const shadowBlocked = (stageShadowedSkillKeys ?? []).filter(
+      (key) =>
+        cloneHeldKeys.has(key) ||
+        cloneHeldFolded.has(fold(key)) ||
+        cloneHeldStructural.has(canonicalSkillSegmentKey(key))
+    );
+    if (shadowBlocked.length > 0) {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Sync Now: deletion staging skipped; ${shadowBlocked.length} shadow skill file(s) diverge from the canonical copy and exist remotely (${shadowBlocked.slice(0, 8).join(", ")})`
+      );
+      return { status: "skipped" };
+    }
+  }
   // An absent local root must never stage as mass deletion while the clone
   // still holds that prefix.
   if (
@@ -524,7 +557,6 @@ export async function stageDeletionsAndRebase(
   // No skill folder may remain vacant after the refill above: a silently
   // skipped refill would stage the whole skill as a deletion.
   {
-    const stageRoots = resolveSyncRoots();
     const prefixes = new Set<string>();
     for (const key of Object.keys(cloneHashes)) {
       const prefix = skillFolderPrefix(key);
@@ -547,7 +579,6 @@ export async function stageDeletionsAndRebase(
   // excluding a present file (oversize, denylist, toggle-off MCP) must
   // never stage its clone copy for deletion.
   {
-    const stageRoots = resolveSyncRoots();
     const trulyRemoved: string[] = [];
     let stagingUncertain = false;
     for (const key of removed) {
@@ -623,7 +654,6 @@ export async function stageDeletionsAndRebase(
   // TOCTOU recheck immediately before deleting: a file recreated locally
   // during staging must not be committed as a deletion and mirrored away.
   {
-    const stageRoots = resolveSyncRoots();
     for (const syncKey of removed) {
       const localAbs = syncKeyToAbsolutePath(syncKey, stageRoots);
       if (!localAbs) {

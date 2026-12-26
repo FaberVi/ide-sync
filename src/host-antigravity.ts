@@ -1,7 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { stripSyncKeyPrefix } from "./sync-prefixes.js";
+import { platformFoldsCase, stripSyncKeyPrefix } from "./sync-prefixes.js";
+import { win32TrimSegment } from "./paths.js";
+import { isUsableHomePath } from "./home-path.js";
 import type { SyncFileEntry } from "./types.js";
 import {
   SCOPED_BASE_DENY_SEGMENTS,
@@ -60,6 +62,12 @@ export const DEFAULT_ANTIGRAVITY_ENABLED_PATHS = [
 
 export interface AntigravityLayout {
   ideUser: string;
+  /**
+   * Pre-2.0 `Antigravity/User` folder (never synced). Only used to fail
+   * closed when a machine has the legacy layout but no post-2.0 one, so a
+   * legacy install cannot push an empty antigravity-user profile.
+   */
+  legacyIdeUser?: string;
   geminiConfig: string;
   geminiRoot: string;
   dotAgents: string;
@@ -81,16 +89,19 @@ export function resolveAntigravityLayout(
   env: NodeJS.ProcessEnv = process.env
 ): AntigravityLayout {
   const platPath = platform === "win32" ? path.win32 : path.posix;
+  // Same validation as the Grok Build roots: on win32 a drive-less rooted
+  // path is absolute per path.win32 but would resolve against the current
+  // drive when joined, so only drive-absolute or UNC values are usable.
   const envAbs = (v: string | undefined): string | undefined =>
-    v && platPath.isAbsolute(v) ? v : undefined;
+    isUsableHomePath(v, platform) ? v : undefined;
   const homeFallback = (): string => {
     const hd = os.homedir();
-    if (platPath.isAbsolute(hd) || path.isAbsolute(hd)) {
+    if (isUsableHomePath(hd, platform)) {
       return hd;
     }
     try {
       const uiHome = os.userInfo().homedir;
-      if (platPath.isAbsolute(uiHome) || path.isAbsolute(uiHome)) {
+      if (isUsableHomePath(uiHome, platform)) {
         return uiHome;
       }
     } catch {
@@ -118,8 +129,15 @@ export function resolveAntigravityLayout(
         : platPath.join(configHome, "Antigravity IDE", "User");
   const geminiRoot = platPath.join(home, ".gemini");
   const antigravityHome = platPath.join(home, ".antigravity-ide");
+  const legacyIdeUser =
+    platform === "win32"
+      ? platPath.join(appData, "Antigravity", "User")
+      : platform === "darwin"
+        ? platPath.join(home, "Library", "Application Support", "Antigravity", "User")
+        : platPath.join(configHome, "Antigravity", "User");
   return {
     ideUser,
+    legacyIdeUser,
     geminiConfig: platPath.join(geminiRoot, "config"),
     geminiRoot,
     dotAgents: platPath.join(home, ".agents"),
@@ -151,20 +169,44 @@ const SCOPED_BASE_DENY_SEGMENTS_LOWER = new Set(
   [...SCOPED_BASE_DENY_SEGMENTS].map((s) => s.toLowerCase())
 );
 
-export function isAntigravitySyncExcluded(relativePath: string): boolean {
+function isAntigravitySyncExcludedCore(
+  relativePath: string,
+  forceFold: boolean
+): boolean {
   const parts = relativePath.split("/").filter((part) => part.length > 0);
   if (parts.some((part) => part === "." || part === "..")) {
     return true;
   }
   // Case-insensitive filesystems (Windows/macOS) must not bypass the deny
-  // list with casing variants such as Projects/ or PLUGINS/.
-  const lowerParts = parts.map((p) => p.toLowerCase());
-  if (lowerParts.some((part) => SCOPED_BASE_DENY_SEGMENTS_LOWER.has(part))) {
+  // list with casing variants such as Projects/ or PLUGINS/. On
+  // case-sensitive filesystems LOCAL matching stays exact.
+  // Publish/read symmetry: the any-depth SCOPED_BASE deny segments
+  // use PLATFORM semantics even for sync keys — folding them on a
+  // Linux read would block (and mirror-delete) folders that the
+  // exact local enumeration legitimately published (`history/` vs
+  // the exact `History` entry). forceFold applies only to the
+  // root-anchored deny segments and the filename markers below: a
+  // case-variant `Projects/` pushed from a folding machine must
+  // stay blocked on every host, because keys cross machines.
+  // Trailing dot/space segments are trimmed on win32 first (Win32
+  // normalization would land them in the denied tree anyway).
+  const folds = forceFold || platformFoldsCase();
+  const platformFolds = platformFoldsCase();
+  const denyParts = platformFolds
+    ? parts.map((p) => win32TrimSegment(p).toLowerCase())
+    : parts;
+  const denySet = platformFolds
+    ? SCOPED_BASE_DENY_SEGMENTS_LOWER
+    : SCOPED_BASE_DENY_SEGMENTS;
+  if (denyParts.some((part) => denySet.has(part))) {
     return true;
   }
+  const firstPart = parts[0];
   if (
-    lowerParts[0] !== undefined &&
-    ANTIGRAVITY_ROOT_DENY_SEGMENTS.has(lowerParts[0])
+    firstPart !== undefined &&
+    ANTIGRAVITY_ROOT_DENY_SEGMENTS.has(
+      folds ? win32TrimSegment(firstPart).toLowerCase() : firstPart
+    )
   ) {
     return true;
   }
@@ -173,10 +215,21 @@ export function isAntigravitySyncExcluded(relativePath: string): boolean {
     return true;
   }
   // Local migration/state markers and machine-bound registries, never sync content.
-  if (fileName === ".migrated" || fileName === "argv.json" || fileName === "projects.json") {
+  const lowerFileName = folds
+    ? win32TrimSegment(fileName).toLowerCase()
+    : fileName;
+  if (
+    lowerFileName === ".migrated" ||
+    lowerFileName === "argv.json" ||
+    lowerFileName === "projects.json"
+  ) {
     return true;
   }
   return isSensitiveSyncFileName(fileName);
+}
+
+export function isAntigravitySyncExcluded(relativePath: string): boolean {
+  return isAntigravitySyncExcludedCore(relativePath, false);
 }
 
 const ANTIGRAVITY_KEY_PREFIXES = [
@@ -193,15 +246,17 @@ export function isBlockedAntigravitySyncKey(syncKey: string): boolean {
     return false;
   }
   // Pure predicate over Antigravity keys: strip locally instead of via
-  // stripSyncKeyPrefix, which is host-scoped to the active host.
+  // stripSyncKeyPrefix, which is host-scoped to the active host. Keys
+  // cross machines, so the deny check folds case on every platform
+  // (forceFold): `Projects/` pushed from win32 stays blocked on Linux.
   const rel = syncKey.slice(prefix.length);
-  if (isAntigravitySyncExcluded(rel)) {
+  if (isAntigravitySyncExcludedCore(rel, true)) {
     return true;
   }
   // dot-gemini-root keys re-rooted under config/ resolve inside
   // ~/.gemini/config: apply the same exclusion to the un-rooted path.
   if (prefix === "dot-gemini-root/" && rel.toLowerCase().startsWith("config/")) {
-    return isAntigravitySyncExcluded(rel.slice("config/".length));
+    return isAntigravitySyncExcludedCore(rel.slice("config/".length), true);
   }
   return false;
 }
@@ -212,6 +267,90 @@ export function parseAntigravityScopedPath(entry: string): ScopedPathEntry | und
 
 function isAntigravityMcpFile(scope: string, relativeFile: string): boolean {
   return scope === "geminiconfig" && relativeFile === "mcp_config.json";
+}
+
+async function listLegacyTreeFiles(absDir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string, relBase: string): Promise<void> => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        return;
+      }
+      throw err;
+    }
+    for (const entry of entries) {
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(path.join(dir, entry.name), rel);
+      } else {
+        // Files AND links/specials: any entry without a post-2.0
+        // enumerated counterpart is unmigrated content (fail closed).
+        out.push(rel);
+      }
+    }
+  };
+  await walk(absDir, "");
+  return out;
+}
+
+/**
+ * True when the pre-2.0 legacy folder holds publishable content whose
+ * post-2.0 counterpart was never migrated. Per-file and per-tree-file
+ * counterpart checks (not mere tree presence): a legacy snippets tree
+ * whose every file already exists post-2.0 is fully migrated. Legacy
+ * file probing is case-insensitive (folded listing match): a
+ * case-exact stat on Linux misses `Settings.json` and would let Push
+ * mirror-delete the post-2.0 profile. Unreadable legacy trees throw so
+ * callers fail closed. Exported for the sync-copy mirror-delete
+ * recheck, which must not trust a plan-time enumeration alone.
+ */
+export async function legacyAntigravityHasUnmigratedContent(
+  legacyIdeUser: string,
+  enumeratedKeys: ReadonlySet<string>
+): Promise<boolean> {
+  const prefix = ANTIGRAVITY_SCOPE_PREFIX.user;
+  const foldName = (name: string): string =>
+    win32TrimSegment(name).toLowerCase();
+  let names: string[];
+  try {
+    names = await fs.readdir(legacyIdeUser);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    // No legacy folder: nothing unmigrated. Any other failure leaves
+    // presence unproven — propagate so the caller fails closed.
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return false;
+    }
+    throw err;
+  }
+  const foldedNames = new Set(names.map(foldName));
+  for (const file of ["settings.json", "keybindings.json", "extensions.json"]) {
+    if (enumeratedKeys.has(`${prefix}/${file}`)) {
+      continue;
+    }
+    if (foldedNames.has(foldName(file))) {
+      return true;
+    }
+  }
+  // Tree counterparts compare folded too: a legacy `Demo.json`
+  // migrated as `demo.json` post-2.0 must not block Push forever.
+  const foldedKeys = new Set(
+    [...enumeratedKeys].map((k) => k.split("/").map(foldName).join("/"))
+  );
+  for (const tree of ["snippets", "vsix"]) {
+    const rels = await listLegacyTreeFiles(path.join(legacyIdeUser, tree));
+    for (const rel of rels) {
+      const foldedRel = rel.split("/").map(foldName).join("/");
+      if (!foldedKeys.has(`${prefix}/${tree}/${foldedRel}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export async function enumerateAntigravityEntries(
@@ -259,7 +398,39 @@ export async function enumerateAntigravityEntriesWithCompleteness(
   const entries = await dedupeAgentsGeminiByRealpath(
     result.entries.filter((entry) => isGeminiRootFileKey(entry.relativeSyncKey))
   );
-  return { ...result, entries };
+  const incompleteDirs = [...result.incompleteDirs];
+  // Legacy-carryover machines must fail closed: pre-2.0 Antigravity/User
+  // holds publishable files whose post-2.0 counterparts were never
+  // migrated (folder absent OR present-but-empty/partial). Gating on
+  // post-2.0 absence alone misses the upgraded-but-not-migrated case,
+  // where Push would mirror-delete every antigravity-user/* clone key.
+  // Push refuses on incomplete enumeration; pull still degrades safely
+  // (local deletes skipped) so a user migrating versions can populate
+  // the post-2.0 folder.
+  const legacyIdeUser = options.layout.legacyIdeUser;
+  if (legacyIdeUser) {
+    try {
+      const st = await fs.stat(legacyIdeUser);
+      if (!st.isDirectory()) {
+        incompleteDirs.push(legacyIdeUser);
+      } else if (
+        await legacyAntigravityHasUnmigratedContent(
+          legacyIdeUser,
+          new Set(result.entries.map((e) => e.relativeSyncKey))
+        )
+      ) {
+        incompleteDirs.push(legacyIdeUser);
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      // No legacy folder either: a plain absent post-2.0 profile. Any
+      // other stat failure leaves presence unproven: fail closed.
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        incompleteDirs.push(legacyIdeUser);
+      }
+    }
+  }
+  return { ...result, entries, incompleteDirs };
 }
 
 const GEMINI_ROOT_FILES = new Set(["AGENTS.md", "GEMINI.md"]);
@@ -283,7 +454,7 @@ function isAgentsOrGeminiPairKey(syncKey: string): boolean {
 
 function realpathIdentity(real: string): string {
   const resolved = path.resolve(real);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  return platformFoldsCase() ? resolved.toLowerCase() : resolved;
 }
 
 /**
@@ -319,8 +490,14 @@ async function dedupeAgentsGeminiByRealpath(
 ): Promise<SyncFileEntry[]> {
   const seen = new Map<string, string>();
   const drop = new Set<string>();
+  // Codepoint order, not locale collation: the survivor of a hard-linked
+  // pair must be the same on every machine and locale.
   const ordered = [...entries].sort((a, b) =>
-    a.relativeSyncKey.localeCompare(b.relativeSyncKey)
+    a.relativeSyncKey < b.relativeSyncKey
+      ? -1
+      : a.relativeSyncKey > b.relativeSyncKey
+        ? 1
+        : 0
   );
   for (const entry of ordered) {
     if (!isAgentsOrGeminiPairKey(entry.relativeSyncKey)) {

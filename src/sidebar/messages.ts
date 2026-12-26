@@ -17,6 +17,7 @@ export type SidebarMessage =
         | "push"
         | "pull"
         | "resetToRemote"
+        | "resetRemote"
         | "openSyncClone"
         | "configure"
         | "createRepo"
@@ -44,6 +45,7 @@ const KNOWN_COMMANDS = new Set<string>([
   "push",
   "pull",
   "resetToRemote",
+  "resetRemote",
   "openSyncClone",
   "openCursorFolder",
   "configure",
@@ -193,7 +195,8 @@ export async function dispatchSidebarMessage(
     case "syncNow":
     case "push":
     case "pull":
-    case "resetToRemote": {
+    case "resetToRemote":
+    case "resetRemote": {
       try {
         await vscode.commands.executeCommand(`cursorSync.${msg.command}`);
       } catch (err) {

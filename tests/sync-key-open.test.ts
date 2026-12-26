@@ -4,18 +4,32 @@ import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 const userRootHolder = vi.hoisted(() => ({ current: "" }));
+const storeRootHolder = vi.hoisted(() => ({ current: "" }));
 const cloneHolder = vi.hoisted(() => ({
   path: "/tmp/clone",
   identity: undefined as unknown,
 }));
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
-vi.mock("../src/paths.js", () => ({
-  resolveSyncRoots: () => ({
-    cursorUser: userRootHolder.current,
-    dotCursor: userRootHolder.current,
-  }),
-}));
+vi.mock("../src/paths.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/paths.js")>();
+  return {
+    ...actual,
+    resolveSyncRoots: () => ({
+      cursorUser: userRootHolder.current,
+      dotCursor: userRootHolder.current,
+      // Only present when a test installs a store root: scope-root
+      // confinement for store candidates must go through this entry,
+      // never through the shared user/dot tmp root.
+      ...(storeRootHolder.current
+        ? {
+            agentStoreFiles: storeRootHolder.current,
+            agentStoreSkillsCanonical: true,
+          }
+        : {}),
+    }),
+  };
+});
 vi.mock("../src/sync-clone.js", () => ({
   readRepoIdentity: () => cloneHolder.identity,
   getSyncClonePath: () => cloneHolder.path,
@@ -207,6 +221,59 @@ describe("syncKeyOpenCandidates on Devin", () => {
       } else {
         process.env.HOME = previousEnv.HOME;
       }
+    }
+  });
+});
+
+describe("syncKeyOpenCandidates agent store", () => {
+  it("opens only the canonical skill copy: store when canonical, .cursor otherwise", async () => {
+    const { __setAppName } = await import("./__mocks__/vscode.js");
+    const previousAppName = vscode.env.appName;
+    const previousUserRoot = userRootHolder.current;
+    __setAppName("Cursor");
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-open-store-"));
+    // The store root lives OUTSIDE the mocked cursorUser/dotCursor
+    // roots: confinement must pass because the store is a scope root,
+    // not because it sits under the shared tmp root.
+    const storeTmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-open-agentstore-"));
+    try {
+      userRootHolder.current = tmp;
+      storeRootHolder.current = path.join(storeTmp, "store-files");
+      const roots = {
+        cursorUser: path.join(tmp, "user"),
+        dotCursor: path.join(tmp, "dot"),
+        agentStoreFiles: storeRootHolder.current,
+      };
+      expect(
+        syncKeyOpenCandidates("dot-grokbuild/skills/foo/SKILL.md", {
+          ...roots,
+          agentStoreSkillsCanonical: true,
+        })
+      ).toEqual([
+        path.resolve(
+          path.join(storeTmp, "store-files", "skills", "foo", "SKILL.md")
+        ),
+      ]);
+      expect(
+        syncKeyOpenCandidates("dot-grokbuild/skills/foo/SKILL.md", {
+          ...roots,
+          agentStoreSkillsCanonical: false,
+        })
+      ).toEqual([
+        path.resolve(path.join(tmp, "dot", "skills", "foo", "SKILL.md")),
+      ]);
+      expect(
+        syncKeyOpenCandidates("dot-grokbuild/settings.json", {
+          ...roots,
+          agentStoreSkillsCanonical: true,
+        })
+      ).toEqual([path.resolve(path.join(tmp, "dot", "settings.json"))]);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+      await fs.rm(storeTmp, { recursive: true, force: true });
+      userRootHolder.current = previousUserRoot;
+      storeRootHolder.current = "";
+      __setAppName(previousAppName);
     }
   });
 });

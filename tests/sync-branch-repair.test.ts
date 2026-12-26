@@ -379,4 +379,62 @@ describe("sync branch repair", () => {
       )
     ).toBe(false);
   });
+
+  // Remote branch deleted and recreated as the empty placeholder (fresh
+  // root commit) while the clone still holds the unrelated local branch
+  // from before the deletion: no merge base, and the local tip is not
+  // preserved by any other host branch. The placeholder holds no synced
+  // files, so adopting it (old tip kept in the preserve ref) unblocks
+  // the first Push instead of reporting "diverged" forever.
+  function mockPlaceholderOrigin(innerEntries: string): void {
+    gitCli.runGit.mockImplementation(async (options: { args: string[] }) => {
+      const args = options.args;
+      if (args[0] === "merge-base") {
+        throw gitExitError("no merge base or not an ancestor");
+      }
+      if (args[0] === "ls-tree" && args[2] === ORIGIN_SHA) {
+        return { stdout: "README.md\nide-sync\n", stderr: "", code: 0 };
+      }
+      if (args[0] === "ls-tree" && args[2] === `${ORIGIN_SHA}:ide-sync`) {
+        return { stdout: innerEntries, stderr: "", code: 0 };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    });
+  }
+
+  it("adopts an empty placeholder origin when histories are unrelated and not preserved", async () => {
+    mockPlaceholderOrigin(".gitkeep\n");
+
+    await expect(
+      repairUnrelatedBranchIfPreserved("/tmp/sync-repo", "devin", "ghp_test_token")
+    ).resolves.toBe(true);
+
+    const calls = runGitArgs();
+    expect(
+      calls.some(
+        (args) =>
+          args[0] === "update-ref" && args[1] === "refs/ide-sync/preserve/devin"
+      )
+    ).toBe(true);
+    const checkout = gitCli.runGit.mock.calls
+      .map(([options]) => options as { args: string[]; pat?: string })
+      .find((options) => options.args[0] === "checkout");
+    expect(checkout?.args).toContain("refs/remotes/origin/devin");
+    expect(checkout?.pat).toBe("ghp_test_token");
+  });
+
+  it("does not adopt a non-placeholder unrelated origin (real synced content stays diverged)", async () => {
+    mockPlaceholderOrigin(".gitkeep\nmanifest.json\n");
+
+    await expect(
+      repairUnrelatedBranchIfPreserved("/tmp/sync-repo", "devin")
+    ).resolves.toBe(false);
+    expect(gitCli.gitCleanFd).not.toHaveBeenCalled();
+    expect(runGitArgs().some((args) => args[0] === "checkout")).toBe(false);
+    expect(
+      runGitArgs().some(
+        (args) => args[0] === "update-ref" && args[1] === "refs/heads/devin"
+      )
+    ).toBe(false);
+  });
 });

@@ -51,7 +51,10 @@ describe("refresh-sync-status", () => {
     await executeRefreshSyncStatus(context);
 
     expect(order).toEqual(["probe", "sidebar", "statusbar"]);
-    expect(probeRemoteAhead).toHaveBeenCalledWith(context, { waitIfBusy: true });
+    expect(probeRemoteAhead).toHaveBeenCalledWith(context, {
+      waitIfBusy: true,
+      updateCloneOnBehind: true,
+    });
     expect(refreshSidebarAndWait).toHaveBeenCalledTimes(1);
     expect(syncStatusBarWithRemoteAheadCache).toHaveBeenCalledWith(
       new Date("2026-12-21T16:14:40.594Z"),

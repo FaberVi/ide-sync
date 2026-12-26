@@ -8,6 +8,7 @@ import {
   type ScopedPathEntry,
 } from "./host-profile.js";
 import { getDefaultEnabledPaths, isMcpSyncEnabled } from "./paths.js";
+import { hasMalformedSyncKeySegment } from "./sync-prefixes.js";
 
 const CURSOR_PREFIXES = [
   "grokbuild-user/",
@@ -31,11 +32,14 @@ const ANTIGRAVITY_PREFIX_BY_SCOPE: Record<string, string> = {
   dotagents: "dot-agents/",
 };
 
-/** Empty, dot, dot-dot or backslash segments can never appear in a canonical sync key. */
+/**
+ * Empty, dot, backslash, colon, control, trailing dot/space segments can
+ * never appear in a canonical sync key. Delegates to the single predicate
+ * stripSyncKeyPrefix uses, so clone indexing and path mapping agree on
+ * every platform about which keys can round-trip at all.
+ */
 function hasMalformedSegments(relative: string): boolean {
-  return relative
-    .split("/")
-    .some((seg) => seg === "" || seg === "." || seg === ".." || seg.includes("\\"));
+  return relative.split("/").some(hasMalformedSyncKeySegment);
 }
 
 /** True when a clone key belongs to the active host's fixed sync set. */
@@ -65,7 +69,12 @@ function cursorKeyOnAllowlist(syncKey: string): boolean {
   const patterns = isMcpSyncEnabled()
     ? [...getDefaultEnabledPaths(), "mcp.json"]
     : getDefaultEnabledPaths();
-  return patterns.some((pattern) => minimatch(relative, pattern, { dot: true }));
+  // nocase on every platform: win32 enumeration preserves on-disk case in
+  // pushed keys, and those keys must stay allowlisted when read back by a
+  // POSIX machine (clone keys are cross-machine by design).
+  return patterns.some((pattern) =>
+    minimatch(relative, pattern, { dot: true, nocase: true })
+  );
 }
 
 function scopedKeyOnAllowlist(
@@ -91,10 +100,16 @@ function scopedKeyOnAllowlist(
       return false;
     }
     if (scoped.kind === "file") {
-      return relative === scoped.relativeFile;
+      // Case-insensitive like the cursor matcher: a win32-pushed
+      // SETTINGS.JSON clone key must stay allowlisted on POSIX readers.
+      return relative.toLowerCase() === scoped.relativeFile.toLowerCase();
     }
     // A tree pattern matches files below the child, never the bare child.
-    if (!relative.startsWith(`${scoped.child}/`)) {
+    if (
+      !relative
+        .toLowerCase()
+        .startsWith(`${scoped.child.toLowerCase()}/`)
+    ) {
       return false;
     }
     const rel = relative.slice(scoped.child.length + 1);

@@ -143,6 +143,12 @@
         "enablement": "cursorSync.configured"
       },
       {
+        "command": "cursorSync.resetRemote",
+        "title": "IDE Sync: Reset Remote Branch",
+        "icon": "$(trash)",
+        "enablement": "cursorSync.configured"
+      },
+      {
         "command": "cursorSync.openSyncClone",
         "title": "IDE Sync: Open Sync Clone",
         "icon": "$(repo)",
@@ -159,6 +165,10 @@
       {
         "command": "cursorSync.reset",
         "title": "IDE Sync: Reset Extension State"
+      },
+      {
+        "command": "cursorSync.resolveShadowSkills",
+        "title": "IDE Sync: Resolve Divergent Shadow Skills"
       },
       {
         "command": "cursorSync.openCursorFolder",
@@ -273,13 +283,13 @@
         },
         "cursorSync.schedule.enabled": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Enable periodic auto-sync (push when this IDE differs; skip pull until confirmed)",
           "deprecationMessage": "Use ideSync.schedule.enabled instead."
         },
         "ideSync.schedule.enabled": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Enable periodic auto-sync (push when this IDE differs; skip pull until confirmed)"
         },
         "cursorSync.schedule.interval": {
@@ -472,6 +482,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "minimatch": "^11.0.21"
+    "minimatch": "^11.0.26"
   }
 }

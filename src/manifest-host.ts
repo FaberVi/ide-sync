@@ -46,6 +46,11 @@ export function manifestHostBlockReason(
   return undefined;
 }
 
+/** Active IDE host kind, resolved from the running product name. */
+export function activeSyncHostKind(appName?: string): SyncHostKind {
+  return detectSyncHost(appName ?? vscode.env.appName);
+}
+
 export async function blockReasonForClone(
   clonePath: string,
   basePath: string

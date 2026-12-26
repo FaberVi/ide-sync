@@ -7,13 +7,20 @@ import {
   isToggleOffPreservedSyncKey,
   resolveSyncRoots,
 } from "./paths.js";
-import { enumerateActiveHostWithCompleteness, activeHostKind } from "./host-profile.js";
+import {
+  enumerateActiveHostWithCompleteness,
+  activeHostKind,
+  resolveAntigravityLayout,
+} from "./host-profile.js";
+import { canonicalizeSyncKeyCase } from "./sync-key-canon.js";
 import { UNSUPPORTED_IDE_MESSAGE } from "./product-display.js";
 import {
+  canonicalSkillSegmentKey,
   isSafeSkillFolderPath,
+  partitionShadowBlockedKeys,
   isVacantSkillDirectory,
   keyUnderSkillPrefix,
-  skillFolderAbsolutePath,
+  skillFolderAbsolutePaths,
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
 import { getSyncFileJournal, throwIfAborted } from "./sync-abort.js";
@@ -22,19 +29,22 @@ import {
   stripExcludedJsonKeys,
 } from "./json-key-filter.js";
 import { isSensitiveSyncFileName } from "./scoped-sync-enumeration.js";
+import { platformFoldsCase } from "./sync-prefixes.js";
 import { getLogger } from "./diagnostics.js";
+import { t } from "./sidebar/i18n.js";
 import {
   MANIFEST_NAME,
   cloneAbsForSyncKey,
   cloneKeyInSyncSet,
   cloneManifestAbs,
   indexCloneSyncFiles,
+  listFilesRelativePosix,
   readCloneBuffer,
   readCloneManifest,
   resolveCloneAbs,
   writeAtomic,
 } from "./clone-sync-files.js";
-import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { syncKeyToAbsolutePaths } from "./sync-local-deletes.js";
 import { leftoverPrivateVsixReplacedLocally } from "./extension-packages.js";
 
 export {
@@ -130,6 +140,56 @@ export type CursorToCloneResult = {
   checksums: Record<string, string>;
 };
 
+/**
+ * Partial-refill equivalence: a skill folder whose local files are a
+ * strict subset of the clone's, byte-identical for every common
+ * file. This is the residue of a vacant refill whose rollback could
+ * not unlink a locked file: the folder is no longer "vacant", so
+ * the plain vacant guard misses it and the next Push would
+ * mirror-delete the not-yet-refilled clone keys. Treat it like a
+ * vacant folder for mirror-delete purposes.
+ */
+async function skillDirIsCloneSubset(
+  skillDir: string,
+  prefix: string,
+  index: Awaited<ReturnType<typeof indexCloneSyncFiles>>
+): Promise<boolean> {
+  let rels: string[];
+  try {
+    rels = await listFilesRelativePosix(skillDir);
+  } catch {
+    return false;
+  }
+  if (rels.length === 0) {
+    return false;
+  }
+  const cloneKeyCount = [
+    ...index.nested.keys(),
+    ...index.dashed.keys(),
+  ].filter((k) => keyUnderSkillPrefix(k, prefix)).length;
+  if (cloneKeyCount <= rels.length) {
+    return false;
+  }
+  for (const rel of rels) {
+    const cloneAbs = resolveCloneAbs(index, `${prefix}/${rel}`);
+    if (!cloneAbs) {
+      return false;
+    }
+    try {
+      const [localBuf, cloneBuf] = await Promise.all([
+        fs.readFile(path.join(skillDir, ...rel.split("/"))),
+        fs.readFile(cloneAbs),
+      ]);
+      if (!localBuf.equals(cloneBuf)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function copyCursorToClone(options: {
   clonePath: string;
   basePath: string;
@@ -158,7 +218,11 @@ export async function copyCursorToClone(options: {
       }
     }
   }
-  const enumeration = await enumerateActiveHostWithCompleteness();
+  // Same roots snapshot as the refill/mapping above: a second
+  // resolution could flip the canonical skills source (e.g. the
+  // refill mounts the store) and mix entries from one source with
+  // path mapping from the other.
+  const enumeration = await enumerateActiveHostWithCompleteness(roots);
   if (enumeration.incompleteDirs.length > 0) {
     // Fail closed on truncated/skipped enumeration: the mirror-delete
     // below must never treat unenumerated trees as user deletions.
@@ -167,12 +231,73 @@ export async function copyCursorToClone(options: {
     );
   }
   const entries = enumeration.entries;
+  // Antigravity legacy recheck: enumeration already marks an
+  // unmigrated legacy folder incomplete, but the mirror-delete below
+  // must not trust a plan-time verdict alone — re-probe the legacy
+  // folder against the enumerated keys before any write/delete.
+  if (activeHostKind() === "antigravity") {
+    const legacyIdeUser = resolveAntigravityLayout().legacyIdeUser;
+    if (legacyIdeUser) {
+      const { legacyAntigravityHasUnmigratedContent } = await import(
+        "./host-antigravity.js"
+      );
+      let unmigrated = false;
+      try {
+        unmigrated = await legacyAntigravityHasUnmigratedContent(
+          legacyIdeUser,
+          new Set(entries.map((entry) => entry.relativeSyncKey))
+        );
+      } catch {
+        // Unreadable legacy folder: presence unproven, fail closed.
+        unmigrated = true;
+      }
+      if (unmigrated) {
+        throw new Error(
+          "Push refused: the legacy Antigravity folder still holds files that were never migrated to the post-2.0 profile. Open the current Antigravity IDE once so it migrates them (or move them yourself), then push again."
+        );
+      }
+    }
+  }
   // Clone index + previous manifest load BEFORE any writes: every refusal
   // below (absent root, oversized-with-clone-copy, corrupt manifest) must
   // fail the push with the clone and its manifest untouched.
   const index = await indexCloneSyncFiles(options.clonePath, options.basePath);
   const previousManifest = await readCloneManifest(options.clonePath, options.basePath);
   const cloneKeysAll = [...index.nested.keys(), ...index.dashed.keys()];
+  // Case-variant twins / skipped link entries at sync-key paths make
+  // the clone bytes ambiguous: refuse before writing (a write would
+  // create a third spelling) and before mirror-delete could destroy
+  // the indexed winner over the loser.
+  const ambiguousCloneKeys = [
+    ...index.collisions,
+    ...index.unreadable,
+  ].filter((key) => cloneKeyInSyncSet(key));
+  if (ambiguousCloneKeys.length > 0) {
+    throw new Error(
+      `Push refused: the remote copy contains ambiguous files (${ambiguousCloneKeys.slice(0, 8).join(", ")}${ambiguousCloneKeys.length > 8 ? ", …" : ""}) — duplicate case-variant spellings or link entries at sync paths. Remove the extra case-variant spelling or link inside the clone at those paths, then push again. (Reset to remote only helps when the remote copy itself is clean.)`
+    );
+  }
+  // Writes through a skipped clone ancestor (junctioned subtree or
+  // scope dir) would land OUTSIDE the clone: refuse when any
+  // enumerated key — or any manifest-attested key — sits under one.
+  const underSkippedClonePrefix = (key: string): boolean =>
+    index.skippedPrefixes.some(
+      (p) => key === p || key.startsWith(`${p}/`)
+    );
+  const writesThroughLink = entries
+    .map((e) => canonicalizeSyncKeyCase(e.relativeSyncKey))
+    .filter((key) => underSkippedClonePrefix(key));
+  const attestedUnderLink = previousManifest
+    ? Object.keys(previousManifest.files)
+        .map((k) => canonicalizeSyncKeyCase(k))
+        .filter((key) => underSkippedClonePrefix(key))
+    : [];
+  if (writesThroughLink.length > 0 || attestedUnderLink.length > 0) {
+    const shown = [...writesThroughLink, ...attestedUnderLink].slice(0, 8);
+    throw new Error(
+      `Push refused: the clone contains a link/junction in place of a synced folder, so writes would escape the clone (${shown.join(", ")}${shown.length > 8 ? ", …" : ""}). Remove the link inside the clone, then push again.`
+    );
+  }
   const { listHeadRicherLeftoverSyncKeys } = await import("./sync-clone.js");
   const leftoverKeys = await listHeadRicherLeftoverSyncKeys(options.clonePath);
   if (leftoverKeys.size > 0) {
@@ -203,11 +328,17 @@ export async function copyCursorToClone(options: {
   }
   const oversizedPaths = enumeration.oversizedPaths ?? [];
   if (oversizedPaths.length > 0) {
-    const oversizedSet = new Set(oversizedPaths);
-    const blockedKey = cloneKeysAll.find((key) => {
-      const localAbs = syncKeyToAbsolutePath(key, roots);
-      return localAbs !== undefined && oversizedSet.has(localAbs);
-    });
+    // Path comparison folds case on case-insensitive platforms: the
+    // mapped path canonicalizes structural segments while enumeration
+    // preserves on-disk casing, so exact strings miss there.
+    const foldPath = (p: string): string =>
+      platformFoldsCase() ? p.toLowerCase() : p;
+    const oversizedSet = new Set(oversizedPaths.map(foldPath));
+    const blockedKey = cloneKeysAll.find((key) =>
+      syncKeyToAbsolutePaths(key, roots).some((localAbs) =>
+        oversizedSet.has(foldPath(localAbs))
+      )
+    );
     if (blockedKey) {
       throw new Error(
         `Push refused: ${blockedKey} exceeds the sync size limit locally while the remote copy exists. Shrink or remove the local file (or delete the remote copy deliberately), then push again.`
@@ -215,6 +346,50 @@ export async function copyCursorToClone(options: {
     }
     getLogger().appendLine(
       `[${new Date().toISOString()}] Push skipped ${oversizedPaths.length} oversized local file(s) with no remote copy: ${oversizedPaths.join(", ")}`
+    );
+  }
+  // Shadow-copy guard: while the agent store is the canonical skills
+  // source, `~/.cursor/skills` may still hold divergent leftovers. Block
+  // only keys the store does NOT also hold: mirror-deletion below would
+  // publish their loss from the remote. Keys with a store counterpart
+  // are published from the store like any other entry, so a divergent
+  // shadow copy alone must not refuse every Push forever (it would
+  // already refuse correctly on the first Push after they land in the
+  // clone — the steady state must converge, not deadlock).
+  const shadowedSkillKeys = enumeration.shadowedSkillKeys ?? [];
+  if (shadowedSkillKeys.length > 0) {
+    const cloneKeySet = new Set(cloneKeysAll);
+    // Case-folding enumeration preserves on-disk case: a shadow key
+    // differing only by case from the clone key is the same logical
+    // file and must still block the mirror-delete.
+    const fold = (key: string): string =>
+      platformFoldsCase() ? key.toLowerCase() : key;
+    const cloneFolded = new Set(cloneKeysAll.map(fold));
+    // Structural fold on every platform: canonicalization lowercases
+    // the `skills` segment unconditionally, so a clone key spelled
+    // `SKILLS/...` is the same logical file as the shadow's `skills/...`
+    // even off win32.
+    const cloneStructural = new Set(cloneKeysAll.map(canonicalSkillSegmentKey));
+    const blockedShadow = shadowedSkillKeys.filter(
+      (key) =>
+        cloneKeySet.has(key) ||
+        cloneFolded.has(fold(key)) ||
+        cloneStructural.has(canonicalSkillSegmentKey(key))
+    );
+    const { missingStoreCounterpart } = partitionShadowBlockedKeys(
+      blockedShadow,
+      entries.map((entry) => entry.relativeSyncKey)
+    );
+    if (missingStoreCounterpart.length > 0) {
+      throw new Error(
+        `${t("pushShadowRefused", {
+          n: missingStoreCounterpart.length,
+          examples: `${missingStoreCounterpart.slice(0, 8).join(", ")}${missingStoreCounterpart.length > 8 ? ", …" : ""}`,
+        })} ${t("pushShadowResolveHint")}`
+      );
+    }
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Push ignoring ${shadowedSkillKeys.length} divergent shadow skill file(s) in ~/.cursor/skills (agent-store copies publish instead; no remote-held key lacks a store counterpart)`
     );
   }
   const keepRel = new Set<string>([MANIFEST_NAME]);
@@ -280,9 +455,27 @@ export async function copyCursorToClone(options: {
         checksums[key] = computeChecksum(stripped);
         keepRel.add(key);
       } catch (err) {
+        // The clone bytes are still on disk (abs resolved above):
+        // keep the previous attestation verbatim instead of dropping
+        // the entry — a dropped entry bricks the next pull on the
+        // missing-entry guard, while the verbatim entry fails closed
+        // per-read if the bytes really are torn.
+        manifestFiles[key] = { ...entry };
         getLogger().appendLine(
-          `[${new Date().toISOString()}] Toggle-off manifest entry not carried forward for ${key}: ${err instanceof Error ? err.message : String(err)}`
+          `[${new Date().toISOString()}] Toggle-off manifest entry carried forward verbatim after a failed refresh for ${key}: ${err instanceof Error ? err.message : String(err)}`
         );
+      }
+    }
+  }
+  // Held-keys guard: toggle-off-preserved keys attested by the previous
+  // manifest stay held even when the carry-forward read above failed
+  // (torn/corrupt clone bytes). Mirror-delete must not destroy the only
+  // copy of a preserved file merely because its entry could not refresh.
+  if (previousManifest) {
+    for (const key of Object.keys(previousManifest.files)) {
+      const canonical = canonicalizeSyncKeyCase(key);
+      if (isToggleOffPreservedSyncKey(canonical)) {
+        keepRel.add(canonical);
       }
     }
   }
@@ -313,13 +506,21 @@ export async function copyCursorToClone(options: {
       continue;
     }
     seenPrefixes.add(prefix);
-    const skillDir = skillFolderAbsolutePath(prefix, roots);
-    if (
-      skillDir &&
-      isSafeSkillFolderPath(skillDir, roots) &&
-      (await isVacantSkillDirectory(skillDir))
-    ) {
-      vacantPrefixes.push(prefix);
+    // A folder vacant in the canonical local copy (after the refill
+    // above, only when the refill could not land) must not
+    // mirror-delete clone keys. Same for a partial refill residue:
+    // local files byte-identical to a strict subset of the clone.
+    for (const skillDir of skillFolderAbsolutePaths(prefix, roots)) {
+      if (!isSafeSkillFolderPath(skillDir, roots)) {
+        continue;
+      }
+      if (
+        (await isVacantSkillDirectory(skillDir)) ||
+        (await skillDirIsCloneSubset(skillDir, prefix, index))
+      ) {
+        vacantPrefixes.push(prefix);
+        break;
+      }
     }
   }
   const toDelete: string[] = [];

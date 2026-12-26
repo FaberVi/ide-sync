@@ -446,8 +446,16 @@ describe("determineSyncAction", () => {
     vi.spyOn(clone, "relationToOrigin").mockResolvedValue(options.relation);
     vi.spyOn(clone, "hasNestedSyncFiles").mockResolvedValue(options.nested === true);
     const copy = await import("../src/sync-copy.js");
-    vi.spyOn(copy, "hashCursorSyncFiles").mockResolvedValue(options.local ?? {});
-    vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue(options.clone ?? {});
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: options.local ?? {},
+      failures: [],
+    });
+    vi.spyOn(copy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+      checksums: options.clone ?? {},
+      unreadableKeys: [],
+      missingEntryKeys: [],
+      degraded: false,
+    });
   }
 
   it("returns not_configured when no repository is set", async () => {

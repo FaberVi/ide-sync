@@ -18,11 +18,13 @@ import {
 } from "./json-key-filter.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
+import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
 import { ensureParentDirectory } from "./rollback.js";
 import {
   canonicalManifestFiles,
   canonicalManifestHost,
   canonicalSyncKey,
+  canonicalizeSyncKeyCase,
 } from "./sync-key-canon.js";
 
 export const MANIFEST_NAME = "manifest.json";
@@ -92,7 +94,10 @@ export async function writeAtomic(absPath: string, content: Buffer): Promise<voi
   await writeAtomicFile(absPath, content, ensureParentDirectory);
 }
 
-export async function listFilesRelativePosix(absDir: string): Promise<string[]> {
+export async function listFilesRelativePosix(
+  absDir: string,
+  skippedOut?: string[]
+): Promise<string[]> {
   const resolvedRoot = path.resolve(absDir);
   const files: string[] = [];
 
@@ -118,7 +123,21 @@ export async function listFilesRelativePosix(absDir: string): Promise<string[]> 
         // Symlinks and Windows junctions (Dirent reports junctions as
         // symlinks) are never followed while indexing the clone: a
         // junction planted inside the clone tree cannot redirect reads
-        // or writes outside it through this walk.
+        // or writes outside it through this walk. The entry is still
+        // RECORDED: silently skipping it made its sync key look
+        // remotely deleted, and Pull then mirror-deleted the local
+        // file. Callers that index for sync must surface skipped
+        // entries in the sync set as unreadable instead.
+        if (skippedOut) {
+          const fullPath = path.join(dir, entry.name);
+          const rel = path
+            .relative(resolvedRoot, fullPath)
+            .split(path.sep)
+            .join("/");
+          if (rel && rel !== ".." && !rel.startsWith("../")) {
+            skippedOut.push(rel);
+          }
+        }
         continue;
       }
       const fullPath = path.join(dir, entry.name);
@@ -135,6 +154,13 @@ export async function listFilesRelativePosix(absDir: string): Promise<string[]> 
           continue;
         }
         files.push(rel);
+      } else if (skippedOut) {
+        // Socket/FIFO/device entries: not readable sync content, but
+        // their presence at a sync-key path must not read as deletion.
+        const rel = path.relative(resolvedRoot, fullPath).split(path.sep).join("/");
+        if (rel && rel !== ".." && !rel.startsWith("../")) {
+          skippedOut.push(rel);
+        }
       }
     }
   }
@@ -149,6 +175,28 @@ export type CloneFileIndex = {
   /** Leftover dashed at basePath root: cursor-user--settings.json */
   dashed: Map<string, string>;
   special: Map<string, string>;
+  /**
+   * Canonical keys with more than one distinct on-disk spelling
+   * (case-variant twins, or a real file plus a skipped link variant):
+   * the bytes are ambiguous, so destructive consumers must refuse
+   * instead of silently picking whichever the walk visited last.
+   */
+  collisions: Set<string>;
+  /**
+   * Canonical keys whose only on-disk entry was skipped by the walk
+   * (symlink/junction/special file). Present in the sync set means
+   * unreadable — never "remotely deleted".
+   */
+  unreadable: Set<string>;
+  /**
+   * Canonical prefixes of skipped (link/special) clone entries that
+   * are ANCESTORS of sync keys: a junction at `dot-grokbuild/skills`
+   * (or at a whole scope dir) hides every key beneath it from the
+   * walk. Any manifest/enumerated key under one of these prefixes
+   * is present-but-unreadable, never remotely deleted — and writes
+   * through it would escape the clone.
+   */
+  skippedPrefixes: string[];
 };
 
 export async function indexCloneSyncFiles(
@@ -156,39 +204,133 @@ export async function indexCloneSyncFiles(
   basePath: string
 ): Promise<CloneFileIndex> {
   const baseAbs = cloneBaseAbs(clonePath, basePath);
-  const nested = new Map<string, string>();
-  const dashed = new Map<string, string>();
   const special = new Map<string, string>();
-  const rels = await listFilesRelativePosix(baseAbs);
+  const skipped: string[] = [];
+  const rels = await listFilesRelativePosix(baseAbs, skipped);
+
+  // Gather every spelling per canonical key first, then pick the
+  // winner deterministically: the exact-case spelling when present,
+  // otherwise the lexicographically smallest rel. Directory order
+  // must never decide which twin's bytes sync reads.
+  const nestedCandidates = new Map<string, string[]>();
+  const dashedCandidates = new Map<string, string[]>();
+  const pushCandidate = (
+    map: Map<string, string[]>,
+    key: string,
+    rel: string
+  ): void => {
+    const list = map.get(key);
+    if (list) {
+      list.push(rel);
+    } else {
+      map.set(key, [rel]);
+    }
+  };
 
   for (const rel of rels) {
-    const abs = path.join(baseAbs, ...rel.split("/"));
     if (!rel.includes("/")) {
       if (SPECIAL_ROOT_FILES.has(rel)) {
-        special.set(rel, abs);
+        special.set(rel, path.join(baseAbs, rel));
         continue;
       }
       if (isLegacyDashedRelative(rel)) {
-        const dashedKey = canonicalSyncKey(gistFileNameToSyncKey(rel));
-        if (!dashed.has(dashedKey) || gistFileNameToSyncKey(rel) === dashedKey) {
-          dashed.set(dashedKey, abs);
-        }
+        pushCandidate(
+          dashedCandidates,
+          canonicalizeSyncKeyCase(gistFileNameToSyncKey(rel)),
+          rel
+        );
         continue;
       }
       continue;
     }
-    const nestedKey = canonicalSyncKey(rel);
-    if (!nested.has(nestedKey) || rel === nestedKey) {
-      nested.set(nestedKey, abs);
+    pushCandidate(nestedCandidates, canonicalizeSyncKeyCase(rel), rel);
+  }
+
+  const collisions = new Set<string>();
+  const pickWinner = (
+    candidates: Map<string, string[]>,
+    isExact: (rel: string, canonicalKey: string) => boolean,
+    out: Map<string, string>
+  ): void => {
+    for (const [canonicalKey, spellings] of candidates) {
+      const distinct = [...new Set(spellings)].sort();
+      if (distinct.length > 1) {
+        collisions.add(canonicalKey);
+      }
+      const winner =
+        distinct.find((rel) => isExact(rel, canonicalKey)) ?? distinct[0]!;
+      out.set(canonicalKey, path.join(baseAbs, ...winner.split("/")));
+    }
+  };
+  const nested = new Map<string, string>();
+  const dashed = new Map<string, string>();
+  pickWinner(nestedCandidates, (rel, key) => rel === key, nested);
+  pickWinner(
+    dashedCandidates,
+    (rel, key) => gistFileNameToSyncKey(rel) === key,
+    dashed
+  );
+
+  const unreadable = new Set<string>();
+  for (const rel of skipped) {
+    if (!rel.includes("/")) {
+      if (SPECIAL_ROOT_FILES.has(rel)) {
+        unreadable.add(rel);
+      } else if (isLegacyDashedRelative(rel)) {
+        unreadable.add(
+          canonicalizeSyncKeyCase(gistFileNameToSyncKey(rel))
+        );
+      }
+      continue;
+    }
+    unreadable.add(canonicalizeSyncKeyCase(rel));
+  }
+  // A real winner plus a skipped variant for the same key is a
+  // collision (ambiguous bytes), not a clean read.
+  for (const key of [...unreadable]) {
+    if (nested.has(key) || dashed.has(key)) {
+      collisions.add(key);
+      unreadable.delete(key);
     }
   }
 
-  return { nested, dashed, special };
+  // Ancestor skips: a link/special entry that CONTAINS sync keys
+  // (its whole subtree is invisible to the walk). Record canonical
+  // prefixes — nested skipped rels, plus root-level scope-segment
+  // junctions — so consumers can mark every key underneath them
+  // unreadable instead of treating the hidden subtree as deleted.
+  const scopeRootSegments = new Set(
+    SYNC_KEY_PREFIXES.map((p) => p.slice(0, -1))
+  );
+  const skippedPrefixes: string[] = [];
+  for (const rel of skipped) {
+    if (rel.includes("/")) {
+      skippedPrefixes.push(canonicalizeSyncKeyCase(rel));
+    } else if (
+      scopeRootSegments.has(rel) ||
+      scopeRootSegments.has(rel.toLowerCase())
+    ) {
+      skippedPrefixes.push(rel.toLowerCase());
+    }
+  }
+  const underSkippedPrefix = (key: string): boolean =>
+    skippedPrefixes.some((p) => key === p || key.startsWith(`${p}/`));
+  // A readable candidate beneath a skipped ancestor is still not a
+  // trustworthy read (the tree shape is ambiguous): collision.
+  for (const key of [...nested.keys(), ...dashed.keys()]) {
+    if (underSkippedPrefix(key)) {
+      collisions.add(key);
+      nested.delete(key);
+      dashed.delete(key);
+    }
+  }
+
+  return { nested, dashed, special, collisions, unreadable, skippedPrefixes };
 }
 
 /** Nested path wins over leftover dashed for the same sync key. */
 export function resolveCloneAbs(index: CloneFileIndex, syncKey: string): string | undefined {
-  const key = canonicalSyncKey(syncKey);
+  const key = canonicalizeSyncKeyCase(syncKey);
   return index.nested.get(key) ?? index.dashed.get(key);
 }
 
@@ -229,7 +371,7 @@ async function readRegularFileNoFollow(absPath: string, what: string): Promise<B
 }
 
 /** Error text for log lines: strip control chars, cap length (log forging/flooding guard). */
-function sanitizeLogInline(err: unknown): string {
+export function sanitizeLogInline(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err);
   return text.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 500);
 }
@@ -310,6 +452,23 @@ export async function readCloneManifest(
   return parsed;
 }
 
+/**
+ * Manifest entry for a sync key, tolerant of the legacy case-variant
+ * spellings a pre-canonicalization push stored: exact key first, then
+ * the canonicalized key. Returns the raw entry (shape-checked by the
+ * caller) or undefined when the manifest has no usable spelling.
+ */
+export function manifestEntryFor(
+  manifest: Manifest | undefined,
+  syncKey: string
+): unknown {
+  const files = manifest?.files;
+  if (!files) {
+    return undefined;
+  }
+  return files[syncKey] ?? files[canonicalizeSyncKeyCase(syncKey)];
+}
+
 export async function readCloneBuffer(
   absPath: string,
   syncKey: string,
@@ -319,7 +478,7 @@ export async function readCloneBuffer(
   // skips links, and this fd read refuses a file swapped after indexing
   // (fstat on the opened handle, O_NOFOLLOW where available).
   const buf = await readRegularFileNoFollow(absPath, `Clone file ${syncKey}`);
-  const entry = manifest?.files?.[syncKey];
+  const entry = manifestEntryFor(manifest, syncKey);
   if (manifest !== undefined && (entry === undefined || typeof entry !== "object" || entry === null || Array.isArray(entry))) {
     if (entry === undefined && isToggleOffPreservedSyncKey(syncKey)) {
       // Toggle-off preserved clone file whose manifest entry was dropped
@@ -347,7 +506,9 @@ export async function readCloneBuffer(
     // writing possibly-encoded text over the local file.
     throw new Error(`Clone file has no manifest entry: ${syncKey}`);
   }
-  const encoding = manifest?.files?.[syncKey]?.encoding;
+  const encoding = (
+    entry as { encoding?: unknown } | undefined
+  )?.encoding;
   const decoded =
     encoding === "base64"
       ? Buffer.from(buf.toString("utf8").replace(/\s+/g, ""), "base64")
@@ -357,7 +518,9 @@ export async function readCloneBuffer(
   // here with this machine's exclude list would manufacture mismatches
   // whenever the two machines' lists diverge. A present entry without a
   // usable checksum must fail closed, never skip verification.
-  const expectedChecksum = manifest?.files?.[syncKey]?.checksum;
+  const expectedChecksum = (
+    entry as { checksum?: unknown } | undefined
+  )?.checksum;
   if (manifest !== undefined && entry !== undefined) {
     if (typeof expectedChecksum !== "string" || expectedChecksum.length === 0) {
       throw new Error(`Clone manifest entry without a checksum: ${syncKey}`);
@@ -476,8 +639,41 @@ export async function hashCloneSyncFilesDetailed(
   const out: Record<string, string> = {};
   const missingEntryKeys: string[] = [];
   const unreadableKeys: string[] = [];
+  // Skipped-by-the-walk entries (link/special at a sync-key path) are
+  // present-but-unreadable, never remotely deleted.
+  for (const key of index.unreadable) {
+    if (cloneKeyInSyncSet(key)) {
+      unreadableKeys.push(key);
+    }
+  }
+  // Manifest keys hidden beneath a skipped ancestor (junctioned
+  // subtree/scope) never entered the index at all: they are
+  // present-but-unreadable, so Pull must not mirror-delete the
+  // local copies and Push must not write through the link.
+  if (manifest) {
+    for (const manifestKey of Object.keys(manifest.files)) {
+      const key = canonicalizeSyncKeyCase(manifestKey);
+      if (!cloneKeyInSyncSet(key)) {
+        continue;
+      }
+      if (
+        index.skippedPrefixes.some(
+          (p) => key === p || key.startsWith(`${p}/`)
+        )
+      ) {
+        unreadableKeys.push(key);
+      }
+    }
+  }
   for (const key of keys) {
     if (!cloneKeyInSyncSet(key)) {
+      continue;
+    }
+    if (index.collisions.has(key)) {
+      // Case-variant twins: which twin's bytes are authoritative is
+      // unknowable — unreadable, so no consumer treats it as deleted
+      // or as verified.
+      unreadableKeys.push(key);
       continue;
     }
     const abs = resolveCloneAbs(index, key);
@@ -488,7 +684,7 @@ export async function hashCloneSyncFilesDetailed(
       const buf = await readCloneBuffer(abs, key, manifest);
       out[key] = computeChecksum(stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key)));
     } catch {
-      if (manifest !== undefined && manifest.files?.[key] === undefined) {
+      if (manifest !== undefined && manifestEntryFor(manifest, key) === undefined) {
         missingEntryKeys.push(key);
       } else {
         unreadableKeys.push(key);
@@ -498,7 +694,7 @@ export async function hashCloneSyncFilesDetailed(
   return {
     checksums: out,
     missingEntryKeys,
-    unreadableKeys,
+    unreadableKeys: [...new Set(unreadableKeys)],
     degraded: manifestLessDegraded,
   };
 }

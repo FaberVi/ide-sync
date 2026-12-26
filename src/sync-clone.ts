@@ -11,12 +11,14 @@ import {
   normalizeGithubRemoteUrl,
   runGit,
 } from "./git-cli.js";
+import { GitHubRepoClient } from "./github-repo.js";
 import { throwIfAborted } from "./sync-abort.js";
 import { removePathWithRetry } from "./remove-path-with-retry.js";
 import {
   ALL_HOST_BRANCHES,
   DEFAULT_REPO_BASE_PATH,
   DEFAULT_REPO_BRANCH,
+  activeManifestHost,
   LEGACY_REPO_BASE_PATHS,
   cloneIdentityKey,
   effectiveSyncBranch,
@@ -30,11 +32,17 @@ import {
 import { readSavedDestinationPath } from "./ide-config.js";
 import { getLogger, loadSyncState, mutateSyncState } from "./diagnostics.js";
 import { repairUnrelatedBranchIfPreserved } from "./sync-branch-repair.js";
-import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
+import {
+  activeSyncHostKind,
+  manifestHostBlockReason,
+} from "./manifest-host.js";
+import { platformFoldsCase, SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
+import { writeAtomicFile } from "./atomic-file-write.js";
 import { computeChecksum } from "./packaging.js";
 import {
   canonicalManifestFiles,
   canonicalSyncKey,
+  canonicalizeSyncKeyCase,
 } from "./sync-key-canon.js";
 import type { Manifest, ManifestFileEntry } from "./types.js";
 
@@ -138,6 +146,41 @@ async function remoteLsHeads(
     .filter(Boolean);
 }
 
+/** True when an `ls-remote --heads` line set contains the branch. */
+export function lsHeadsContainBranch(
+  heads: readonly string[],
+  branch: string
+): boolean {
+  return heads.some((line) => line.endsWith(`refs/heads/${branch}`));
+}
+
+/**
+ * Recreate a host branch deleted on the remote as the empty
+ * placeholder skeleton, so the normal clone/checkout/Push flow can
+ * proceed. Only ever called from the Push preparation path.
+ */
+export async function recreateMissingHostBranch(
+  identity: RepoIdentity,
+  pat: string
+): Promise<void> {
+  const client = new GitHubRepoClient(pat, identity.owner, identity.repo);
+  const login = await client.getAuthenticatedLogin();
+  if (!login.ok) {
+    throw new Error(
+      `Remote branch ${identity.branch} is missing and could not be recreated: could not read the GitHub user (${login.error.message})`
+    );
+  }
+  const created = await client.createEmptyBranch(identity.branch, login.data);
+  if (!created.ok) {
+    throw new Error(
+      `Remote branch ${identity.branch} is missing and could not be recreated empty: ${created.error.message}`
+    );
+  }
+  getLogger().appendLine(
+    `[${new Date().toISOString()}] Recreated missing remote branch ${identity.branch} as an empty placeholder`
+  );
+}
+
 async function configureCloneLocal(clonePath: string): Promise<void> {
   await runGit({ args: ["config", "core.autocrlf", "false"], cwd: clonePath });
 }
@@ -164,7 +207,10 @@ async function originUrl(clonePath: string): Promise<string | undefined> {
   }
 }
 
-async function refExists(clonePath: string, ref: string): Promise<boolean> {
+export async function refExists(
+  clonePath: string,
+  ref: string
+): Promise<boolean> {
   try {
     await gitRevParse(clonePath, ref);
     return true;
@@ -210,8 +256,12 @@ export async function gitStatusPorcelain(
 }
 
 export async function fetchOrigin(clonePath: string, pat: string): Promise<void> {
+  // --prune: branches deleted on the remote must lose their local
+  // tracking refs too, or relationToOrigin compares HEAD against a
+  // phantom tip forever ("behind" toward a branch that no longer
+  // exists, surviving every refresh).
   await runGit({
-    args: ["fetch", "origin"],
+    args: ["fetch", "--prune", "origin"],
     cwd: clonePath,
     pat,
     timeoutMs: 120_000,
@@ -239,6 +289,34 @@ export async function resetCloneWorktree(
   } catch {
     // empty repo has nothing to clean
   }
+}
+
+/**
+ * Make an existing clone mirror a host branch that no longer exists
+ * on the remote: HEAD on the host branch, empty index, empty
+ * worktree. Local branch refs are preserved (their commits stay
+ * reachable); only the disposable mirror state is cleared, so
+ * read-only consumers that hash the worktree (status preview,
+ * Synced indicator) stop presenting a stale checkout — or the
+ * files of whatever branch HEAD happened to sit on — as remote
+ * files of a branch that is gone. A later Push recreates the
+ * branch and checks it out, restoring the worktree from the new
+ * skeleton. Returns true when the index held entries (i.e. the
+ * clear actually removed a stale checkout). Exported for tests.
+ */
+export async function clearCloneToEmptyRemote(
+  clonePath: string,
+  branch: string
+): Promise<boolean> {
+  const indexed = await runGit({ args: ["ls-files"], cwd: clonePath });
+  const hadEntries = indexed.stdout.trim().length > 0;
+  await runGit({
+    args: ["symbolic-ref", "HEAD", `refs/heads/${branch}`],
+    cwd: clonePath,
+  });
+  await runGit({ args: ["read-tree", "--empty"], cwd: clonePath });
+  await runGit({ args: ["clean", "-fdx"], cwd: clonePath });
+  return hadEntries;
 }
 
 export async function relationToOrigin(
@@ -813,15 +891,241 @@ async function readFolderManifest(
   }
 }
 
+/**
+ * Like readFolderManifest, but fail-closed when a manifest.json file
+ * exists yet cannot be parsed/read: treating a torn manifest as
+ * "no manifest" lets promotion attest over a foreign-host folder and
+ * unblocks push/pull host gating against the wrong prefixes.
+ */
+/**
+ * Read a manifest without ever following a swapped-in link.
+ * POSIX offers O_NOFOLLOW at open; Windows does not, so there the
+ * read is verified after the fact: a re-lstat must still show a
+ * regular non-link file with the same identity/size the opened
+ * handle reported.
+ */
+async function readManifestTextNoFollow(manifestPath: string): Promise<string> {
+  const { constants } = await import("node:fs");
+  const hasNoFollow = typeof constants.O_NOFOLLOW === "number";
+  const flags =
+    constants.O_RDONLY | (hasNoFollow ? constants.O_NOFOLLOW : 0);
+  const handle = await fs.open(manifestPath, flags);
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`Manifest is not a regular file: ${manifestPath}`);
+    }
+    const text = (await handle.readFile()).toString("utf8");
+    if (!hasNoFollow) {
+      const lst = await fs.lstat(manifestPath);
+      if (
+        lst.isSymbolicLink() ||
+        !lst.isFile() ||
+        lst.dev !== st.dev ||
+        (lst.ino !== 0 && st.ino !== 0 && lst.ino !== st.ino) ||
+        lst.size !== st.size
+      ) {
+        throw new Error(`Manifest changed during read: ${manifestPath}`);
+      }
+    }
+    return text;
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+async function readUsableFolderManifest(
+  folderAbs: string
+): Promise<Manifest | undefined> {
+  const manifestPath = path.join(folderAbs, "manifest.json");
+  const unreadableError = (): Error =>
+    new Error(
+      `Sync folder manifest is present but unreadable: ${manifestPath}. Fix or delete manifest.json in that folder, then retry.`
+    );
+  let lst: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    lst = await fs.lstat(manifestPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    // Genuinely absent: no manifest to gate on. Any other stat failure
+    // (EACCES/EBUSY...) leaves presence unproven — fail closed with a
+    // distinct error instead of treating the folder as manifest-less.
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return undefined;
+    }
+    throw new Error(
+      `Sync folder manifest could not be checked (${code ?? "unknown error"}): ${manifestPath}. Fix permissions on that folder or remove manifest.json, then retry.`
+    );
+  }
+  // A symlinked (or non-file) manifest.json is never usable: later
+  // attestation writes would follow the link and clobber the target
+  // outside the clone.
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw unreadableError();
+  }
+  let raw: string;
+  try {
+    raw = await readManifestTextNoFollow(manifestPath);
+  } catch {
+    throw unreadableError();
+  }
+  let parsed: Manifest;
+  try {
+    parsed = JSON.parse(raw) as Manifest;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("manifest is not an object");
+    }
+  } catch {
+    throw unreadableError();
+  }
+  if (
+    !parsed.files ||
+    typeof parsed.files !== "object" ||
+    Array.isArray(parsed.files)
+  ) {
+    parsed.files = {};
+  }
+  parsed.files = canonicalManifestFiles(parsed.files);
+  return parsed;
+}
+
 async function writeFolderManifest(
   folderAbs: string,
   manifest: Manifest
 ): Promise<void> {
   await fs.mkdir(folderAbs, { recursive: true });
-  await fs.writeFile(
-    path.join(folderAbs, "manifest.json"),
-    `${JSON.stringify(manifest, null, 2)}\n`
+  // The folder itself must be a real directory, never a link: writing
+  // inside a junctioned folder would land the manifest outside the
+  // clone wherever the link points.
+  const folderLst = await fs.lstat(folderAbs).catch(() => undefined);
+  if (folderLst?.isSymbolicLink()) {
+    throw new Error(
+      `Refusing to write manifest inside a symlinked folder: ${folderAbs}. Replace the link with a real directory, then retry.`
+    );
+  }
+  const manifestPath = path.join(folderAbs, "manifest.json");
+  try {
+    if ((await fs.lstat(manifestPath)).isSymbolicLink()) {
+      throw new Error(
+        `Refusing to write manifest through a symlink: ${manifestPath}. Replace the link with a regular file, then retry.`
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("Refusing to write manifest")) {
+      throw err;
+    }
+    // Absent: writing a fresh regular file below is safe.
+  }
+  // Atomic temp+rename: a crash mid-write can never leave a torn
+  // manifest, and a link swapped in after the check above is REPLACED
+  // by the rename instead of followed.
+  await writeAtomicFile(
+    manifestPath,
+    Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"),
+    async (p) => {
+      await fs.mkdir(path.dirname(p), { recursive: true });
+    }
   );
+}
+
+function isHostlessManifest(manifest: Manifest | undefined): boolean {
+  if (manifest === undefined) {
+    return false;
+  }
+  const host = manifest.host as unknown;
+  return (
+    host === undefined ||
+    host === null ||
+    (typeof host === "string" && host.trim() === "")
+  );
+}
+
+/**
+ * True when a folder holds nothing but manifest/placeholder files.
+ * Fail-closed walk on purpose: listFilesRecursive silently skips
+ * symlinks and unreadable subtrees, which would read a folder with
+ * hidden real content as placeholders-only and let the heal stamp a
+ * host over it. Any link, special entry, or unreadable directory
+ * reads false here. Placeholder matching folds case only on
+ * case-folding filesystems, and `.gitkeep` counts at any depth.
+ */
+async function folderHasOnlyPlaceholders(abs: string): Promise<boolean> {
+  let rootLst: Awaited<ReturnType<typeof fs.lstat>>;
+  try {
+    rootLst = await fs.lstat(abs);
+  } catch {
+    return false;
+  }
+  if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+    return false;
+  }
+  const rels: string[] = [];
+  const walk = async (dir: string, relBase: string): Promise<boolean> => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        return false;
+      }
+      if (entry.isDirectory()) {
+        if (!(await walk(path.join(dir, entry.name), rel))) {
+          return false;
+        }
+      } else if (entry.isFile()) {
+        rels.push(rel);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!(await walk(abs, ""))) {
+    return false;
+  }
+  const folds = platformFoldsCase();
+  return rels.every((rel) => {
+    const cmpRel = folds ? rel.toLowerCase() : rel;
+    const base = cmpRel.split("/").pop() ?? "";
+    return cmpRel === "manifest.json" || base === ".gitkeep";
+  });
+}
+
+/**
+ * Self-heal a hostless placeholder manifest this extension itself wrote
+ * (pre-fix attestation of .gitkeep-only branches stamped no host):
+ * stamp the active host instead of bricking every sync with a guard
+ * whose advice the user cannot act on. Hostless manifests over real
+ * sync content (attested files, or any non-placeholder entry) stay
+ * blocked.
+ */
+async function healHostlessPlaceholderManifest(
+  folderAbs: string,
+  manifest: Manifest
+): Promise<boolean> {
+  const host = activeManifestHost();
+  if (!host || !isHostlessManifest(manifest)) {
+    return false;
+  }
+  // A manifest attesting real files is a genuine legacy backup, never
+  // a placeholder artifact — even over a placeholders-only folder the
+  // heal must not rewrite its file table's authority.
+  if (Object.keys(manifest.files ?? {}).length > 0) {
+    return false;
+  }
+  if (!(await folderHasOnlyPlaceholders(folderAbs))) {
+    return false;
+  }
+  manifest.host = host;
+  await writeFolderManifest(folderAbs, manifest);
+  getLogger().appendLine(
+    `[${new Date().toISOString()}] Stamped active host on placeholder manifest: ${folderAbs}`
+  );
+  return true;
 }
 
 /**
@@ -867,39 +1171,83 @@ async function attestCanonicalCloneManifest(
   basePath: string
 ): Promise<void> {
   const baseAbs = path.join(clonePath, basePath);
+  const existingManifest = await readFolderManifest(baseAbs);
+  if (existingManifest === undefined && activeManifestHost() === undefined) {
+    // Unsupported host: never persist a fresh hostless manifest (it
+    // reads as a legacy Grok Build backup and blocks other hosts).
+    throw new Error(
+      "IDE Sync: this host is unsupported, so no host-attested manifest can be created. Refusing to write a hostless manifest."
+    );
+  }
   const dest =
-    (await readFolderManifest(baseAbs)) ??
+    existingManifest ??
     ({
       schemaVersion: 1,
       syncProfileName: "default",
       createdAt: new Date().toISOString(),
       sourceMachineId: "",
       sourceOS: process.platform as Manifest["sourceOS"],
+      // A freshly attested manifest must name the active host: a hostless
+      // manifest reads as a legacy Grok Build backup and blocks every
+      // Devin/Antigravity run against this clone. Pre-existing hostless
+      // manifests are left untouched (they may be genuine legacy backups).
+      host: activeManifestHost(),
       files: {},
     } satisfies Manifest);
   dest.files = canonicalManifestFiles(dest.files);
   const files = await listFilesRecursive(baseAbs);
+  const { gistFileNameToSyncKey } = await import("./paths.js");
+  const { isLegacyDashedRelative } = await import("./remote/path-map.js");
   let changed = false;
   for (const abs of files) {
     const rel = path.relative(baseAbs, abs).split(path.sep).join("/");
-    if (!rel || rel === "manifest.json") {
+    // `.gitkeep` placeholders (e.g. empty host branches) are not sync
+    // content at ANY depth: attesting one would manufacture a
+    // manifest — and, for non-Grok hosts, a permanent
+    // hostless-manifest block — out of an otherwise empty placeholder
+    // branch.
+    const baseName = rel.split("/").pop() ?? "";
+    if (
+      !rel ||
+      rel === "manifest.json" ||
+      baseName.toLowerCase() === ".gitkeep"
+    ) {
       continue;
     }
-    const key = canonicalSyncKey(rel);
+    // Dashed root files attest under their NESTED sync key: manifest
+    // keys are nested-form everywhere else, and a dashed-form entry
+    // would never match a nested lookup on read.
+    const key = canonicalizeSyncKeyCase(
+      !rel.includes("/") && isLegacyDashedRelative(rel)
+        ? gistFileNameToSyncKey(rel)
+        : rel
+    );
     const existing = dest.files[key];
     const buf = await fs.readFile(abs);
-    const checksum = computeChecksum(buf);
+    // Entries stored base64 attest the DECODED bytes. Rewriting the
+    // checksum over the stored base64 text (and dropping `encoding`)
+    // would make the next pull write base64 text over the local file
+    // as if it were the binary content. Preserve `encoding` only
+    // when the stored bytes still round-trip as canonical base64.
+    const storedText = buf.toString("utf8").trim();
+    const decoded =
+      existing?.encoding === "base64" &&
+      Buffer.from(storedText, "base64").toString("base64") === storedText
+        ? Buffer.from(storedText, "base64")
+        : buf;
+    const checksum = computeChecksum(decoded);
     if (
       existing &&
       typeof existing.checksum === "string" &&
       existing.checksum === checksum &&
-      existing.sizeBytes === buf.length
+      existing.sizeBytes === decoded.length
     ) {
       continue;
     }
     const entry: ManifestFileEntry = {
       checksum,
-      sizeBytes: buf.length,
+      sizeBytes: decoded.length,
+      ...(decoded !== buf ? { encoding: "base64" as const } : {}),
     };
     dest.files[key] = entry;
     changed = true;
@@ -1127,19 +1475,96 @@ export async function maybeDiscoverDestinationPath(
   const canonicalReady = canonicalHasManifest || (await dirExists(canonicalAbs));
   const materialize = [canonical, ...legacyFolders];
   await setSparseCheckout(clonePath, [...new Set(materialize)], pat);
+  // Host guard BEFORE any promotion mutation (rename/merge/rm/attest):
+  // a clone whose canonical manifest belongs to another host — or, when
+  // the canonical folder has no manifest yet, whose primary legacy backup
+  // manifest does — is refused here instead of being promoted first and
+  // blocked afterwards by the push/pull guard. Sparse materialization
+  // above is git-tracked state only; no tracked file has been touched.
+  // A correct canonical manifest does not bless foreign leftovers either:
+  // every legacy folder merge/rm below must pass the guard on its own
+  // manifest, so a foreign leftover with a blocking manifest stops the
+  // sync until it is removed from the clone deliberately.
+  const activeHost = activeSyncHostKind();
+  const canonicalManifest = await readUsableFolderManifest(canonicalAbs);
+  const canonicalBlock = manifestHostBlockReason(canonicalManifest, activeHost);
+  if (canonicalBlock) {
+    // Placeholder self-heal: a hostless manifest over a folder holding
+    // only placeholders is this extension's own pre-fix artifact.
+    const healed =
+      canonicalManifest !== undefined &&
+      (await healHostlessPlaceholderManifest(canonicalAbs, canonicalManifest));
+    if (!healed) {
+      throw new Error(canonicalBlock);
+    }
+  }
+  // Every legacy folder promotion merges or removes below must pass
+  // the host guard on its own manifest: a correct canonical manifest
+  // does not bless a foreign leftover folder (e.g. devin-sync on a
+  // Grok branch) that merge/rm would fold into ide-sync.
+  for (const legacy of new Set([...legacyFolders, ...LEGACY_REPO_BASE_PATHS])) {
+    const legacyAbs = path.join(clonePath, legacy);
+    if (!(await dirExists(legacyAbs)) && !(await worktreeHasManifest(clonePath, legacy))) {
+      continue;
+    }
+    const legacyManifest = await readUsableFolderManifest(legacyAbs);
+    const legacyBlock = manifestHostBlockReason(legacyManifest, activeHost);
+    if (legacyBlock) {
+      // Same placeholder self-heal as the canonical folder, for ANY
+      // legacy folder: the heal's own fail-closed criteria (hostless
+      // manifest, empty file table, placeholders-only tree) already
+      // restrict it to this extension's pre-fix attestation artifact,
+      // so folder identity must not gate it — a Devin branch whose
+      // only folder is `sync-data` would otherwise stay bricked.
+      const healed =
+        legacyManifest !== undefined &&
+        (await healHostlessPlaceholderManifest(legacyAbs, legacyManifest));
+      if (!healed) {
+        throw new Error(legacyBlock);
+      }
+    }
+  }
+  let promotedByRename = false;
   if (!canonicalReady && primaryLegacy) {
-    await fs.rename(path.join(clonePath, primaryLegacy), canonicalAbs);
-    getLogger().appendLine(
-      `[${new Date().toISOString()}] promoted legacy sync folder ${primaryLegacy} to ${canonical}`
-    );
-  } else {
+    const legacyAbs = path.join(clonePath, primaryLegacy);
+    if (!(await dirExists(legacyAbs))) {
+      // Detected in the HEAD tree (cloneHasManifest) but not materialized
+      // on disk: `git sparse-checkout set` above assumes index == HEAD, so
+      // it does not repopulate an empty/stale index (e.g. after the probe
+      // path cleared the mirror with clearCloneToEmptyRemote). A hard
+      // reset repopulates index + worktree from HEAD respecting the
+      // sparse patterns just set (legacy folder included).
+      await resetCloneWorktree(clonePath, pat).catch(() => undefined);
+    }
+    if (await dirExists(legacyAbs)) {
+      try {
+        await fs.rename(legacyAbs, canonicalAbs);
+        promotedByRename = true;
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] promoted legacy sync folder ${primaryLegacy} to ${canonical}`
+        );
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw err;
+        }
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] WARN legacy sync folder ${primaryLegacy} vanished before rename promotion; skipping rename (content remains in git history under ${primaryLegacy}/)`
+        );
+      }
+    } else {
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] WARN legacy sync folder ${primaryLegacy} detected in HEAD but not materialized on disk; skipping rename promotion (content remains in git history under ${primaryLegacy}/)`
+      );
+    }
+  }
+  if (!promotedByRename) {
     await fs.mkdir(canonicalAbs, { recursive: true });
-    const mergeFrom =
-      canonicalReady && legacyFolders.includes(previousHostRepoFolder())
-        ? previousHostRepoFolder()
-        : !canonicalHasManifest
-          ? primaryLegacy
-          : undefined;
+    // The canonical folder (when present) is the live published layout, so
+    // the primary legacy folder merges missing-only — including when the
+    // primary is a sole leftover that is not this host's previous folder.
+    // Skipping it here would strand its files: the folder is rm'd below
+    // while only its manifest entries were carried over.
+    const mergeFrom = primaryLegacy;
     if (mergeFrom) {
       const from = path.join(clonePath, mergeFrom);
       if (await dirExists(from)) {
@@ -1171,7 +1596,12 @@ export async function maybeDiscoverDestinationPath(
     await fs.rm(path.join(clonePath, legacy), { recursive: true, force: true });
   }
   await setSparseCheckout(clonePath, [canonical], pat);
-  await promoteLegacyGrokBuildPrefixes(clonePath, canonical);
+  // Grok Build prefix promotion is cursor-host work: on Devin/Antigravity
+  // branches cursor-user/ trees are foreign leftovers (allowlist-inert and
+  // mirror-deleted on push), never renamed into this host's layout.
+  if (activeHost === "cursor") {
+    await promoteLegacyGrokBuildPrefixes(clonePath, canonical);
+  }
   await attestCanonicalCloneManifest(clonePath, canonical);
   return { ...identity, basePath: canonical };
 }
@@ -1204,7 +1634,16 @@ async function promoteLegacyGrokBuildPrefixes(
       await mergePrefixTree(from, to);
       await fs.rm(from, { recursive: true, force: true });
     } else {
-      await fs.rename(from, to);
+      try {
+        await fs.rename(from, to);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw err;
+        }
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] WARN legacy prefix folder ${legacy} vanished before rename; skipping (content remains in git history)`
+        );
+      }
     }
   }
 }
@@ -1336,7 +1775,8 @@ function originMatches(url: string | undefined, identity: RepoIdentity): boolean
 
 export async function ensureSyncClone(
   context: vscode.ExtensionContext,
-  pat: string
+  pat: string,
+  options?: { createMissingBranch?: boolean }
 ): Promise<EnsuredClone> {
   let identity = await loadRepoIdentity(context);
   if (!identity) {
@@ -1348,7 +1788,18 @@ export async function ensureSyncClone(
   const clonePath = getSyncClonePath(context);
   const logger = getLogger();
   const heads = await remoteLsHeads(identity, pat);
-  const empty = heads.length === 0;
+  let empty = heads.length === 0;
+  if (!empty && !lsHeadsContainBranch(heads, identity.branch)) {
+    if (options?.createMissingBranch) {
+      await recreateMissingHostBranch(identity, pat);
+    } else {
+      // No recreation allowed on this path (probe/pull): report the
+      // clone as empty so callers refuse instead of acting on stale
+      // local state (a Pull must never mirror-delete toward a branch
+      // that no longer exists remotely).
+      empty = true;
+    }
+  }
 
   const hasGit = await gitDirExists(clonePath);
   const existingOrigin = hasGit ? await originUrl(clonePath) : undefined;
@@ -1390,11 +1841,27 @@ export async function ensureSyncClone(
 
   await configureCloneLocal(clonePath);
 
+  // Fetch (with prune) even when reporting empty, so a deleted remote
+  // branch loses its stale tracking ref instead of haunting relations.
+  await fetchOrigin(clonePath, pat);
   if (empty) {
+    // The host branch is gone remotely: mirror that locally too.
+    // Returning empty with the old checkout still in place made
+    // read-only consumers (status preview, Synced indicator) hash
+    // the stale worktree and present its files as remote files of
+    // the deleted branch.
+    const cleared = await clearCloneToEmptyRemote(
+      clonePath,
+      identity.branch
+    );
+    if (cleared) {
+      logger.appendLine(
+        `[${new Date().toISOString()}] Cleared stale clone checkout: remote branch ${identity.branch} no longer exists`
+      );
+    }
     return { clonePath, identity, empty: true };
   }
 
-  await fetchOrigin(clonePath, pat);
   identity = await maybeAdoptHostBranchWhenMainGone(
     context,
     clonePath,

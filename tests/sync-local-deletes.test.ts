@@ -15,6 +15,41 @@ import {
 import { __setAppName } from "./__mocks__/vscode.js";
 import { activeHostScopeRoots, resolveAntigravityLayout } from "../src/host-profile.js";
 
+describe("activeHostScopeRoots cursor guard", () => {
+  it("includes the store root only when files are set and canonical is true", async () => {
+    const paths = await import("../src/paths.js");
+    const user = path.join(os.tmpdir(), "ide-sync-scope-user");
+    const dot = path.join(os.tmpdir(), "ide-sync-scope-dot");
+    const store = path.join(os.tmpdir(), "ide-sync-scope-store", "files");
+    const spy = vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: user,
+      dotCursor: dot,
+      agentStoreFiles: store,
+      agentStoreSkillsCanonical: true,
+    });
+    try {
+      const rootsWhenCanonical = activeHostScopeRoots();
+      // The store files/ root is the confinement ancestor (destructive
+      // candidates are built under files/skills/**, and a picker
+      // resolving through a junctioned skills/ must still land inside
+      // the perimeter). Enumeration stays skills-only regardless.
+      expect(rootsWhenCanonical).toContain(store);
+      expect(rootsWhenCanonical).not.toContain(path.join(store, "skills"));
+      spy.mockReturnValue({
+        cursorUser: user,
+        dotCursor: dot,
+        agentStoreFiles: store,
+        agentStoreSkillsCanonical: false,
+      });
+      const rootsWhenNotCanonical = activeHostScopeRoots();
+      expect(rootsWhenNotCanonical).not.toContain(store);
+      expect(rootsWhenNotCanonical).not.toContain(path.join(store, "skills"));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 const CURSOR_CHAT_SYNC_KEY = "dot-grokbuild/cursor-chat.json";
 const CHAT_BUNDLES_SYNC_KEY = "dot-grokbuild/chat-bundles.json";
 
@@ -351,5 +386,239 @@ describe("devin dot-agents key mapping", () => {
 
     await expect(fs.access(path.join(dotAgents, "skills", "gone"))).rejects.toThrow();
     await expect(fs.access(dotAgents)).resolves.toBeUndefined();
+  });
+});
+
+describe("agent store destinations", () => {
+  const tmpDir = path.join(os.tmpdir(), "cursor-sync-store-dest-" + Date.now());
+  const roots = {
+    cursorUser: path.join(tmpDir, "user"),
+    dotCursor: path.join(tmpDir, "dot"),
+    agentStoreFiles: path.join(tmpDir, "store-files"),
+  };
+
+  beforeEach(async () => {
+    __setAppName("Cursor");
+    await fs.mkdir(tmpDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function writeStoreSkill() {
+    const file = path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "store");
+    return file;
+  }
+
+  it("resolves the .cursor copy while the store holds no skills, then the store copy", async () => {
+    const { syncKeyToAbsolutePaths } = await import(
+      "../src/sync-local-deletes.js"
+    );
+    // Empty store: ~/.cursor is canonical.
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/skills/foo/SKILL.md", roots)
+    ).toEqual([
+      path.join(roots.dotCursor, "skills", "foo", "SKILL.md"),
+    ]);
+
+    const storeFile = await writeStoreSkill();
+    // Store now holds skills: it is the single canonical destination.
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/skills/foo/SKILL.md", roots)
+    ).toEqual([storeFile]);
+    expect(
+      syncKeyToAbsolutePaths("dot-cursor/skills/foo/SKILL.md", roots)
+    ).toEqual([storeFile]);
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/settings.json", roots)
+    ).toEqual([path.join(roots.dotCursor, "settings.json")]);
+    expect(
+      syncKeyToAbsolutePaths("grokbuild-user/settings.json", roots)
+    ).toEqual([path.join(roots.cursorUser, "settings.json")]);
+  });
+
+  it("resolves the .cursor copy when roots mark the store non-canonical", async () => {
+    const { syncKeyToAbsolutePaths } = await import(
+      "../src/sync-local-deletes.js"
+    );
+    await writeStoreSkill();
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/skills/foo/SKILL.md", {
+        ...roots,
+        agentStoreSkillsCanonical: false,
+      })
+    ).toEqual([
+      path.join(roots.dotCursor, "skills", "foo", "SKILL.md"),
+    ]);
+  });
+
+  it("refuses traversal segments instead of escaping either root", async () => {
+    const { syncKeyToAbsolutePaths } = await import(
+      "../src/sync-local-deletes.js"
+    );
+    const canonicalRoots = { ...roots, agentStoreSkillsCanonical: true };
+    expect(
+      syncKeyToAbsolutePaths(
+        "dot-grokbuild/skills/../../outside.txt",
+        canonicalRoots
+      )
+    ).toEqual([]);
+    expect(
+      syncKeyToAbsolutePaths(
+        "dot-grokbuild/skills/foo/../../outside.txt",
+        canonicalRoots
+      )
+    ).toEqual([]);
+    expect(
+      syncKeyToAbsolutePaths(
+        "dot-grokbuild/skills/../../outside.txt",
+        roots
+      )
+    ).toEqual([]);
+  });
+
+  it("applyLocalDeletes removes only the canonical store copy and leaves the shadow copy", async () => {
+    const storeFile = await writeStoreSkill();
+    const dotFile = path.join(roots.dotCursor, "skills", "foo", "SKILL.md");
+    await fs.mkdir(path.dirname(dotFile), { recursive: true });
+    await fs.writeFile(dotFile, "dot shadow");
+    const context = {
+      globalStorageUri: { fsPath: path.join(tmpDir, "storage") },
+    } as import("vscode").ExtensionContext;
+    const result = await applyLocalDeletes(
+      context,
+      ["dot-grokbuild/skills/foo/SKILL.md"],
+      roots
+    );
+    expect(result.deletedKeys).toEqual([
+      "dot-grokbuild/skills/foo/SKILL.md",
+    ]);
+    await expect(fs.access(storeFile)).rejects.toThrow();
+    // The non-canonical shadow copy is never deleted by sync.
+    await expect(fs.access(dotFile)).resolves.toBeUndefined();
+    expect((await fs.stat(roots.agentStoreFiles)).isDirectory()).toBe(true);
+    // Deleting the last canonical skill must not remove the skills
+    // directory itself (open handles on Windows would break write-back).
+    expect(
+      (
+        await fs.stat(path.join(roots.agentStoreFiles, "skills"))
+      ).isDirectory()
+    ).toBe(true);
+    expect((await fs.stat(roots.dotCursor)).isDirectory()).toBe(true);
+  });
+
+  it("leaves both skills copies untouched when the store scan is blocked", async () => {
+    const storeFile = await writeStoreSkill();
+    const dotFile = path.join(roots.dotCursor, "skills", "foo", "SKILL.md");
+    await fs.mkdir(path.dirname(dotFile), { recursive: true });
+    await fs.writeFile(dotFile, "dot shadow");
+    // Snapshot roots claim canonical but the scan was blocked: the
+    // skills destination must resolve to nothing (fail closed).
+    const blockedRoots = {
+      ...roots,
+      agentStoreSkillsCanonical: true,
+      agentStoreBlocked: true,
+    };
+    const { syncKeyToAbsolutePaths } = await import(
+      "../src/sync-local-deletes.js"
+    );
+    expect(
+      syncKeyToAbsolutePaths(
+        "dot-grokbuild/skills/foo/SKILL.md",
+        blockedRoots
+      )
+    ).toEqual([]);
+    const context = {
+      globalStorageUri: { fsPath: path.join(tmpDir, "storage") },
+    } as import("vscode").ExtensionContext;
+    const result = await applyLocalDeletes(
+      context,
+      ["dot-grokbuild/skills/foo/SKILL.md"],
+      blockedRoots
+    );
+    expect(result.deletedKeys).toEqual([]);
+    expect(result.skippedKeys).toEqual([
+      "dot-grokbuild/skills/foo/SKILL.md",
+    ]);
+    await expect(fs.access(storeFile)).resolves.toBeUndefined();
+    await expect(fs.access(dotFile)).resolves.toBeUndefined();
+  });
+
+  it("applyLocalDeletes removes the .cursor copy while the store is non-canonical", async () => {
+    const storeFile = await writeStoreSkill();
+    const dotFile = path.join(roots.dotCursor, "skills", "foo", "SKILL.md");
+    await fs.mkdir(path.dirname(dotFile), { recursive: true });
+    await fs.writeFile(dotFile, "dot");
+    const context = {
+      globalStorageUri: { fsPath: path.join(tmpDir, "storage") },
+    } as import("vscode").ExtensionContext;
+    const result = await applyLocalDeletes(
+      context,
+      ["dot-grokbuild/skills/foo/SKILL.md"],
+      { ...roots, agentStoreSkillsCanonical: false }
+    );
+    expect(result.deletedKeys).toEqual([
+      "dot-grokbuild/skills/foo/SKILL.md",
+    ]);
+    await expect(fs.access(dotFile)).rejects.toThrow();
+    await expect(fs.access(storeFile)).resolves.toBeUndefined();
+  });
+
+  it("applyLocalDeletes tolerates a missing canonical file", async () => {
+    const context = {
+      globalStorageUri: { fsPath: path.join(tmpDir, "storage") },
+    } as import("vscode").ExtensionContext;
+    const result = await applyLocalDeletes(
+      context,
+      ["dot-grokbuild/skills/foo/SKILL.md"],
+      { ...roots, agentStoreSkillsCanonical: true }
+    );
+    expect(result.deletedKeys).toEqual([
+      "dot-grokbuild/skills/foo/SKILL.md",
+    ]);
+  });
+
+  it("maps case-variant structural keys onto the canonical destinations", async () => {
+    const { syncKeyToAbsolutePaths } = await import(
+      "../src/sync-local-deletes.js"
+    );
+    const canonicalRoots = { ...roots, agentStoreSkillsCanonical: true };
+    // SKILLS/ folds to skills/ (folder name case preserved), store side.
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/SKILLS/Foo/SKILL.md", canonicalRoots)
+    ).toEqual([
+      path.join(roots.agentStoreFiles, "skills", "Foo", "SKILL.md"),
+    ]);
+    expect(
+      syncKeyToAbsolutePaths("dot-cursor/SKILLS/Foo/SKILL.md", canonicalRoots)
+    ).toEqual([
+      path.join(roots.agentStoreFiles, "skills", "Foo", "SKILL.md"),
+    ]);
+    // SETTINGS.JSON folds to settings.json on both prefixes.
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/SETTINGS.JSON", canonicalRoots)
+    ).toEqual([path.join(roots.dotCursor, "settings.json")]);
+    expect(
+      syncKeyToAbsolutePaths("grokbuild-user/SETTINGS.JSON", canonicalRoots)
+    ).toEqual([path.join(roots.cursorUser, "settings.json")]);
+    // SNIPPETS/ folds; snippet file name case preserved.
+    expect(
+      syncKeyToAbsolutePaths("grokbuild-user/SNIPPETS/MySnippet.json", canonicalRoots)
+    ).toEqual([path.join(roots.cursorUser, "snippets", "MySnippet.json")]);
+    // AGENTS/ folds and the .md extension folds; folder case preserved.
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/AGENTS/Notes.MD", canonicalRoots)
+    ).toEqual([path.join(roots.dotCursor, "agents", "Notes.md")]);
+    // HOOKS/ folds.
+    expect(
+      syncKeyToAbsolutePaths("dot-grokbuild/HOOKS/run.JSON", canonicalRoots)
+    ).toEqual([path.join(roots.dotCursor, "hooks", "run.JSON")]);
+    // VSIX/ folds; package name case preserved.
+    expect(
+      syncKeyToAbsolutePaths("grokbuild-user/VSIX/Pkg.VSIX", canonicalRoots)
+    ).toEqual([path.join(roots.cursorUser, "vsix", "Pkg.VSIX")]);
   });
 });

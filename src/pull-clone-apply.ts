@@ -2,19 +2,25 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type * as vscode from "vscode";
 import { resolveSyncRoots } from "./paths.js";
+import { agentStoreCanonicalUnresolved } from "./agent-store.js";
 import {
   enumerateActiveHostWithCompleteness,
   activeHostKind,
   activeHostScopeRoots,
 } from "./host-profile.js";
 import { UNSUPPORTED_IDE_MESSAGE } from "./product-display.js";
-import { syncKeyToAbsolutePath, planLocalDeletes, applyLocalDeletes } from "./sync-local-deletes.js";
+import {
+  syncKeyToAbsolutePath,
+  syncKeyToAbsolutePaths,
+  planLocalDeletes,
+  applyLocalDeletes,
+} from "./sync-local-deletes.js";
 import {
   isSafeSkillFolderPath,
   keyUnderSkillPrefix,
   keysCoveredBySkillFolders,
   planSkillFolderWipes,
-  skillFolderAbsolutePath,
+  skillFolderAbsolutePaths,
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
 import {
@@ -33,6 +39,10 @@ import {
   stripExcludedJsonKeys,
 } from "./json-key-filter.js";
 import { computeChecksum } from "./packaging.js";
+import {
+  platformFoldsCase,
+  win32TrimSegment,
+} from "./sync-prefixes.js";
 import { getLogger } from "./diagnostics.js";
 import { removePathResolvingLocks } from "./path-lock-recovery.js";
 import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
@@ -83,6 +93,12 @@ export type PullReplacePlan = {
    * saved base state, or the file reads as synced when it was never written.
    */
   skippedKeys?: string[];
+  /**
+   * SyncRoots snapshot captured at plan time. Apply must reuse it
+   * verbatim: re-resolving after the confirm window can flip the
+   * canonical skills root and wipe/delete the wrong copy.
+   */
+  roots: ReturnType<typeof resolveSyncRoots>;
 };
 
 export type PullCloneToCursorOptions = {
@@ -96,7 +112,7 @@ export async function planCloneToCursor(
   options: PullCloneToCursorOptions = {}
 ): Promise<PullReplacePlan> {
   const roots = resolveSyncRoots();
-  const enumeration = await enumerateActiveHostWithCompleteness();
+  const enumeration = await enumerateActiveHostWithCompleteness(roots);
   if (enumeration.incompleteDirs.length > 0) {
     // Pull does not refuse on incomplete enumeration: apply guards every
     // write/wipe per item (link checks, safe-folder checks), and refusing
@@ -143,6 +159,21 @@ export async function planCloneToCursor(
         localKeys: localSyncKeys,
         keepLocalKeys: new Set(),
       });
+  // Blocked-store defense in depth, applied EXPLICITLY to the wipe plan
+  // (not merely inherited from enumeration incompleteness): while the
+  // canonical skills source is unknown, no skill folder may be wiped.
+  const isSkillsSyncKey = (key: string): boolean =>
+    key.startsWith("dot-grokbuild/skills/") ||
+    key.startsWith("dot-cursor/skills/");
+  const skillsBlocked = roots.agentStoreBlocked === true;
+  if (skillsBlocked) {
+    folderPlan.replace = folderPlan.replace.filter(
+      (prefix) => !isSkillsSyncKey(prefix)
+    );
+    folderPlan.deleteLocalOnly = folderPlan.deleteLocalOnly.filter(
+      (prefix) => !isSkillsSyncKey(prefix)
+    );
+  }
   const wipePrefixes = [...folderPlan.replace, ...folderPlan.deleteLocalOnly];
 
   // Hash the exact entries enumerated above (no second enumeration window);
@@ -154,6 +185,20 @@ export async function planCloneToCursor(
       `[${new Date().toISOString()}] Pull local hashing incomplete (${hashFailures.length} file(s) unreadable): ${hashFailures.join(", ")}`
     );
   }
+  // Folded destination comparison (case + win32 trailing space/dot on
+  // folding filesystems): two distinct remote keys resolving to the
+  // same physical local path must be detected even when their
+  // spellings differ only by case — an exact-string test misses the
+  // twins and the apply writes last-wins while advancing both
+  // checksums, so a later Push mirror-deletes one variant.
+  const foldAbsForCompare = (abs: string): string =>
+    platformFoldsCase()
+      ? abs
+          .split(/[\\/]/)
+          .map((seg) => win32TrimSegment(seg).toLowerCase())
+          .join("\\")
+      : abs;
+  const seenDestinations = new Map<string, { key: string; checksum?: string }>();
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   const skippedKeys: string[] = [];
   for (const key of remoteKeys) {
@@ -173,6 +218,28 @@ export async function planCloneToCursor(
       );
       continue;
     }
+    // Exactly one local destination per key: skills resolve against the
+    // canonical skills source (agent store while cloud sync holds skills
+    // there, otherwise ~/.cursor); the shadow copy is never written.
+    // Twin detection runs BEFORE the hash-equal skip below: a
+    // hash-equal twin skipped here would still collide with a written
+    // twin. Identical-content twins are harmless (both checksums
+    // describe the same bytes) and stay allowed.
+    const foldedDestination = foldAbsForCompare(cursorAbs);
+    const priorDestination = seenDestinations.get(foldedDestination);
+    if (
+      priorDestination &&
+      priorDestination.key !== key &&
+      priorDestination.checksum !== remoteChecksums[key]
+    ) {
+      throw new Error(
+        `Pull refused: sync keys ${priorDestination.key} and ${key} resolve to the same local path (${cursorAbs}). Remove the duplicate case-variant key from the remote copy, then pull again.`
+      );
+    }
+    seenDestinations.set(foldedDestination, {
+      key,
+      checksum: remoteChecksums[key],
+    });
     let cloneBuf: Buffer;
     try {
       cloneBuf = await readCloneBuffer(abs, key, manifest);
@@ -200,7 +267,7 @@ export async function planCloneToCursor(
         // planning deletes around it is unsafe. Skip without advancing.
         skippedKeys.push(key);
         getLogger().appendLine(
-          `[${new Date().toISOString()}] Skipping clone file whose local copy could not be read: ${key}: ${err instanceof Error ? err.message : String(err)}`
+          `[${new Date().toISOString()}] Skipping clone file whose local copy could not be read: ${key} (${cursorAbs}): ${err instanceof Error ? err.message : String(err)}`
         );
         continue;
       }
@@ -209,7 +276,6 @@ export async function planCloneToCursor(
     const content = restoreExcludedJsonKeys(cloneBuf, localBuf, excludeJsonKeysForSyncKey(key));
     filesToWrite.push({ syncKey: key, absolutePath: cursorAbs, content });
   }
-
   const rawKeysToDelete = planLocalDeletes({
     mode: preserveLocalOnly ? "remoteRemoved" : "mirror",
     localSyncKeys,
@@ -236,9 +302,55 @@ export async function planCloneToCursor(
     keysCoveredBySkillFolders(rawKeysToDelete, effectiveWipePrefixes)
   );
   const keysToDelete = rawKeysToDelete.filter((key) => !coveredDeletes.has(key));
+  // Blocked-store defense in depth: never plan skills writes/deletes
+  // while the canonical skills source is unknown (unresolved mapping
+  // already drops writes; this also covers delete planning). The wipe
+  // plan was filtered explicitly above alongside folderPlan.
+  const finalFilesToWrite = skillsBlocked
+    ? filesToWrite.filter((f) => !isSkillsSyncKey(f.syncKey))
+    : filesToWrite;
+  const finalKeysToDelete = skillsBlocked
+    ? keysToDelete.filter((key) => !isSkillsSyncKey(key))
+    : keysToDelete;
+  if (skillsBlocked) {
+    // Dropped skills entries were never written/deleted: their
+    // checksums must not advance into the saved base.
+    for (const f of filesToWrite) {
+      if (isSkillsSyncKey(f.syncKey) && !skippedKeys.includes(f.syncKey)) {
+        skippedKeys.push(f.syncKey);
+      }
+    }
+    for (const key of keysToDelete) {
+      if (isSkillsSyncKey(key) && !skippedKeys.includes(key)) {
+        skippedKeys.push(key);
+      }
+    }
+  }
+  if (
+    skillsBlocked &&
+    (finalFilesToWrite.length !== filesToWrite.length ||
+      finalKeysToDelete.length !== keysToDelete.length)
+  ) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Pull: agent store blocked; dropped skills plan entries (writes ${filesToWrite.length - finalFilesToWrite.length}, deletes ${keysToDelete.length - finalKeysToDelete.length})`
+    );
+  }
+  // Defense in depth against delete-after-write: a key whose resolved
+  // destination is being written in this same apply must never also be
+  // planned for deletion (case-variant key spellings). The comparison
+  // folds case (and win32 trailing space/dot) on folding filesystems:
+  // an exact-string test misses `SKILLS\Foo` vs `skills\foo` and the
+  // delete would run after the write, destroying the just-written file.
+  const writeAbsPaths = new Set(
+    finalFilesToWrite.map((f) => foldAbsForCompare(f.absolutePath))
+  );
+  const safeKeysToDelete = finalKeysToDelete.filter((key) => {
+    const abs = syncKeyToAbsolutePath(key, roots);
+    return !abs || !writeAbsPaths.has(foldAbsForCompare(abs));
+  });
   return {
-    filesToWrite,
-    keysToDelete,
+    filesToWrite: finalFilesToWrite,
+    keysToDelete: safeKeysToDelete,
     skillReplace: enumerationIncomplete ? [] : folderPlan.replace,
     skillDeleteLocalOnly: enumerationIncomplete ? [] : folderPlan.deleteLocalOnly,
     remoteChecksums,
@@ -248,6 +360,7 @@ export async function planCloneToCursor(
       enumeration.incompleteDirs.length === 0 && hashFailures.length === 0,
     localAbsentPrefixes: enumeration.absentPrefixes ?? [],
     skippedKeys,
+    roots,
   };
 }
 
@@ -304,44 +417,114 @@ export async function applyCloneToCursor(
   if (activeHostKind() === "unsupported") {
     throw new Error(UNSUPPORTED_IDE_MESSAGE);
   }
-  const roots = resolveSyncRoots();
-  const toSkillDir = (prefix: string): string | undefined => {
-    const abs = skillFolderAbsolutePath(prefix, roots);
-    if (!abs || !isSafeSkillFolderPath(abs, roots)) {
-      return undefined;
+  // Reuse the plan-time roots snapshot verbatim: the canonical skills
+  // root may flip while the user confirms, and wipes/deletes must hit
+  // the same copy the plan enumerated and wrote against.
+  const roots = plan.roots;
+  // Apply-side blocked guard: planning already filters skills entries
+  // when the store is blocked, but a plan built before the store became
+  // ambiguous (race, manual plan construction) must still never write
+  // or wipe skills here. Re-resolve the verdict FRESH at apply time
+  // (the snapshot alone misses exactly the became-ambiguous race);
+  // destination paths still come from the plan snapshot below.
+  let freshSkillsBlocked = roots.agentStoreBlocked === true;
+  if (!freshSkillsBlocked) {
+    try {
+      freshSkillsBlocked = agentStoreCanonicalUnresolved(resolveSyncRoots());
+    } catch {
+      // Fresh resolution unavailable: keep the snapshot verdict.
     }
-    return abs;
-  };
-  const replaceAbs = plan.skillReplace
-    .map(toSkillDir)
-    .filter((p): p is string => typeof p === "string");
-  const deleteAbs = plan.skillDeleteLocalOnly
-    .map(toSkillDir)
-    .filter((p): p is string => typeof p === "string");
+  }
+  const droppedSkillsKeys: string[] = [];
+  const effectivePlan: PullReplacePlan =
+    freshSkillsBlocked
+      ? {
+          ...plan,
+          filesToWrite: plan.filesToWrite.filter(
+            (f) =>
+              !f.syncKey.startsWith("dot-grokbuild/skills/") &&
+              !f.syncKey.startsWith("dot-cursor/skills/")
+          ),
+          keysToDelete: plan.keysToDelete.filter(
+            (key) =>
+              !key.startsWith("dot-grokbuild/skills/") &&
+              !key.startsWith("dot-cursor/skills/")
+          ),
+          skillReplace: plan.skillReplace.filter(
+            (prefix) =>
+              !prefix.startsWith("dot-grokbuild/skills/") &&
+              !prefix.startsWith("dot-cursor/skills/")
+          ),
+          skillDeleteLocalOnly: plan.skillDeleteLocalOnly.filter(
+            (prefix) =>
+              !prefix.startsWith("dot-grokbuild/skills/") &&
+              !prefix.startsWith("dot-cursor/skills/")
+          ),
+        }
+      : plan;
+  if (
+    effectivePlan !== plan &&
+    (effectivePlan.filesToWrite.length !== plan.filesToWrite.length ||
+      effectivePlan.keysToDelete.length !== plan.keysToDelete.length ||
+      effectivePlan.skillReplace.length !== plan.skillReplace.length ||
+      effectivePlan.skillDeleteLocalOnly.length !==
+        plan.skillDeleteLocalOnly.length)
+  ) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Pull apply: agent store blocked; dropped skills plan entries (writes ${plan.filesToWrite.length - effectivePlan.filesToWrite.length}, deletes ${plan.keysToDelete.length - effectivePlan.keysToDelete.length}, replaces ${plan.skillReplace.length - effectivePlan.skillReplace.length}, local-only wipes ${plan.skillDeleteLocalOnly.length - effectivePlan.skillDeleteLocalOnly.length})`
+    );
+  }
+  if (effectivePlan !== plan) {
+    // Dropped skills entries were never applied: keep their checksums
+    // out of the saved base via skippedKeys below.
+    const keptWrites = new Set(effectivePlan.filesToWrite.map((f) => f.syncKey));
+    for (const f of plan.filesToWrite) {
+      if (!keptWrites.has(f.syncKey)) {
+        droppedSkillsKeys.push(f.syncKey);
+      }
+    }
+    const keptDeletes = new Set(effectivePlan.keysToDelete);
+    for (const key of plan.keysToDelete) {
+      if (!keptDeletes.has(key)) {
+        droppedSkillsKeys.push(key);
+      }
+    }
+  }
+  // The one canonical local directory of a skill folder (agent store
+  // while cloud sync holds skills there, otherwise ~/.cursor).
+  const toSkillDirs = (prefix: string): string[] =>
+    skillFolderAbsolutePaths(prefix, roots).filter((abs) =>
+      isSafeSkillFolderPath(abs, roots)
+    );
+  const replaceAbs = effectivePlan.skillReplace.flatMap(toSkillDirs);
+  const deleteAbs = effectivePlan.skillDeleteLocalOnly.flatMap(toSkillDirs);
 
-  const skillScopeRoots = [roots.cursorUser, roots.dotCursor, ...activeHostScopeRoots()];
+  const skillScopeRoots = [
+    roots.cursorUser,
+    roots.dotCursor,
+    ...(roots.agentStoreFiles ? [roots.agentStoreFiles] : []),
+    ...activeHostScopeRoots(),
+  ];
   const linkedSkillPrefixes = new Set<string>();
   const linkedSkillAbs = new Set<string>();
-  for (const prefix of [...plan.skillReplace, ...plan.skillDeleteLocalOnly]) {
-    const abs = toSkillDir(prefix);
-    if (!abs) {
-      continue;
-    }
-    const containing = findContainingRoot(abs, skillScopeRoots) ?? path.dirname(abs);
-    if (await pathCrossesLink(abs, containing)) {
-      linkedSkillPrefixes.add(prefix);
-      linkedSkillAbs.add(abs);
-      getLogger().appendLine(
-        `[${new Date().toISOString()}] Skill folder skipped: the path crosses a symlink or junction: ${abs}`
-      );
+  for (const prefix of [...effectivePlan.skillReplace, ...effectivePlan.skillDeleteLocalOnly]) {
+    for (const abs of toSkillDirs(prefix)) {
+      const containing = findContainingRoot(abs, skillScopeRoots) ?? path.dirname(abs);
+      if (await pathCrossesLink(abs, containing)) {
+        linkedSkillPrefixes.add(prefix);
+        linkedSkillAbs.add(abs);
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Skill folder skipped: the path crosses a symlink or junction: ${abs}`
+        );
+      }
     }
   }
 
   const backupDir = createBackupDirectory(context);
-  const writePaths = plan.filesToWrite.map((f) => f.absolutePath);
-  const deletePaths = plan.keysToDelete
-    .map((key) => syncKeyToAbsolutePath(key, roots))
-    .filter((p): p is string => Boolean(p));
+  const writePaths = effectivePlan.filesToWrite.map((f) => f.absolutePath);
+  const deletePaths = effectivePlan.keysToDelete.flatMap((key) =>
+    syncKeyToAbsolutePaths(key, roots)
+  );
   const { entries: backupEntries } = await createBackup(
     context,
     [...writePaths, ...deletePaths],
@@ -361,7 +544,7 @@ export async function applyCloneToCursor(
   }
 
   const presentBefore = new Set<string>();
-  for (const file of plan.filesToWrite) {
+  for (const file of effectivePlan.filesToWrite) {
     try {
       await fs.access(file.absolutePath);
       presentBefore.add(file.syncKey);
@@ -370,22 +553,23 @@ export async function applyCloneToCursor(
     }
   }
   const removedBySkill = new Set<string>();
-  for (const prefix of [...plan.skillReplace, ...plan.skillDeleteLocalOnly]) {
-    const abs = toSkillDir(prefix);
-    if (!abs || linkedSkillAbs.has(abs)) {
-      continue;
-    }
-    let rels: string[];
-    try {
-      rels = await listFilesRelativePosix(abs);
-    } catch (err) {
-      getLogger().appendLine(
-        `[${new Date().toISOString()}] Removed-by-skill accounting skipped for ${abs}: ${err instanceof Error ? err.message : String(err)}`
-      );
-      continue;
-    }
-    for (const rel of rels) {
-      removedBySkill.add(`${prefix}/${rel}`);
+  for (const prefix of [...effectivePlan.skillReplace, ...effectivePlan.skillDeleteLocalOnly]) {
+    for (const abs of toSkillDirs(prefix)) {
+      if (linkedSkillAbs.has(abs)) {
+        continue;
+      }
+      let rels: string[];
+      try {
+        rels = await listFilesRelativePosix(abs);
+      } catch (err) {
+        getLogger().appendLine(
+          `[${new Date().toISOString()}] Removed-by-skill accounting skipped for ${abs}: ${err instanceof Error ? err.message : String(err)}`
+        );
+        continue;
+      }
+      for (const rel of rels) {
+        removedBySkill.add(`${prefix}/${rel}`);
+      }
     }
   }
 
@@ -401,7 +585,7 @@ export async function applyCloneToCursor(
   // Precompute per-file link skips BEFORE clearing any skill folder: a
   // planned write under a junctioned subfolder must spare the whole wipe
   // for its prefix, or the clear destroys content we then refuse to write.
-  for (const file of plan.filesToWrite) {
+  for (const file of effectivePlan.filesToWrite) {
     const containing = findContainingRoot(file.absolutePath, skillScopeRoots);
     if (!containing) {
       getLogger().appendLine(
@@ -410,8 +594,7 @@ export async function applyCloneToCursor(
       const prefix = skillFolderPrefix(file.syncKey);
       if (prefix) {
         linkedSkillPrefixes.add(prefix);
-        const abs = toSkillDir(prefix);
-        if (abs) {
+        for (const abs of toSkillDirs(prefix)) {
           linkedSkillAbs.add(abs);
         }
       }
@@ -426,8 +609,7 @@ export async function applyCloneToCursor(
     const prefix = skillFolderPrefix(file.syncKey);
     if (prefix) {
       linkedSkillPrefixes.add(prefix);
-      const abs = toSkillDir(prefix);
-      if (abs) {
+      for (const abs of toSkillDirs(prefix)) {
         linkedSkillAbs.add(abs);
       }
     }
@@ -456,7 +638,7 @@ export async function applyCloneToCursor(
   }
 
   const skippedFiles: string[] = [];
-  for (const file of plan.filesToWrite) {
+  for (const file of effectivePlan.filesToWrite) {
     throwIfAborted();
     let underLinkedSkill = false;
     for (const prefix of linkedSkillPrefixes) {
@@ -541,21 +723,34 @@ export async function applyCloneToCursor(
     }
   }
 
-  const deleteResult = await applyLocalDeletes(context, plan.keysToDelete, roots, {
+  const deleteResult = await applyLocalDeletes(context, effectivePlan.keysToDelete, roots, {
     backupEntries: [],
   });
+  // Collapse any per-key duplicates so history/counts and checksum
+  // accounting see each key once.
+  const dedupeInPlace = (arr: string[]): void => {
+    const unique = [...new Set(arr)];
+    arr.length = 0;
+    arr.push(...unique);
+  };
+  dedupeInPlace(skippedFiles);
+  dedupeInPlace(deleteResult.deletedKeys);
+  dedupeInPlace(writtenKeys);
+  dedupeInPlace(createdKeys);
+  dedupeInPlace(updatedKeys);
   const deletedSet = new Set(deleteResult.deletedKeys);
   const writtenSet = new Set(writtenKeys);
   const undeletedKeys = [
-    ...plan.keysToDelete.filter(
+    ...effectivePlan.keysToDelete.filter(
       (key) => !deletedSet.has(key) && !writtenSet.has(key)
     ),
     ...skippedFiles,
   ];
+  dedupeInPlace(undeletedKeys);
   const finalChecksums = checksumsExcludingSkipped(checksums, {
     linkedSkillPrefixes: [...linkedSkillPrefixes],
     undeletedKeys,
-    skippedKeys: plan.skippedKeys ?? [],
+    skippedKeys: [...(plan.skippedKeys ?? []), ...droppedSkillsKeys],
   });
   const skippedChecksumCount =
     Object.keys(checksums).length - Object.keys(finalChecksums).length;
@@ -576,6 +771,9 @@ export async function applyCloneToCursor(
       removedKeys.push(key);
     }
   }
+
+  dedupeInPlace(removedKeys);
+  dedupeInPlace(createdPaths);
 
   await pruneOldBackups(context);
 

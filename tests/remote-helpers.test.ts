@@ -7,10 +7,12 @@ import {
   cloneIdentityKey,
   normalizeBasePath,
   parseOwnerRepo,
+  persistDestinationSettings,
   readDestinationSettings,
   syncStateIdentity,
   DEFAULT_REPO_BASE_PATH,
 } from "../src/remote/index.js";
+import { isSafeSyncBranchName } from "../src/remote/destination.js";
 import {
   __clearMockGlobalConfigKeys,
   __setAppName,
@@ -380,7 +382,87 @@ describe("readDestinationSettings precedence", () => {
   });
 });
 
+describe("readDestinationSettings branch guard", () => {
+  it("neutralizes case-variant and foreign fleet branches on read", () => {
+    const before = env.appName;
+    try {
+      __setAppName("Cursor");
+      __setMockIdeConfig({ "destination.branch": "Main" });
+      expect(readDestinationSettings().branch).toBe("main");
+      __setMockIdeConfig({ "destination.branch": "devin" });
+      expect(readDestinationSettings().branch).toBe("main");
+      __setMockIdeConfig({ "destination.branch": "DEVIN" });
+      expect(readDestinationSettings().branch).toBe("main");
+      __setMockIdeConfig({ "destination.branch": "my-branch" });
+      expect(readDestinationSettings().branch).toBe("my-branch");
+      __setAppName("Devin Desktop");
+      __setMockIdeConfig({ "destination.branch": "DEVIN" });
+      expect(readDestinationSettings().branch).toBe("main");
+      __setMockIdeConfig({ "destination.branch": "devin" });
+      expect(readDestinationSettings().branch).toBe("devin");
+      __setMockIdeConfig({ "destination.branch": "grok-build" });
+      expect(readDestinationSettings().branch).toBe("main");
+      __setAppName("Antigravity IDE");
+      __setMockIdeConfig({ "destination.branch": "antigravity" });
+      expect(readDestinationSettings().branch).toBe("antigravity");
+      __setMockIdeConfig({ "destination.branch": "GROK-BUILD" });
+      expect(readDestinationSettings().branch).toBe("main");
+    } finally {
+      __setAppName(before);
+      __setMockIdeConfig({});
+    }
+  });
+
+  it("persistDestinationSettings canonicalizes main variants and refuses fleet branches", async () => {
+    const before = env.appName;
+    try {
+      __setAppName("Cursor");
+      __setMockIdeConfig({ "destination.branch": "my-branch" });
+      expect(
+        (await persistDestinationSettings({ branch: "Main" })).branch
+      ).toBe("main");
+      __setMockIdeConfig({ "destination.branch": "my-branch" });
+      expect(
+        (await persistDestinationSettings({ branch: "devin" })).branch
+      ).toBe("my-branch");
+      expect(
+        (await persistDestinationSettings({ branch: "DEVIN" })).branch
+      ).toBe("my-branch");
+      __setAppName("Devin Desktop");
+      __setMockIdeConfig({ "destination.branch": "my-branch" });
+      // Own fleet branch in the wrong case is never persisted either.
+      expect(
+        (await persistDestinationSettings({ branch: "DEVIN" })).branch
+      ).toBe("my-branch");
+      expect(
+        (await persistDestinationSettings({ branch: "devin" })).branch
+      ).toBe("devin");
+    } finally {
+      __setAppName(before);
+      __setMockIdeConfig({});
+    }
+  });
+
+  it("isSafeSyncBranchName follows check-ref-format per component", () => {
+    expect(isSafeSyncBranchName(".backup")).toBe(false);
+    expect(isSafeSyncBranchName("a/.lock/b")).toBe(false);
+    expect(isSafeSyncBranchName("feature/x.lock")).toBe(false);
+    expect(isSafeSyncBranchName("@{1}")).toBe(false);
+    expect(isSafeSyncBranchName("a/@{1}")).toBe(false);
+    expect(isSafeSyncBranchName("-rf")).toBe(false);
+    expect(isSafeSyncBranchName("grok-build")).toBe(true);
+    expect(isSafeSyncBranchName("acme/backup")).toBe(true);
+  });
+});
+
 describe("resolveScheduleInterval", () => {
+  it("defaults to disabled when schedule.enabled is unset", () => {
+    const resolved = resolveScheduleInterval({
+      get: (_key: string) => undefined,
+    } as never);
+    expect(resolved.enabled).toBe(false);
+  });
+
   it("clamps seconds below minimum", () => {
     const resolved = resolveScheduleInterval({
       get: (key: string) => {

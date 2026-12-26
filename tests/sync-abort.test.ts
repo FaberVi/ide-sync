@@ -216,6 +216,39 @@ describe("sync-abort", () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it("loadSyncState heals mainBranchMigratedFor from globalState when the state file lost it", async () => {
+    const tmpDir = path.join(os.tmpdir(), "cursor-sync-abort-flag-" + Date.now());
+    await fs.mkdir(tmpDir, { recursive: true });
+    const context = {
+      globalStorageUri: { fsPath: tmpDir },
+      globalState: {
+        get: (key: string) =>
+          key === "mainBranchMigratedFor" ? "fabervi/ide-sync-data" : undefined,
+        update: async () => undefined,
+      },
+    } as unknown as import("vscode").ExtensionContext;
+    const { saveSyncState, loadSyncState } = await import("../src/diagnostics.js");
+    // State file as left by a whole-object save built from a snapshot
+    // loaded before the migration adopted the host branch: no flag.
+    await saveSyncState(context, {
+      lastSyncTimestamp: "2026-01-01T00:00:00.000Z",
+      lastSyncDirection: "push" as const,
+      destination: {
+        type: "repo" as const,
+        owner: "FaberVi",
+        repo: "ide-sync-data",
+        branch: "devin",
+        basePath: "ide-sync",
+      },
+      cloneIdentity: "fabervi/ide-sync-data@devin:ide-sync",
+      localChecksums: { "devin-ide/settings.json": "aaa" },
+      remoteChecksums: { "devin-ide/settings.json": "aaa" },
+    });
+    const healed = await loadSyncState(context);
+    expect(healed?.mainBranchMigratedFor).toBe("fabervi/ide-sync-data");
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
   it("rollbackSyncFileJournal restores skill folders and skips unlink under them", async () => {
     const tmpDir = path.join(os.tmpdir(), "cursor-sync-abort-skill-dir-" + Date.now());
     const skillDir = path.join(tmpDir, "skills", "foo");

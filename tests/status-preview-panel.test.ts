@@ -17,6 +17,13 @@ vi.mock("../src/sync-key-picker.js", async (importOriginal) => {
 });
 vi.mock("../src/status-preview.js", () => ({
   listStatusPreviewEntries,
+  PreviewUnavailableError: class PreviewUnavailableError extends Error {
+    readonly shadowBlockedCount: number;
+    constructor(message: string, shadowBlockedCount: number) {
+      super(message);
+      this.shadowBlockedCount = shadowBlockedCount;
+    }
+  },
   STATUS_PREVIEW_KINDS: ["local", "incoming", "localOnly", "diverged"],
   isStatusPreviewKind: (value: string | undefined) =>
     ["local", "incoming", "localOnly", "diverged"].includes(value ?? ""),
@@ -105,6 +112,22 @@ describe("renderStatusPreviewHtml", () => {
       csp: "default-src 'none'",
     });
     expect(error).toContain("Could not list files: boom");
+    // No resolution action without a shadow blockage.
+    expect(error).not.toContain('data-command="resolveShadowSkills"');
+
+    const shadowBlocked = renderStatusPreviewHtml({
+      heading: "Local changes",
+      body: {
+        kind: "error",
+        error: "Preview unavailable: 3 shadow skill file(s) held by the remote diverge",
+        shadowBlockedCount: 3,
+      },
+      cssUri: "css",
+      jsUri: "js",
+      csp: "default-src 'none'",
+    });
+    expect(shadowBlocked).toContain('data-command="resolveShadowSkills"');
+    expect(shadowBlocked).toContain("Remove divergent shadow copies");
 
     const list = renderStatusPreviewHtml({
       heading: "Local changes",
@@ -125,7 +148,7 @@ describe("renderStatusPreviewHtml", () => {
     expect(list).toContain("1 changed");
     // Zero-count chips are omitted (only nonzero kinds render).
     expect(list).not.toContain("0 local only");
-    expect(list).not.toContain("0 missing locally");
+    expect(list).not.toContain("0 remote only");
   });
 
   it("counts mixed local change kinds including deletions", () => {
@@ -146,7 +169,10 @@ describe("renderStatusPreviewHtml", () => {
     });
     expect(html).toContain("2 changed");
     expect(html).toContain("1 local only");
-    expect(html).toContain("1 missing locally");
+    expect(html).toContain("1 remote only");
+    // The removed badge carries the Push/Pull consequence as a tooltip.
+    expect(html).toContain('title="Present in the remote copy but not on this machine: Push deletes it remotely, Pull restores it locally"');
+    expect(html).toContain(">Remote only<");
     expect(html).toContain('preview-change-modified');
     expect(html).toContain('preview-change-added');
     expect(html).toContain('preview-change-removed');
@@ -228,6 +254,45 @@ describe("renderStatusPreviewHtml", () => {
     expect(keyMatches).toHaveLength(2);
     expect(duplicated).toContain("preview-change-incoming");
     expect(duplicated).toContain("preview-change-removed");
+  });
+
+  it("summarizes descendant change states on each folder row", () => {
+    const html = renderStatusPreviewHtml({
+      heading: "Local changes",
+      body: {
+        kind: "list",
+        entries: [
+          {
+            syncKey: "dot-grokbuild/skills/fhub-adversarial-review/SKILL.md",
+            change: "added",
+          },
+          {
+            syncKey: "dot-grokbuild/skills/fhub-adversarial-review/evals/files/eval-1.diff",
+            change: "removed",
+          },
+          {
+            syncKey: "dot-grokbuild/skills/fhub-adversarial-review/evals/files/eval-2.diff",
+            change: "removed",
+          },
+        ],
+      },
+      cssUri: "css",
+      jsUri: "js",
+      csp: "default-src 'none'",
+    });
+    expect(html).toContain("preview-folder-summary");
+    // Mixed folder: singular badge label for 1, plural count label for 2.
+    expect(html).toMatch(
+      /fhub-adversarial-review\/<\/span>\s*<span class="preview-folder-summary"><span class="preview-change preview-change-added">Local only<\/span><span class="preview-change preview-change-removed" title="[^"]*">2 remote only<\/span>/
+    );
+    // Homogeneous subfolder: only its own descendants roll up.
+    const evalsHead =
+      /data-prefix="dot-grokbuild\/skills\/fhub-adversarial-review\/evals"([\s\S]*?)<div class="preview-folder-children">/.exec(
+        html
+      )?.[1] ?? "";
+    expect(evalsHead).toContain("2 remote only");
+    expect(evalsHead).not.toContain("Local only");
+    expect(evalsHead).not.toContain("preview-change-added");
   });
 });
 

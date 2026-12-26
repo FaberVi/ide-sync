@@ -10,7 +10,7 @@ export const UNSUPPORTED_IDE_MESSAGE = `This IDE is not supported. IDE Sync runs
 export function legacyGrokBuildBackupMessage(
   forProductName: string = productNameForHostKind("unsupported")
 ): string {
-  return `This sync folder has no host and is treated as a ${GROK_BUILD_PRODUCT_NAME} backup. Choose another destination path for ${forProductName}.`;
+  return `This sync folder has no host and is treated as a ${GROK_BUILD_PRODUCT_NAME} backup. To unblock ${forProductName}, either choose a different destination folder in ${forProductName}, or deliberately remove the legacy folder (or its manifest.json) from the sync repository, then sync again.`;
 }
 
 /** User-visible product name for a host kind; never returns a raw kind id. */

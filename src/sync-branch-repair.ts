@@ -57,6 +57,50 @@ async function isAncestor(
   }
 }
 
+/**
+ * True only for the empty placeholder skeleton this extension creates
+ * (`README.md` plus `ide-sync/.gitkeep`, a root commit with no parents):
+ * the remote holds no synced files, so adopting it over an unrelated
+ * local branch loses nothing remotely — Push republishes this
+ * machine's files onto it. Any real content (manifest, sync keys,
+ * legacy folders) makes this false and the divergence stays blocked.
+ */
+async function isEmptyPlaceholderTree(
+  clonePath: string,
+  sha: string,
+  pat?: string
+): Promise<boolean> {
+  try {
+    const top = await runGit({
+      args: ["ls-tree", "--name-only", sha],
+      cwd: clonePath,
+      pat,
+    });
+    const topEntries = top.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (!topEntries.includes("ide-sync")) {
+      return false;
+    }
+    if (topEntries.some((entry) => entry !== "README.md" && entry !== "ide-sync")) {
+      return false;
+    }
+    const inner = await runGit({
+      args: ["ls-tree", "--name-only", `${sha}:ide-sync`],
+      cwd: clonePath,
+      pat,
+    });
+    const innerEntries = inner.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    return innerEntries.every((entry) => entry === ".gitkeep");
+  } catch {
+    return false;
+  }
+}
+
 function repairableHostBranch(branch: string): boolean {
   return (ALL_HOST_BRANCHES as readonly string[]).includes(branch);
 }
@@ -95,8 +139,19 @@ export async function repairUnrelatedBranchIfPreserved(
       break;
     }
   }
+  // Second adoptable case: the remote branch was deleted and recreated
+  // as the empty placeholder (a fresh root commit) while this clone
+  // still holds the unrelated local branch from before the deletion.
+  // The placeholder holds no synced files, so resetting the local
+  // branch to it (old tip preserved below) only unblocks the first
+  // Push, which republishes this machine's files. A non-placeholder
+  // unrelated origin stays diverged and blocked.
+  let adoptNote = preservedBy ? `also reachable via ${preservedBy}` : undefined;
   if (!preservedBy) {
-    return false;
+    if (!(await isEmptyPlaceholderTree(clonePath, originSha, pat))) {
+      return false;
+    }
+    adoptNote = "origin is an empty placeholder branch with no synced files";
   }
 
   // Durable local preserve ref first: remote-tracking refs are volatile
@@ -153,7 +208,7 @@ export async function repairUnrelatedBranchIfPreserved(
     pat,
   });
   getLogger().appendLine(
-    `[${new Date().toISOString()}] Repaired unrelated local branch ${branch}: reset to ${remoteRef}; previous HEAD ${localSha.slice(0, 12)} is preserved in ${preserveRef} (also reachable via ${preservedBy})`
+    `[${new Date().toISOString()}] Repaired unrelated local branch ${branch}: reset to ${remoteRef}; previous HEAD ${localSha.slice(0, 12)} is preserved in ${preserveRef}${adoptNote ? ` (${adoptNote})` : ""}`
   );
   return true;
 }

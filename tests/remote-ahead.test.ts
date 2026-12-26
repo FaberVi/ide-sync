@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
@@ -8,6 +8,8 @@ const isSyncLocked = vi.hoisted(() => vi.fn());
 const fetchOrigin = vi.hoisted(() => vi.fn());
 const ensureSyncClone = vi.hoisted(() => vi.fn());
 const relationToOrigin = vi.hoisted(() => vi.fn());
+const refExists = vi.hoisted(() => vi.fn(async () => true));
+const clearCloneToEmptyRemote = vi.hoisted(() => vi.fn(async () => false));
 const getPendingConflictCount = vi.hoisted(() => vi.fn());
 const showWarningMessage = vi.hoisted(() => vi.fn());
 
@@ -31,6 +33,8 @@ vi.mock("../src/sync-clone.js", async (importOriginal) => {
     fetchOrigin,
     ensureSyncClone,
     relationToOrigin,
+    refExists,
+    clearCloneToEmptyRemote,
     getSyncClonePath: () => "/tmp/sync-repo",
     readRepoIdentity: () => ({
       owner: "o",
@@ -66,6 +70,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import * as vscode from "vscode";
+import { runGit } from "../src/git-cli.js";
 import * as statusbar from "../src/statusbar.js";
 import {
   __resetRemoteAheadForTests,
@@ -92,6 +97,10 @@ describe("remote-ahead", () => {
     __resetRemoteAheadForTests();
     __resetLocalDiffersForTests();
     vi.clearAllMocks();
+  });
+
+  beforeEach(() => {
+    isRepoDestinationConfigured.mockReturnValue(true);
   });
 
   it("skips probe when unconfigured", async () => {
@@ -144,6 +153,38 @@ describe("remote-ahead", () => {
     expect(fetchOrigin).toHaveBeenCalledTimes(2);
   });
 
+  it("clears the clone mirror when the host branch ref is gone after fetch", async () => {
+    isRepoDestinationConfigured.mockReturnValue(true);
+    isSyncLocked.mockReturnValue(false);
+    getPendingConflictCount.mockReturnValue(0);
+    getToken.mockResolvedValue("tok");
+    fetchOrigin.mockResolvedValue(undefined);
+    refExists.mockResolvedValueOnce(false);
+    relationToOrigin.mockResolvedValue("empty");
+    await probeRemoteAhead(context());
+    expect(clearCloneToEmptyRemote).toHaveBeenCalledWith(
+      "/tmp/sync-repo",
+      "main"
+    );
+  });
+
+  it("records probeError on failure and clears it on the next success", async () => {
+    isRepoDestinationConfigured.mockReturnValue(true);
+    isSyncLocked.mockReturnValue(false);
+    getPendingConflictCount.mockReturnValue(0);
+    getToken.mockResolvedValue("tok");
+    fetchOrigin.mockRejectedValueOnce(new Error("Authentication failed"));
+    await probeRemoteAhead(context());
+    expect(getRemoteAheadCache()?.probeError).toContain(
+      "Authentication failed"
+    );
+    fetchOrigin.mockResolvedValue(undefined);
+    relationToOrigin.mockResolvedValue("equal");
+    await probeRemoteAhead(context());
+    expect(getRemoteAheadCache()?.probeError).toBeUndefined();
+    expect(getRemoteAheadCache()?.relation).toBe("equal");
+  });
+
   it("records cache after a successful fetch", async () => {
     isRepoDestinationConfigured.mockReturnValue(true);
     isSyncLocked.mockReturnValue(false);
@@ -155,6 +196,50 @@ describe("remote-ahead", () => {
     await probeRemoteAhead(context());
     expect(getRemoteAheadCache()?.relation).toBe("behind");
     expect(getRemoteAheadCache()?.behindCount).toBe(2);
+  });
+
+  it("fast-forwards the clone worktree on manual refresh when behind and clean", async () => {
+    isRepoDestinationConfigured.mockReturnValue(true);
+    isSyncLocked.mockReturnValue(false);
+    getPendingConflictCount.mockReturnValue(0);
+    getToken.mockResolvedValue("tok");
+    fetchOrigin.mockResolvedValue(undefined);
+    relationToOrigin
+      .mockResolvedValueOnce("behind")
+      .mockResolvedValue("equal");
+    await probeRemoteAhead(context(), {
+      waitIfBusy: true,
+      updateCloneOnBehind: true,
+    });
+    const resetCalls = vi
+      .mocked(runGit)
+      .mock.calls.filter(([call]) => call.args[0] === "reset");
+    expect(resetCalls).toHaveLength(1);
+    expect(resetCalls[0]?.[0].args).toEqual(["reset", "--hard", "origin/main"]);
+    expect(getRemoteAheadCache()?.relation).toBe("equal");
+  });
+
+  it("does not fast-forward a dirty clone worktree on refresh", async () => {
+    isRepoDestinationConfigured.mockReturnValue(true);
+    isSyncLocked.mockReturnValue(false);
+    getPendingConflictCount.mockReturnValue(0);
+    getToken.mockResolvedValue("tok");
+    fetchOrigin.mockResolvedValue(undefined);
+    relationToOrigin.mockResolvedValue("behind");
+    vi.mocked(runGit).mockImplementationOnce(async () => ({
+      stdout: " M ide-sync/leftover.txt\n",
+      stderr: "",
+      code: 0,
+    }));
+    await probeRemoteAhead(context(), {
+      waitIfBusy: true,
+      updateCloneOnBehind: true,
+    });
+    const resetCalls = vi
+      .mocked(runGit)
+      .mock.calls.filter(([call]) => call.args[0] === "reset");
+    expect(resetCalls).toHaveLength(0);
+    expect(getRemoteAheadCache()?.relation).toBe("behind");
   });
 
   it("logs remote-ahead only once per behind episode (no sync action toast)", async () => {
@@ -188,6 +273,10 @@ describe("syncStatusBarWithRemoteAheadCache", () => {
     vi.restoreAllMocks();
   });
 
+  beforeEach(() => {
+    isRepoDestinationConfigured.mockReturnValue(true);
+  });
+
   it("does not set OK when the clone is ahead of origin", () => {
     vi.spyOn(statusbar, "getStatusBarState").mockReturnValue("ok");
     const spy = vi.spyOn(statusbar, "updateStatusBar");
@@ -210,6 +299,16 @@ describe("syncStatusBarWithRemoteAheadCache", () => {
     recordLocalDiffers(false);
     recordRemoteRelation({ relation: "equal" });
     expect(spy).toHaveBeenCalledWith("ok", undefined);
+  });
+
+  it("shows unconfigured instead of OK when the destination is not configured", () => {
+    isRepoDestinationConfigured.mockReturnValue(false);
+    vi.spyOn(statusbar, "getStatusBarState").mockReturnValue("ok");
+    const spy = vi.spyOn(statusbar, "updateStatusBar");
+    recordLocalDiffers(false);
+    recordRemoteRelation({ relation: "equal" });
+    expect(spy).toHaveBeenCalledWith("unconfigured");
+    expect(spy).not.toHaveBeenCalledWith("ok", expect.anything());
   });
 
   it("keeps behind presentation when origin is ahead", () => {

@@ -3,6 +3,7 @@ import { configureGithub, refreshConfiguredContext } from "./auth.js";
 import { EXTENSION_LABEL } from "./extension-branding.js";
 import { executePush } from "./push.js";
 import { executePull, executeResetToRemote } from "./pull.js";
+import { executeResetRemote } from "./reset-remote.js";
 import { executeCancelSyncCommand } from "./sync-abort.js";
 import { showStatus, getLogger, loadSyncState, stripLegacyChatSyncState } from "./diagnostics.js";
 import { executeReset } from "./reset.js";
@@ -32,6 +33,7 @@ import {
 } from "./remote-ahead.js";
 import { enterSyncLock, leaveSyncLock, resetSyncLock } from "./sync-lock.js";
 import { registerRemoteSyncKeyProvider } from "./sync-key-diff.js";
+import { resolveDivergentShadowSkills } from "./status-preview.js";
 
 export { executeSyncNow } from "./sync-now.js";
 
@@ -241,6 +243,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("cursorSync.resetRemote", () =>
+      runSafely("resetRemote", () => executeResetRemote(context))
+    )
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.openSyncClone", () =>
       runSafely("openSyncClone", () => executeOpenSyncClone(context))
     )
@@ -261,6 +269,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand("cursorSync.reset", () =>
       runSafely("reset", () => executeReset(context))
+    )
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("cursorSync.resolveShadowSkills", () =>
+      runSafely("resolveShadowSkills", () =>
+        resolveDivergentShadowSkills(context)
+      )
     )
   );
 
@@ -357,6 +373,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     "push",
     "pull",
     "resetToRemote",
+    "resetRemote",
     "openSyncClone",
     "cancelSync",
     "showStatus",

@@ -331,6 +331,56 @@ describe("renderSyncPane remote ahead", () => {
   });
 });
 
+describe("renderSyncPane setup warnings", () => {
+  it("warns when the destination is not configured", () => {
+    const html = renderSyncPane(
+      { ...minimalSyncState(), destinationConfigured: false },
+      0
+    );
+    expect(html).toContain("setup-warning");
+    expect(html).toContain('data-tab="settings-pane"');
+  });
+
+  it("warns when the token is missing but the destination is set", () => {
+    const html = renderSyncPane(
+      {
+        ...minimalSyncState(),
+        destinationConfigured: true,
+        tokenConfigured: false,
+      },
+      0
+    );
+    expect(html).toContain("setup-warning");
+    expect(html).toContain('data-tab="settings-pane"');
+  });
+
+  it("shows no setup warning when configured", () => {
+    const html = renderSyncPane(
+      {
+        ...minimalSyncState(),
+        destinationConfigured: true,
+        tokenConfigured: true,
+      },
+      0
+    );
+    expect(html).not.toContain("setup-warning");
+  });
+
+  it("warns when the last remote probe failed", () => {
+    const html = renderSyncPane(
+      {
+        ...minimalSyncState(),
+        destinationConfigured: true,
+        tokenConfigured: true,
+        probeError: "Authentication failed",
+      },
+      0
+    );
+    expect(html).toContain("setup-warning");
+    expect(html).toContain('data-tab="settings-pane"');
+  });
+});
+
 describe("renderSyncPane unsynced bulk", () => {
   it("lists each large local folder on its own row", () => {
     const html = renderSyncPane(

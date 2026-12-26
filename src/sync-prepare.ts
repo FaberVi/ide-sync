@@ -46,6 +46,9 @@ async function recordAbortedHistory(
   trigger: SyncOpTrigger,
   message: string
 ): Promise<void> {
+  // A cancelled run is not a recorded failure: the same failure
+  // recurring after an abort must not stay deduped forever.
+  resetScheduledFailureDedupe();
   try {
     await addSyncHistoryEntry(context, {
       timestamp: new Date().toISOString(),
@@ -63,6 +66,92 @@ async function recordAbortedHistory(
   }
 }
 
+/**
+ * Shared failure recording for every sync exit path (failSync, failAuth
+ * non-abort branch, and the executePush/executePull catch blocks):
+ * history + telemetry record the run; the failure toast shows only
+ * for non-scheduled triggers (a permanent scheduled failure would
+ * otherwise error-dialog every tick forever). Exactly one log line
+ * per recorded failure. Consecutive IDENTICAL scheduled failures
+ * dedupe (a permanent failure ticking every interval must not flood
+ * history/telemetry with copies); the dedupe key resets on any
+ * non-scheduled failure, on abort, and on a successful run
+ * ({@link resetScheduledFailureDedupe} callers), so a failure that
+ * recurs after a recovery is recorded again. Recording itself never
+ * throws: a history-write failure must not mask the original error
+ * or escape a catch block that already rolled back. Callers handle
+ * the abort case themselves (recordAbortedHistory) before here.
+ */
+let lastScheduledFailureKey: string | undefined;
+
+/** Clear the scheduled-failure dedupe (call after a successful or cancelled run). */
+export function resetScheduledFailureDedupe(): void {
+  lastScheduledFailureKey = undefined;
+}
+
+/**
+ * Dedupes scheduler-level scheduled conditions (pull-required,
+ * persistent tick errors) against the same consecutive-identical
+ * discipline as {@link recordSyncFailure}. Returns true when the key
+ * is new (the caller should record/log it this tick).
+ */
+export function noteScheduledFailureKey(key: string): boolean {
+  if (key === lastScheduledFailureKey) {
+    return false;
+  }
+  lastScheduledFailureKey = key;
+  return true;
+}
+
+export async function recordSyncFailure(
+  context: vscode.ExtensionContext,
+  direction: "push" | "pull",
+  trigger: SyncOpTrigger,
+  message: string,
+  category = "UNKNOWN",
+  options?: { suppressToast?: boolean }
+): Promise<false> {
+  if (trigger === "scheduled") {
+    const key = `${direction}\n${category}\n${message}`;
+    if (!noteScheduledFailureKey(key)) {
+      return false;
+    }
+  } else {
+    lastScheduledFailureKey = undefined;
+    if (!options?.suppressToast) {
+      void showSyncFailureWithDebug(
+        context,
+        buildSyncDebugFailure(
+          direction,
+          trigger === "syncNow" ? "manual" : trigger,
+          message,
+          { direction, category }
+        ),
+        { title: `${direction === "push" ? "Push" : "Pull"} failed: ${message}` }
+      );
+    }
+  }
+  getLogger().appendLine(
+    `[${new Date().toISOString()}] ${direction} failed: ${message}`
+  );
+  try {
+    await addSyncHistoryEntry(context, {
+      timestamp: new Date().toISOString(),
+      direction,
+      trigger,
+      fileCount: 0,
+      success: false,
+      error: message,
+    });
+    sendEvent(context, "sync_failed", { direction, reason: category, trigger });
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Failure recording failed for ${direction} (${message}): ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  return false;
+}
+
 export async function failAuth(
   context: vscode.ExtensionContext,
   direction: "push" | "pull",
@@ -76,25 +165,7 @@ export async function failAuth(
     await recordAbortedHistory(context, direction, trigger, message);
     return false;
   }
-  void showSyncFailureWithDebug(
-    context,
-    buildSyncDebugFailure(direction, trigger === "syncNow" ? "manual" : trigger, message, {
-      direction,
-      category: "AUTH_FAILED",
-    }),
-    { title: message }
-  );
-  getLogger().appendLine(`[${new Date().toISOString()}] ${direction} failed: AUTH_FAILED`);
-  await addSyncHistoryEntry(context, {
-    timestamp: new Date().toISOString(),
-    direction,
-    trigger,
-    fileCount: 0,
-    success: false,
-    error: message,
-  });
-  sendEvent(context, "sync_failed", { direction, reason: "AUTH_FAILED", trigger });
-  return false;
+  return recordSyncFailure(context, direction, trigger, message, "AUTH_FAILED");
 }
 
 export async function failSync(
@@ -113,25 +184,7 @@ export async function failSync(
     await recordAbortedHistory(context, direction, trigger, message);
     return false;
   }
-  void showSyncFailureWithDebug(
-    context,
-    buildSyncDebugFailure(direction, trigger === "syncNow" ? "manual" : trigger, message, {
-      direction,
-      category,
-    }),
-    { title: `${direction === "push" ? "Push" : "Pull"} failed: ${message}` }
-  );
-  getLogger().appendLine(`[${new Date().toISOString()}] ${direction} failed: ${message}`);
-  await addSyncHistoryEntry(context, {
-    timestamp: new Date().toISOString(),
-    direction,
-    trigger,
-    fileCount: 0,
-    success: false,
-    error: message,
-  });
-  sendEvent(context, "sync_failed", { direction, reason: category, trigger });
-  return false;
+  return recordSyncFailure(context, direction, trigger, message, category);
 }
 
 export async function prepareRepoSync(
@@ -190,20 +243,20 @@ export async function prepareRepoSync(
     if (detailed.outcome === "rejected") {
       // The rejection dialog already offered reconfigure. Do not continue
       // with the rejected token and raise a second 401 toast — but do record
-      // the failure so history/telemetry do not show a silent no-op.
-      getLogger().appendLine(
-        `[${new Date().toISOString()}] ${direction} failed: AUTH_FAILED (stored token rejected)`
-      );
-      if (!getSyncAbortSignal()?.aborted) {
-        await addSyncHistoryEntry(context, {
-          timestamp: new Date().toISOString(),
+      // the failure (through the shared recorder: scheduled ticks dedupe
+      // instead of flooding history every interval, and an abort racing
+      // the rejection still lands as a cancelled run).
+      if (getSyncAbortSignal()?.aborted) {
+        await recordAbortedHistory(context, direction, trigger, tokenRejectedMessage);
+      } else {
+        await recordSyncFailure(
+          context,
           direction,
           trigger,
-          fileCount: 0,
-          success: false,
-          error: tokenRejectedMessage,
-        });
-        sendEvent(context, "sync_failed", { direction, reason: "AUTH_FAILED", trigger });
+          tokenRejectedMessage,
+          "AUTH_FAILED",
+          { suppressToast: true }
+        );
       }
       return undefined;
     }
@@ -331,7 +384,12 @@ export async function prepareRepoSync(
   let clone: Awaited<ReturnType<typeof ensureSyncClone>>;
   let relation: GitRelation;
   try {
-    clone = await ensureSyncClone(context, token);
+    clone = await ensureSyncClone(context, token, {
+      // A Push after a manual remote-branch deletion recreates the
+      // empty placeholder branch; Pull/probe paths never write to the
+      // remote and instead report the clone as empty.
+      createMissingBranch: direction === "push",
+    });
     relation = clone.empty
       ? "empty"
       : await relationToOrigin(clone.clonePath, clone.identity.branch);
@@ -339,7 +397,11 @@ export async function prepareRepoSync(
     const message = err instanceof Error ? err.message : String(err);
     return failPrepare(
       `Could not update local git clone: ${message}`,
-      /401|403|auth/i.test(message) ? "AUTH_FAILED" : "NETWORK_ERROR"
+      /401|403|auth/i.test(message)
+        ? "AUTH_FAILED"
+        : /ENOENT|EPERM|EBUSY|EACCES|ENOSPC|ENOTDIR|EISDIR/i.test(message)
+          ? "FILE_SYSTEM_ERROR"
+          : "NETWORK_ERROR"
     );
   }
 

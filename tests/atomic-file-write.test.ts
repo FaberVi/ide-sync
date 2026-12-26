@@ -47,8 +47,14 @@ describe("atomic-file-write", () => {
     const renameSpy = vi.spyOn(fs, "rename");
     await writeAtomicFile(target, Buffer.from("hello"), ensureParent);
     await expect(fs.readFile(target, "utf8")).resolves.toBe("hello");
-    await expect(fs.access(`${target}.tmp`)).rejects.toThrow();
-    expect(renameSpy).toHaveBeenCalledWith(`${target}.tmp`, target);
+    // Unique temp name (`<target>.<pid>.<counter>.tmp`): no `.tmp`
+    // litter remains beside the target after the rename.
+    const siblings = await fs.readdir(path.dirname(target));
+    expect(siblings).toEqual(["file.txt"]);
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    const [tmpArg, destArg] = renameSpy.mock.calls[0]!;
+    expect(destArg).toBe(target);
+    expect(tmpArg).toMatch(/^.*file\.txt\.\d+\.\d+\.tmp$/);
   });
 
   it("leaves the original bytes intact when the rename fails", async () => {

@@ -31,6 +31,21 @@ export interface SyncTabState {
    * The pane then shows only Start first sync.
    */
   firstSyncOnly?: boolean;
+  /**
+   * False when no destination repository is configured in settings.
+   * The pane then shows a setup warning instead of presenting the
+   * last persisted state as current truth. Undefined (older states,
+   * shells) renders no warning.
+   */
+  destinationConfigured?: boolean;
+  /** False when no GitHub token is stored in SecretStorage. */
+  tokenConfigured?: boolean;
+  /**
+   * Set when the latest remote probe failed (network, auth, invalid
+   * token): shown values are then the last known snapshot, not
+   * current remote truth.
+   */
+  probeError?: string;
 }
 
 export function relativeTime(isoString: string): string {
@@ -336,6 +351,7 @@ function renderSyncActionButtons(
       <button class="action-btn" data-command="push" title="${escapeHtml(t("pushHint", { product }))}"><span class="codicon codicon-cloud-upload"></span> ${escapeHtml(t("push"))}</button>
       <button class="action-btn" data-command="pull" title="${escapeHtml(t("pullHint", { product }))}"><span class="codicon codicon-cloud-download"></span> ${escapeHtml(t("pull"))}</button>
       <button class="action-btn action-btn-span" data-command="resetToRemote" title="${escapeHtml(t("resetToRemoteHint", { product }))}"><span class="codicon codicon-discard"></span> ${escapeHtml(t("resetToRemote"))}</button>
+      <button class="action-btn action-btn-span action-btn-danger" data-command="resetRemote" title="${escapeHtml(t("resetRemoteHint", { product }))}"><span class="codicon codicon-trash"></span> ${escapeHtml(t("resetRemote"))}</button>
     </div>
   </div>
 
@@ -409,6 +425,30 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
   const warningHtml = warningMarkup
     ? `<p class="status-warning" role="status">${warningMarkup}</p>`
     : "";
+  const setupWarning =
+    !isLoading && state.destinationConfigured === false
+      ? {
+          title: t("syncNotConfiguredTitle"),
+          detail: t("syncNotConfiguredDetail"),
+        }
+      : !isLoading && state.tokenConfigured === false
+        ? {
+            title: t("syncTokenMissingTitle"),
+            detail: t("syncTokenMissingDetail"),
+          }
+        : !isLoading && state.probeError
+          ? {
+              title: t("syncProbeFailedTitle"),
+              detail: t("syncProbeFailedDetail"),
+            }
+          : undefined;
+  const setupWarningHtml = setupWarning
+    ? `<div class="setup-warning" role="alert">
+    <div class="setup-warning-title"><span class="codicon codicon-warning"></span> ${escapeHtml(setupWarning.title)}</div>
+    <p class="setup-warning-detail">${escapeHtml(setupWarning.detail)}</p>
+    <button type="button" class="tab-btn setup-warning-btn" data-tab="settings-pane">${escapeHtml(t("setupOpenSettings"))}</button>
+  </div>`
+    : "";
   const bulk = state.unsyncedBulk ?? [];
   const bulkHtml =
     bulk.length > 0
@@ -442,6 +482,7 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
   const product = productNameForHostKind(activeHostKind());
 
   return `<div id="sync-pane" class="tab-pane" data-remote-ahead="${escapeHtml(remoteAhead)}" data-conflict-count="${conflictCount}" data-sync-badge="${escapeHtml(badgeText)}">
+  ${setupWarningHtml}
   ${conflictRow}
   ${bulkHtml}
   <div class="status-card ${state.status}">

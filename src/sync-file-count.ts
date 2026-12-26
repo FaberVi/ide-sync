@@ -10,6 +10,7 @@ import {
 } from "./host-profile.js";
 import { readSyncSetting } from "./ide-config.js";
 import { isExcludedSyncKey, resolveSyncRoots } from "./paths.js";
+import { agentStoreIsCanonicalSkillsRoot } from "./agent-store.js";
 import { listVacantSkillRestoreKeys } from "./restore-vacant-skill-folders.js";
 import { predictSkillForgeSyncDelta } from "./skill-artifacts-migrate.js";
 
@@ -27,7 +28,11 @@ export interface CountFilesAsNextPushOptions {
 export async function countFilesAsNextPushWould(
   options: CountFilesAsNextPushOptions = {}
 ): Promise<number> {
-  const enumeration = await enumerateActiveHostWithCompleteness();
+  // One roots snapshot for enumeration AND the forge prediction:
+  // resolving twice could flip the canonical skills verdict between
+  // them and count a delta Push would apply oppositely.
+  const roots = resolveSyncRoots();
+  const enumeration = await enumerateActiveHostWithCompleteness(roots);
   const keys = new Set(enumeration.entries.map((entry) => entry.relativeSyncKey));
   await applyPrivateVsixPrediction(keys);
   await applyExtensionsJsonPrediction(keys);
@@ -36,7 +41,7 @@ export async function countFilesAsNextPushWould(
   // the refill decision happens — predicting both would double-count it.
   const forgeFilledSkillPrefixes = new Set<string>();
   if (activeHostKind() === "cursor") {
-    await applySkillForgePrediction(keys, forgeFilledSkillPrefixes);
+    await applySkillForgePrediction(keys, forgeFilledSkillPrefixes, roots);
   }
   if (options.clonePath && options.basePath) {
     await applyVacantSkillPrediction(
@@ -146,11 +151,20 @@ async function applyVacantSkillPrediction(
 
 async function applySkillForgePrediction(
   keys: Set<string>,
-  forgeFilledSkillPrefixes?: Set<string>
+  forgeFilledSkillPrefixes: Set<string> | undefined,
+  roots: ReturnType<typeof resolveSyncRoots>
 ): Promise<void> {
   let dotCursor: string;
   try {
-    dotCursor = resolveSyncRoots().dotCursor;
+    // The explicit flag alone under-detects: canonicality is also the
+    // folder-aware verdict agentStoreIsCanonicalSkillsRoot computes,
+    // and a blocked store reads no shadow skills either. In both cases
+    // skill-artifact migration on ~/.cursor (the shadow) never reaches
+    // the sync keys enumeration/Push read.
+    if (roots.agentStoreBlocked || agentStoreIsCanonicalSkillsRoot(roots)) {
+      return;
+    }
+    dotCursor = roots.dotCursor;
   } catch {
     return;
   }

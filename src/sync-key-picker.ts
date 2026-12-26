@@ -10,7 +10,7 @@ import {
   resolveReadableCloneBasePath,
 } from "./sync-clone.js";
 import { cloneAbsForSyncKey, cloneBaseAbs } from "./sync-copy.js";
-import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
+import { syncKeyToAbsolutePaths } from "./sync-local-deletes.js";
 import { activeHostKind, activeHostScopeRoots } from "./host-profile.js";
 import type { FileChangeKind } from "./cursor-differs.js";
 
@@ -43,9 +43,9 @@ export function syncKeyChangeLabel(
             ? "historyActionCreated"
             : change === "updated"
               ? "historyActionUpdated"
-              : change === "deleted"
-                ? "historyActionDeleted"
-                : "fileChangeModified";
+                : change === "deleted"
+                  ? "historyActionDeleted"
+                  : "fileChangeModified";
   return t(key);
 }
 
@@ -82,7 +82,12 @@ function isConfinedSyncPath(candidate: string, roots: readonly string[]): string
 /** Local Cursor file first, then the same path inside the sync clone. */
 export function syncKeyOpenCandidates(
   syncKey: string,
-  roots: { cursorUser: string; dotCursor: string },
+  roots: {
+    cursorUser: string;
+    dotCursor: string;
+    agentStoreFiles?: string;
+    agentStoreSkillsCanonical?: boolean;
+  },
   clone?: { clonePath: string; basePath: string }
 ): string[] {
   if (syncKey.split("/").includes("..")) {
@@ -95,7 +100,18 @@ export function syncKeyOpenCandidates(
   try {
     allowed = [...activeHostScopeRoots()];
   } catch {
-    allowed = [roots.cursorUser, roots.dotCursor];
+    // Layout resolution failed: on scoped hosts there is no safe
+    // fallback perimeter (cursor roots would wrongly admit
+    // cursor-user candidates); only the cursor host falls back to
+    // them. Unsupported hosts get NO fallback either: opening
+    // ~/.cursor files is outside every supported perimeter there.
+    let host: string | undefined;
+    try {
+      host = activeHostKind();
+    } catch {
+      host = undefined;
+    }
+    allowed = host === "cursor" ? [roots.cursorUser, roots.dotCursor] : [];
   }
   if (clone) {
     try {
@@ -107,10 +123,10 @@ export function syncKeyOpenCandidates(
   }
   const raw: string[] = [];
   try {
-    const local = syncKeyToAbsolutePath(syncKey, roots, { readOnly: true });
-    if (local) {
-      raw.push(local);
-    }
+    // The single canonical skill copy is openable (agent store while
+    // cloud sync holds skills there, otherwise ~/.cursor), confined by
+    // the same scope-root check below.
+    raw.push(...syncKeyToAbsolutePaths(syncKey, roots, { readOnly: true }));
   } catch {
     // Layout resolution failure: no local candidate.
   }

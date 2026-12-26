@@ -7,6 +7,22 @@ import { vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
+// node:os exports are frozen ESM bindings (vi.spyOn cannot replace
+// them). Tests that simulate a foreign platform pin the homedir
+// sources through this holder instead; empty means "use the real OS".
+const osHomeHolder = vi.hoisted(() => ({ homedir: "" }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    homedir: () => osHomeHolder.homedir || actual.homedir(),
+    userInfo: () =>
+      osHomeHolder.homedir
+        ? { ...actual.userInfo(), homedir: osHomeHolder.homedir }
+        : actual.userInfo(),
+  };
+});
+
 import { detectSyncHost } from "../src/host-kind.js";
 import {
   antigravitySkillDirectories,
@@ -23,8 +39,10 @@ import {
   parseAntigravityScopedPath,
   parseDevinScopedPath,
   privateVsixRoot,
+  chooseDevinAgentDir,
   resolveAntigravityLayout,
   resolveDevinLayout,
+  devinSkillDirectories,
   DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
   type AntigravityLayout,
   type DevinLayout,
@@ -129,6 +147,110 @@ describe("Devin layout", () => {
     expect(layout.ideUser).toBe(path.posix.join("/home/me", ".config", "Devin", "User"));
     expect(layout.agentDir).toBe(path.posix.join("/home/me", ".config", "devin"));
   });
+
+  it("honors XDG_CONFIG_HOME for the Linux IDE User folder", () => {
+    // Devin Desktop is a VS Code fork: its user-data parent on Linux is
+    // $XDG_CONFIG_HOME (VS Code getDefaultUserDataPath), like Cursor and
+    // Antigravity already do here. The agent dir does NOT blindly follow
+    // XDG (undocumented backend behavior): resolveDevinLayout probes which
+    // candidate exists on disk. With neither /xdg/devin nor
+    // ~/.config/devin present (the case here), the legacy home-based
+    // default remains.
+    const layout = resolveDevinLayout("linux", {
+      HOME: "/home/me",
+      XDG_CONFIG_HOME: "/xdg",
+    });
+    expect(layout.ideUser).toBe(path.posix.join("/xdg", "Devin", "User"));
+    expect(layout.agentDir).toBe(path.posix.join("/home/me", ".config", "devin"));
+  });
+
+  it("chooseDevinAgentDir prefers the candidate that exists (XDG first)", () => {
+    const xdg = "/xdg/devin";
+    const home = "/home/me/.config/devin";
+    const only = (present: string) => (p: string) => p === present;
+    const none = () => false;
+    const both = () => true;
+    expect(chooseDevinAgentDir(xdg, home, only(xdg))).toBe(xdg);
+    expect(chooseDevinAgentDir(xdg, home, only(home))).toBe(home);
+    expect(chooseDevinAgentDir(xdg, home, both)).toBe(xdg);
+    expect(chooseDevinAgentDir(xdg, home, none)).toBe(home);
+    // Identical candidates (XDG unset): no probing needed.
+    expect(chooseDevinAgentDir(home, home, none)).toBe(home);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "resolveDevinLayout probes the agent dir candidates on disk",
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-devin-xdg-"));
+      try {
+        const home = path.join(root, "home");
+        const xdg = path.join(root, "xdg");
+        const env = { HOME: home, XDG_CONFIG_HOME: xdg };
+        // Neither candidate exists: legacy home-based default.
+        expect(resolveDevinLayout("linux", env).agentDir).toBe(
+          path.join(home, ".config", "devin")
+        );
+        // Only the XDG candidate exists: the backend followed XDG.
+        await fs.mkdir(path.join(xdg, "devin"), { recursive: true });
+        expect(resolveDevinLayout("linux", env).agentDir).toBe(
+          path.join(xdg, "devin")
+        );
+        // Only the home candidate exists: home-based backend.
+        await fs.rm(path.join(xdg, "devin"), { recursive: true, force: true });
+        await fs.mkdir(path.join(home, ".config", "devin"), { recursive: true });
+        expect(resolveDevinLayout("linux", env).agentDir).toBe(
+          path.join(home, ".config", "devin")
+        );
+        // Both exist: XDG (fresher config home) wins.
+        await fs.mkdir(path.join(xdg, "devin"), { recursive: true });
+        expect(resolveDevinLayout("linux", env).agentDir).toBe(
+          path.join(xdg, "devin")
+        );
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("ignores a relative XDG_CONFIG_HOME on Linux", () => {
+    const layout = resolveDevinLayout("linux", {
+      HOME: "/home/me",
+      XDG_CONFIG_HOME: "relative/xdg",
+    });
+    expect(layout.ideUser).toBe(path.posix.join("/home/me", ".config", "Devin", "User"));
+  });
+
+  it("rejects drive-less rooted USERPROFILE/APPDATA on win32", () => {
+    // Pin the OS homedir sources to a win32-usable absolute path: on a
+    // POSIX test host the real homedir is rejected by win32 path rules
+    // and resolution throws instead of asserting.
+    osHomeHolder.homedir = "C:\\Users\\me";
+    try {
+      const layout = resolveDevinLayout("win32", {
+        USERPROFILE: "\\Users\\me",
+        APPDATA: "\\Roaming",
+      });
+      expect(layout.dotDevin).not.toBe(path.win32.join("\\Users\\me", ".devin"));
+      expect(layout.ideUser).not.toBe(
+        path.win32.join("\\Roaming", "Devin", "User")
+      );
+      expect(layout.dotDevin.startsWith("\\\\")).toBe(false);
+      expect(layout.dotDevin.startsWith("\\Users")).toBe(false);
+      expect(layout.dotDevin).toBe(path.win32.join("C:\\Users\\me", ".devin"));
+    } finally {
+      osHomeHolder.homedir = "";
+    }
+  });
+
+  it("lists every Devin skill directory for a layout", () => {
+    const layout = resolveDevinLayout("linux", { HOME: "/home/me" });
+    expect(devinSkillDirectories(layout)).toEqual([
+      path.posix.join("/home/me", ".config", "devin", "skills"),
+      path.posix.join("/home/me", ".devin", "skills"),
+      path.posix.join("/home/me", ".codeium", "windsurf", "skills"),
+      path.posix.join("/home/me", ".agents", "skills"),
+    ]);
+  });
 });
 
 describe("Antigravity layout", () => {
@@ -164,13 +286,63 @@ describe("Antigravity layout", () => {
   });
 
   it("rejects relative env roots instead of resolving under cwd", () => {
-    const layout = resolveAntigravityLayout("linux", {
-      HOME: "relative/home",
-      XDG_CONFIG_HOME: "relative/xdg",
+    // A relative HOME is never used as a root: with the OS homedir
+    // pinned to a platform-valid absolute path the assertions always
+    // run (no silent pass when resolution fails closed).
+    osHomeHolder.homedir = "/home/me";
+    try {
+      const layout = resolveAntigravityLayout("linux", {
+        HOME: "relative/home",
+        XDG_CONFIG_HOME: "relative/xdg",
+      });
+      expect(layout.geminiConfig).not.toContain("relative/home");
+      expect(layout.ideUser).not.toContain("relative/xdg");
+      expect(layout.ideUser).not.toBe(path.posix.join("Antigravity IDE", "User"));
+      expect(layout.ideUser).toBe(
+        path.posix.join("/home/me", ".config", "Antigravity IDE", "User")
+      );
+    } finally {
+      osHomeHolder.homedir = "";
+    }
+  });
+
+  it("rejects drive-less rooted USERPROFILE/APPDATA on win32", () => {
+    osHomeHolder.homedir = "C:\\Users\\me";
+    try {
+      const layout = resolveAntigravityLayout("win32", {
+        USERPROFILE: "\\Users\\me",
+        APPDATA: "\\Roaming",
+      });
+      expect(layout.geminiRoot).not.toBe(path.win32.join("\\Users\\me", ".gemini"));
+      expect(layout.ideUser).not.toBe(
+        path.win32.join("\\Roaming", "Antigravity IDE", "User")
+      );
+      expect(layout.geminiRoot.startsWith("\\Users")).toBe(false);
+      expect(layout.geminiRoot).toBe(path.win32.join("C:\\Users\\me", ".gemini"));
+    } finally {
+      osHomeHolder.homedir = "";
+    }
+  });
+
+  it("derives the legacy (pre-2.0) Antigravity User folder per platform", () => {
+    const win = resolveAntigravityLayout("win32", {
+      APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+      USERPROFILE: "C:\\Users\\me",
     });
-    expect(layout.geminiConfig).not.toContain("relative/home");
-    expect(layout.ideUser).not.toContain("relative/xdg");
-    expect(layout.ideUser).not.toBe(path.posix.join("Antigravity IDE", "User"));
+    expect(win.legacyIdeUser).toBe(
+      path.win32.join("C:\\Users\\me\\AppData\\Roaming", "Antigravity", "User")
+    );
+    const mac = resolveAntigravityLayout("darwin", { HOME: "/Users/me" });
+    expect(mac.legacyIdeUser).toBe(
+      path.posix.join("/Users/me", "Library", "Application Support", "Antigravity", "User")
+    );
+    const linux = resolveAntigravityLayout("linux", {
+      HOME: "/home/me",
+      XDG_CONFIG_HOME: "/xdg",
+    });
+    expect(linux.legacyIdeUser).toBe(
+      path.posix.join("/xdg", "Antigravity", "User")
+    );
   });
 
   it("reads skills only from ~/.gemini/config/skills and ~/.agents/skills", () => {
@@ -619,6 +791,53 @@ describe("Devin enumeration", () => {
     expect(isDevinSyncExcluded("hooks/run.ps1")).toBe(false);
     expect(isDevinSyncExcluded("rules/core.md")).toBe(false);
   });
+
+  it.skipIf(process.platform === "linux")(
+    "denies case-variant denied segments on case-folding platforms",
+    () => {
+      // Windows/macOS filesystems are case-insensitive: casing variants of
+      // denied segments must not bypass the denylist (Antigravity parity).
+      // On Linux HISTORY/NODE_MODULES are distinct legitimate names.
+      expect(isDevinSyncExcluded("skills/HISTORY/state.json")).toBe(true);
+      expect(isDevinSyncExcluded("skills/demo/Node_Modules/x.js")).toBe(true);
+      expect(isBlockedDevinSyncKey("devin-agent/skills/HISTORY/state.json")).toBe(true);
+    }
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "denies trailing dot/space segment variants on win32 (trim parity)",
+    () => {
+      expect(isDevinSyncExcluded("skills/demo/node_modules./x.js")).toBe(true);
+      expect(isDevinSyncExcluded("skills/HISTORY /state.json")).toBe(true);
+      expect(isAntigravitySyncExcluded("Projects.JSON.")).toBe(true);
+      expect(isAntigravitySyncExcluded("argv.json ")).toBe(true);
+      expect(isAntigravitySyncExcluded("skills/node_modules./x.js")).toBe(true);
+    }
+  );
+
+  it.skipIf(process.platform === "linux")(
+    "skips case-variant denied trees during Devin enumeration",
+    async () => {
+    const writes: Array<[string, string]> = [
+      [path.join(layout.agentDir, "skills", "HISTORY", "state.json"), "{}"],
+      [path.join(layout.agentDir, "skills", "demo", "NODE_MODULES", "x.js"), "js"],
+      [path.join(layout.agentDir, "skills", "demo", "SKILL.md"), "skill"],
+    ];
+    for (const [filePath, content] of writes) {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, content);
+    }
+
+    const entries = await enumerateDevinEntries({
+      layout,
+      patterns: ["agent:skills/**"],
+      mcpEnabled: false,
+      maxBytes: 512 * 1024,
+    });
+    expect(entries.map((entry) => entry.relativeSyncKey)).toEqual([
+      "devin-agent/skills/demo/SKILL.md",
+    ]);
+  });
 });
 
 describe("Antigravity enumeration", () => {
@@ -746,11 +965,125 @@ describe("Antigravity enumeration", () => {
       mcpEnabled: true,
       maxBytes: 1024 * 1024,
     });
+    // Deterministic survivor independent of locale collation: codepoint
+    // order puts "dot-gemini-root/..." before "dot-gemini/...".
     expect(
       sameFile
         .map((entry) => entry.relativeSyncKey)
         .filter((key) => key.endsWith("/AGENTS.md"))
-    ).toHaveLength(1);
+    ).toEqual(["dot-gemini-root/AGENTS.md"]);
+  });
+
+  it("reports incompleteness when only the legacy Antigravity layout exists", async () => {
+    const legacyUser = path.join(root, "legacy", "Antigravity", "User");
+    await fs.mkdir(legacyUser, { recursive: true });
+    await fs.writeFile(path.join(legacyUser, "settings.json"), "{}");
+    layout.legacyIdeUser = legacyUser;
+    // Post-2.0 User folder absent (fixture created it; remove it).
+    await fs.rm(layout.ideUser, { recursive: true, force: true });
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    // Push fails closed on incomplete enumeration instead of publishing
+    // an empty antigravity-user profile from a legacy-only machine.
+    expect(result.incompleteDirs).toContain(legacyUser);
+    expect(
+      result.entries.some((entry) =>
+        entry.relativeSyncKey.startsWith("antigravity-user/")
+      )
+    ).toBe(false);
+  });
+
+  it("stays complete when the post-2.0 User folder exists beside a legacy one", async () => {
+    const legacyUser = path.join(root, "legacy", "Antigravity", "User");
+    await fs.mkdir(legacyUser, { recursive: true });
+    layout.legacyIdeUser = legacyUser;
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(result.incompleteDirs).not.toContain(legacyUser);
+    expect(
+      result.entries.some((entry) => entry.relativeSyncKey === "antigravity-user/settings.json")
+    ).toBe(true);
+  });
+
+  it("stays complete when legacy snippets/vsix already migrated post-2.0", async () => {
+    const legacyUser = path.join(root, "legacy", "Antigravity", "User");
+    await fs.mkdir(path.join(legacyUser, "snippets"), { recursive: true });
+    await fs.writeFile(path.join(legacyUser, "snippets", "demo.code-snippets"), "{}");
+    await fs.mkdir(path.join(legacyUser, "vsix"), { recursive: true });
+    await fs.writeFile(path.join(legacyUser, "vsix", "pkg.vsix"), "vsix-bytes");
+    layout.legacyIdeUser = legacyUser;
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    // Every legacy tree file has a post-2.0 counterpart: fully migrated.
+    expect(result.incompleteDirs).not.toContain(legacyUser);
+  });
+
+  it("reports incompleteness when a legacy snippet was never migrated", async () => {
+    const legacyUser = path.join(root, "legacy", "Antigravity", "User");
+    await fs.mkdir(path.join(legacyUser, "snippets"), { recursive: true });
+    await fs.writeFile(path.join(legacyUser, "snippets", "extra.code-snippets"), "{}");
+    layout.legacyIdeUser = legacyUser;
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(result.incompleteDirs).toContain(legacyUser);
+  });
+
+  it("detects a case-variant legacy settings file (Settings.json)", async () => {
+    const legacyUser = path.join(root, "legacy", "Antigravity", "User");
+    await fs.mkdir(legacyUser, { recursive: true });
+    await fs.writeFile(path.join(legacyUser, "Settings.json"), "{}");
+    layout.legacyIdeUser = legacyUser;
+    // Post-2.0 settings.json absent: the legacy counterpart probe must
+    // match case-insensitively even on case-sensitive filesystems.
+    await fs.rm(path.join(layout.ideUser, "settings.json"), { force: true });
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(result.incompleteDirs).toContain(legacyUser);
+  });
+
+  it("does not publish a hardlinked file from outside the roots", async () => {
+    const foreign = path.join(root, "foreign-secret.txt");
+    await fs.writeFile(foreign, "secret");
+    const linked = path.join(layout.dotAgents, "skills", "bar", "extra.md");
+    await fs.link(foreign, linked);
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout,
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(
+      result.entries.some(
+        (entry) => entry.relativeSyncKey === "dot-agents/skills/bar/extra.md"
+      )
+    ).toBe(false);
+    expect(result.incompleteDirs).toContain(linked);
   });
 
   it("does not publish ~/.gemini/config files under dot-gemini-root", async () => {
@@ -848,6 +1181,42 @@ describe("Antigravity enumeration", () => {
     );
     expect(privateVsixRoot().extensionsRoot.replace(/\\/g, "/")).toContain(".antigravity-ide");
     expect(privateVsixRoot().packageRoot.replace(/\\/g, "/")).toContain("Antigravity IDE/User");
+  });
+
+  it("flags a populated legacy folder when post-2.0 counterparts are missing", async () => {
+    for (const rel of ["settings.json", "keybindings.json", "extensions.json"]) {
+      await fs.rm(path.join(layout.ideUser, rel));
+    }
+    await fs.rm(path.join(layout.ideUser, "snippets"), { recursive: true });
+    await fs.rm(path.join(layout.ideUser, "vsix"), { recursive: true });
+    const legacy = path.join(root, ".antigravity", "User");
+    await fs.mkdir(path.join(legacy, "snippets"), { recursive: true });
+    await fs.writeFile(path.join(legacy, "settings.json"), "{}");
+    await fs.writeFile(path.join(legacy, "snippets", "legacy.code-snippets"), "{}");
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout: { ...layout, legacyIdeUser: legacy },
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(result.incompleteDirs).toContain(legacy);
+  });
+
+  it("does not flag a legacy folder covered by enumerated post-2.0 files", async () => {
+    const legacy = path.join(root, ".antigravity", "User");
+    await fs.mkdir(legacy, { recursive: true });
+    // settings.json exists in the legacy folder, but the post-2.0
+    // counterpart is enumerated: nothing legacy-only to carry over.
+    await fs.writeFile(path.join(legacy, "settings.json"), "{}");
+
+    const result = await enumerateAntigravityEntriesWithCompleteness({
+      layout: { ...layout, legacyIdeUser: legacy },
+      patterns: DEFAULT_ANTIGRAVITY_ENABLED_PATHS,
+      mcpEnabled: true,
+      maxBytes: 1024 * 1024,
+    });
+    expect(result.incompleteDirs).not.toContain(legacy);
   });
 });
 

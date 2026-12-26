@@ -7,6 +7,7 @@ vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import {
   collectSkillConflictWarnings,
+  findLinkedSkillPathsDetailed,
   isSafeSkillFolderPath,
   keyUnderSkillPrefix,
   keysCoveredBySkillFolders,
@@ -14,10 +15,64 @@ import {
   planSkillFolderWipes,
   skillConflictExtraLocalFiles,
   skillFolderAbsolutePath,
+  skillFolderAbsolutePaths,
   skillFolderDisplayName,
   skillFolderPrefix,
 } from "../src/sync-skill-folders.js";
 import { syncKeyToGistFileName } from "../src/paths.js";
+
+describe("isSafeSkillFolderPath canonical containers", () => {
+  const dotCursor = path.join(os.tmpdir(), "ide-sync-test-dot");
+  const cursorUser = path.join(os.tmpdir(), "ide-sync-test-user");
+  const agentStoreFiles = path.join(os.tmpdir(), "ide-sync-test-store", "files");
+
+  it("accepts only the canonical container while the store is canonical", () => {
+    const roots = {
+      cursorUser,
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: true,
+    };
+    expect(isSafeSkillFolderPath(path.join(agentStoreFiles, "skills", "foo"), roots)).toBe(true);
+    expect(isSafeSkillFolderPath(path.join(dotCursor, "skills", "foo"), roots)).toBe(false);
+    expect(isSafeSkillFolderPath(path.join(cursorUser, "skills", "foo"), roots)).toBe(true);
+  });
+
+  it("accepts only the ~/.cursor container while not canonical", () => {
+    const roots = {
+      cursorUser,
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: false,
+    };
+    expect(isSafeSkillFolderPath(path.join(dotCursor, "skills", "foo"), roots)).toBe(true);
+    expect(isSafeSkillFolderPath(path.join(agentStoreFiles, "skills", "foo"), roots)).toBe(false);
+  });
+
+  it("rejects every container while canonical-but-unresolved or blocked", () => {
+    const unresolved = {
+      cursorUser,
+      dotCursor,
+      agentStoreSkillsCanonical: true,
+    };
+    expect(
+      isSafeSkillFolderPath(path.join(dotCursor, "skills", "foo"), unresolved)
+    ).toBe(false);
+    const blocked = {
+      cursorUser,
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: false,
+      agentStoreBlocked: true,
+    };
+    expect(
+      isSafeSkillFolderPath(path.join(dotCursor, "skills", "foo"), blocked)
+    ).toBe(false);
+    expect(
+      isSafeSkillFolderPath(path.join(agentStoreFiles, "skills", "foo"), blocked)
+    ).toBe(false);
+  });
+});
 
 describe("skillFolderPrefix", () => {
   it("returns prefix for live skills under both roots", () => {
@@ -66,6 +121,15 @@ describe("skillFolderPrefix", () => {
     expect(skillFolderPrefix("dot-grokbuild/skills/.")).toBeUndefined();
     expect(skillFolderPrefix("dot-grokbuild/skills/../escape/SKILL.md")).toBeUndefined();
   });
+
+  it("folds a case-variant SKILLS segment, preserving the folder name case", () => {
+    expect(skillFolderPrefix("dot-grokbuild/SKILLS/Foo/SKILL.md")).toBe(
+      "dot-grokbuild/skills/Foo"
+    );
+    expect(
+      skillFolderPrefix("codeium-legacy/windsurf/SKILLS/Demo/SKILL.md")
+    ).toBe("codeium-legacy/windsurf/skills/Demo");
+  });
 });
 
 describe("keyUnderSkillPrefix", () => {
@@ -83,6 +147,27 @@ describe("keyUnderSkillPrefix", () => {
       false
     );
   });
+
+  it("matches a case-variant SKILLS segment structurally on every platform", () => {
+    expect(
+      keyUnderSkillPrefix(
+        "dot-grokbuild/SKILLS/foo/SKILL.md",
+        "dot-grokbuild/skills/foo"
+      )
+    ).toBe(true);
+  });
+
+  it.skipIf(process.platform === "linux")(
+    "folds the folder name case on case-folding platforms",
+    () => {
+      expect(
+        keyUnderSkillPrefix(
+          "dot-grokbuild/skills/FOO/SKILL.md",
+          "dot-grokbuild/skills/foo"
+        )
+      ).toBe(true);
+    }
+  );
 });
 
 describe("planSkillFolderWipes", () => {
@@ -280,5 +365,42 @@ describe("skill folder path helpers", () => {
       ["dot-grokbuild/skills/foo"]
     );
     expect(covered).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+  });
+
+  it("resolves a canonical skill folder to the single store path", () => {
+    const roots = {
+      cursorUser: path.join(os.tmpdir(), "cursor-sync-user-root"),
+      dotCursor: path.join(os.tmpdir(), "cursor-sync-dot-root"),
+      agentStoreFiles: path.join(os.tmpdir(), "cursor-sync-store", "files"),
+      agentStoreSkillsCanonical: true,
+    };
+    expect(skillFolderAbsolutePaths("dot-grokbuild/skills/foo", roots)).toEqual([
+      path.join(roots.agentStoreFiles, "skills", "foo"),
+    ]);
+    expect(skillFolderAbsolutePaths("dot-cursor/skills/foo", roots)).toEqual([
+      path.join(roots.agentStoreFiles, "skills", "foo"),
+    ]);
+  });
+
+  it("reports the unresolved sentinel for canonical-but-unresolvable roots", async () => {
+    const roots = {
+      cursorUser: path.join(os.tmpdir(), "cursor-sync-user-sentinel"),
+      dotCursor: path.join(os.tmpdir(), "cursor-sync-dot-sentinel"),
+      agentStoreSkillsCanonical: true,
+    };
+    const detailed = await findLinkedSkillPathsDetailed(roots);
+    expect(detailed.linked).toEqual(["<agent-store-skills-unresolved>"]);
+  });
+
+  it("reports the unresolved sentinel for blocked roots", async () => {
+    const roots = {
+      cursorUser: path.join(os.tmpdir(), "cursor-sync-user-blocked"),
+      dotCursor: path.join(os.tmpdir(), "cursor-sync-dot-blocked"),
+      agentStoreFiles: path.join(os.tmpdir(), "cursor-sync-store-blocked", "files"),
+      agentStoreSkillsCanonical: false,
+      agentStoreBlocked: true,
+    };
+    const detailed = await findLinkedSkillPathsDetailed(roots);
+    expect(detailed.linked).toEqual(["<agent-store-skills-unresolved>"]);
   });
 });

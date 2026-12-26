@@ -23,9 +23,9 @@ describe("paths", () => {
 
       const roots = resolveSyncRoots("win32");
       expect(roots.cursorUser).toBe(
-        path.join("C:\\Users\\test\\AppData\\Roaming", "Cursor", "User")
+        path.win32.join("C:\\Users\\test\\AppData\\Roaming", "Cursor", "User")
       );
-      expect(roots.dotCursor).toBe(path.join("C:\\Users\\test", ".cursor"));
+      expect(roots.dotCursor).toBe(path.win32.join("C:\\Users\\test", ".cursor"));
     });
 
     it("resolves macOS paths", async () => {
@@ -554,6 +554,17 @@ describe("paths", () => {
       expect(isExcludedSyncKey("dot-grokbuild/mcp.json", [])).toBe(false);
     });
 
+    it("gates mixed-case MCP file names pushed from win32 by the toggle", async () => {
+      const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
+      const { isExcludedSyncKey, isMcpSyncKey } = await import("../src/paths.js");
+      expect(isMcpSyncKey("dot-grokbuild/MCP.JSON")).toBe(true);
+      expect(isMcpSyncKey("cursor-user/Mcp.Json")).toBe(true);
+      __setMockGlobalConfig({ "mcp.syncEnabled": false });
+      expect(isExcludedSyncKey("dot-grokbuild/MCP.JSON", [])).toBe(true);
+      __setMockGlobalConfig({ "mcp.syncEnabled": true });
+      expect(isExcludedSyncKey("dot-grokbuild/MCP.JSON", [])).toBe(false);
+    });
+
     it("treats the Antigravity MCP config as an MCP key gated by the toggle", async () => {
       const { __setMockGlobalConfig } = await import("./__mocks__/vscode.js");
       const { isExcludedSyncKey, isMcpSyncKey } = await import("../src/paths.js");
@@ -705,8 +716,10 @@ describe("paths", () => {
         await fs.writeFile(outside, "{}\n");
         try {
           await fs.symlink(outside, path.join(cursorUser, "settings.json"), "file");
-        } catch {
-          return; // symlink creation unavailable (privileges): skip.
+        } catch (err) {
+          throw new Error(
+            `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+          );
         }
         const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
         expect(
@@ -732,8 +745,10 @@ describe("paths", () => {
         const junction = path.join(cursorUser, "extensions");
         try {
           await fs.symlink(outside, junction, process.platform === "win32" ? "junction" : "dir");
-        } catch {
-          return; // symlink creation unavailable: skip.
+        } catch (err) {
+          throw new Error(
+            `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+          );
         }
         const result = await enumerateSyncFilesWithCompleteness({ cursorUser, dotCursor });
         expect(
@@ -841,5 +856,567 @@ describe("paths", () => {
         }
       }
     });
+  });
+});
+
+describe("agent store skill enumeration", () => {
+  let tmp = "";
+
+  afterEach(async () => {
+    const { __clearMockGlobalConfigKeys } = await import("./__mocks__/vscode.js");
+    __clearMockGlobalConfigKeys("excludeJsonKeys", "excludeGlobs", "maxFileSizeKB");
+    if (tmp) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      tmp = "";
+    }
+  });
+
+  async function fixtureRoots() {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-agentstore-"));
+    const roots = {
+      cursorUser: path.join(tmp, "user"),
+      dotCursor: path.join(tmp, "dot"),
+      agentStoreFiles: path.join(tmp, "store-files"),
+    };
+    await fs.mkdir(roots.cursorUser, { recursive: true });
+    await fs.mkdir(path.join(roots.dotCursor, "skills"), { recursive: true });
+    await fs.mkdir(path.join(roots.agentStoreFiles, "skills"), {
+      recursive: true,
+    });
+    return roots;
+  }
+
+  async function writeAt(root: string, rel: string, content: string | Buffer) {
+    const abs = path.join(root, ...rel.split("/"));
+    await fs.mkdir(path.dirname(abs), { recursive: true });
+    await fs.writeFile(abs, content);
+    return abs;
+  }
+
+  it("enumerates a store-only skill and excludes store root noise and __pycache__", async () => {
+    const roots = await fixtureRoots();
+    const storeAbs = await writeAt(roots.agentStoreFiles, "skills/fhub-quality-control/SKILL.md", "# qc\n");
+    await writeAt(roots.agentStoreFiles, "skills/fhub-quality-control/scripts/run.py", "x=1\n");
+    await writeAt(roots.agentStoreFiles, "skills/fhub-quality-control/scripts/__pycache__/run.cpython-312.pyc", Buffer.from([1, 2, 3]));
+    await writeAt(roots.agentStoreFiles, "mcp.json", "{}");
+    await writeAt(roots.agentStoreFiles, "settings.json", "{}");
+    await writeAt(roots.agentStoreFiles, "keybindings.json", "[]");
+    await writeAt(roots.agentStoreFiles, "rules/some-rule.mdc", "rule");
+    await writeAt(roots.agentStoreFiles, "scripts/tool.py", "x");
+    await writeAt(roots.agentStoreFiles, "canvases/canvas.tsx", "x");
+    // A divergent shadow copy in ~/.cursor/skills must never be enumerated.
+    await writeAt(roots.dotCursor, "skills/fhub-quality-control/SKILL.md", "# stale dot copy\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/fhub-quality-control/scripts/run.py",
+      "dot-grokbuild/skills/fhub-quality-control/SKILL.md",
+    ]);
+    expect(
+      result.entries.find((e) => e.relativeSyncKey.endsWith("SKILL.md"))!.absolutePath
+    ).toBe(storeAbs);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/fhub-quality-control/SKILL.md",
+    ]);
+  });
+
+  it("reads an identical folder from the canonical store path only, with no shadow report", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "same\n");
+    const storeAbs = await writeAt(roots.agentStoreFiles, "skills/shared/SKILL.md", "same\n");
+    await writeAt(roots.dotCursor, "skills/shared/notes.md", "n\n");
+    await writeAt(roots.agentStoreFiles, "skills/shared/notes.md", "n\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/notes.md",
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+    expect(
+      result.entries.find((e) => e.relativeSyncKey.endsWith("SKILL.md"))!.absolutePath
+    ).toBe(storeAbs);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("treats copies differing only by stripped JSON keys as identical", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(
+      roots.dotCursor,
+      "skills/shared/config.json",
+      JSON.stringify({ "python.defaultInterpreterPath": "/dot/python", k: 1 })
+    );
+    await writeAt(
+      roots.agentStoreFiles,
+      "skills/shared/config.json",
+      JSON.stringify({ "python.defaultInterpreterPath": "/store/python", k: 1 })
+    );
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/config.json",
+    ]);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("keeps only the store version of a divergent folder and reports shadow keys", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/divergent/SKILL.md", "dot version\n");
+    const storeAbs = await writeAt(roots.agentStoreFiles, "skills/divergent/SKILL.md", "store version\n");
+    await writeAt(roots.dotCursor, "skills/dot-only/SKILL.md", "dot\n");
+    await writeAt(roots.agentStoreFiles, "skills/store-only/SKILL.md", "store\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/divergent/SKILL.md",
+      "dot-grokbuild/skills/store-only/SKILL.md",
+    ]);
+    expect(
+      result.entries.find((e) => e.relativeSyncKey.includes("divergent"))!.absolutePath
+    ).toBe(storeAbs);
+    expect([...(result.shadowedSkillKeys ?? [])].sort()).toEqual([
+      "dot-grokbuild/skills/divergent/SKILL.md",
+      "dot-grokbuild/skills/dot-only/SKILL.md",
+    ]);
+    expect(result.incompleteDirs).toEqual([]);
+  });
+
+  it("keeps the store extra file and does not report the identical shared file", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "same\n");
+    await writeAt(roots.agentStoreFiles, "skills/shared/SKILL.md", "same\n");
+    await writeAt(roots.agentStoreFiles, "skills/shared/extra.md", "extra\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/extra.md",
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("reports only the .cursor extra file as shadowed", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "same\n");
+    await writeAt(roots.dotCursor, "skills/shared/extra.md", "extra\n");
+    await writeAt(roots.agentStoreFiles, "skills/shared/SKILL.md", "same\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/shared/extra.md",
+    ]);
+  });
+
+  it("keeps the store version on CRLF-only differences and reports the shadow key", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "line\r\n");
+    const storeAbs = await writeAt(roots.agentStoreFiles, "skills/shared/SKILL.md", "line\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+    expect(result.entries[0]!.absolutePath).toBe(storeAbs);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+  });
+
+  it("reads files directly in skills/ from the canonical store only", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/operations.json", "{\"v\":1}");
+    const opsAbs = await writeAt(roots.agentStoreFiles, "skills/operations.json", "{\"v\":1}");
+    await writeAt(roots.dotCursor, "skills/shared.json", "{\"v\":1}");
+    const sharedAbs = await writeAt(roots.agentStoreFiles, "skills/shared.json", "{\"v\":2}");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/operations.json",
+      "dot-grokbuild/skills/shared.json",
+    ]);
+    expect(result.entries[0]!.absolutePath).toBe(opsAbs);
+    expect(result.entries[1]!.absolutePath).toBe(sharedAbs);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/shared.json",
+    ]);
+  });
+
+  it("excludes sensitive and artifact files inside store skills", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.agentStoreFiles, "skills/mine/SKILL.md", "ok\n");
+    await writeAt(roots.agentStoreFiles, "skills/mine/api-token.txt", "secret");
+    await writeAt(roots.agentStoreFiles, "skills/mine/id_rsa", "secret");
+    await writeAt(roots.agentStoreFiles, "skills/skill-snapshot/SKILL.md", "bogus\n");
+    await writeAt(roots.agentStoreFiles, "skills/mine/skill-snapshot/SKILL.md", "bogus\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/mine/SKILL.md",
+    ]);
+  });
+
+  it("treats a vacant-only store as canonical and reports the filled .cursor copy as shadowed", async () => {
+    const roots = await fixtureRoots();
+    await fs.mkdir(path.join(roots.agentStoreFiles, "skills", "shared"), {
+      recursive: true,
+    });
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "dot\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries).toEqual([]);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+  });
+
+  it("falls back to ~/.cursor skills when the store skills folder holds nothing", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "dot\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("falls back to ~/.cursor skills when the store is explicitly non-canonical", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.agentStoreFiles, "skills/store-only/SKILL.md", "store\n");
+    await writeAt(roots.dotCursor, "skills/dot-only/SKILL.md", "dot\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      ...roots,
+      agentStoreSkillsCanonical: false,
+    });
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/dot-only/SKILL.md",
+    ]);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("reports oversized store files instead of enumerating them", async () => {
+    const roots = await fixtureRoots();
+    const big = Buffer.alloc(600 * 1024, 65);
+    const abs = await writeAt(
+      roots.agentStoreFiles,
+      "skills/big/SKILL.md",
+      big
+    );
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries).toEqual([]);
+    expect(result.oversizedPaths).toContain(abs);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("flags a symlinked store skill folder as incomplete instead of following it", async () => {
+    const roots = await fixtureRoots();
+    const target = await writeAt(roots.dotCursor, "skills/real/SKILL.md", "real\n");
+    await writeAt(roots.agentStoreFiles, "skills/store-only/SKILL.md", "store\n");
+    const linkPath = path.join(roots.agentStoreFiles, "skills", "linked");
+    try {
+      await fs.symlink(
+        path.dirname(path.dirname(target)),
+        linkPath,
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/store-only/SKILL.md",
+    ]);
+    expect(result.incompleteDirs).toContain(linkPath);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/real/SKILL.md",
+    ]);
+  });
+
+  it("enumerates nothing extra when roots carry no agent store", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.agentStoreFiles, "skills/store-only/SKILL.md", "x\n");
+    await writeAt(roots.dotCursor, "skills/dot-only/SKILL.md", "y\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      cursorUser: roots.cursorUser,
+      dotCursor: roots.dotCursor,
+    });
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/dot-only/SKILL.md",
+    ]);
+    expect(result.shadowedSkillKeys).toBeUndefined();
+  });
+
+  it("enumerates no skills at all when the agent store is blocked (C-1)", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "shadow\n");
+    await writeAt(roots.dotCursor, "skills/shared/notes.md", "n\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      cursorUser: roots.cursorUser,
+      dotCursor: roots.dotCursor,
+      agentStoreSkillsCanonical: false,
+      agentStoreBlocked: true,
+    });
+    expect(
+      result.entries.filter((e) => e.relativeSyncKey.includes("/skills/"))
+    ).toEqual([]);
+    expect(
+      result.incompleteDirs.some((d) => d.startsWith("agent-store-unusable:"))
+    ).toBe(true);
+  });
+
+  it("reports an absent canonical store root as an absent skills prefix", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", "shadow\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      ...roots,
+      agentStoreFiles: path.join(tmp, "missing-store-files"),
+      agentStoreSkillsCanonical: true,
+    });
+    expect(result.absentPrefixes).toContain("dot-grokbuild/skills");
+    expect(
+      result.entries.filter((e) => e.relativeSyncKey.includes("/skills/"))
+    ).toEqual([]);
+  });
+
+  it("reports an oversized shadow file as a shadowed skill key", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.agentStoreFiles, "skills/shared/SKILL.md", "store\n");
+    const big = Buffer.alloc(600 * 1024, 66);
+    await writeAt(roots.dotCursor, "skills/shared/SKILL.md", big);
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+    expect(result.shadowedSkillKeys).toEqual([
+      "dot-grokbuild/skills/shared/SKILL.md",
+    ]);
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "folds the skill folder name case when comparing shadow to store (win32)",
+    async () => {
+      const roots = await fixtureRoots();
+      await writeAt(roots.agentStoreFiles, "skills/Foo/SKILL.md", "store\n");
+      await writeAt(roots.dotCursor, "skills/foo/SKILL.md", "shadow\n");
+
+      const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+      const result = await enumerateSyncFilesWithCompleteness(roots);
+      expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+        "dot-grokbuild/skills/Foo/SKILL.md",
+      ]);
+      expect(
+        (result.shadowedSkillKeys ?? []).some(
+          (k) => k.toLowerCase() === "dot-grokbuild/skills/foo/skill.md"
+        )
+      ).toBe(true);
+    }
+  );
+
+  it("flags a symlinked hooks container as incomplete instead of enumerating it", async () => {
+    const roots = await fixtureRoots();
+    const targetDir = path.join(tmp, "hooks-target");
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.writeFile(path.join(targetDir, "settings.json"), "{}");
+    const linkPath = path.join(roots.dotCursor, "hooks");
+    try {
+      await fs.symlink(
+        targetDir,
+        linkPath,
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(
+      result.entries.filter((e) =>
+        e.relativeSyncKey.startsWith("dot-grokbuild/hooks/")
+      )
+    ).toEqual([]);
+    expect(result.incompleteDirs).toContain(linkPath);
+  });
+
+  it("does not fall back to ~/.cursor skills when the store holds only a symlinked skill folder", async () => {
+    const roots = await fixtureRoots();
+    const realDir = path.join(tmp, "real-skill");
+    await fs.mkdir(realDir, { recursive: true });
+    await fs.writeFile(path.join(realDir, "SKILL.md"), "linked\n");
+    const linkPath = path.join(roots.agentStoreFiles, "skills", "linked");
+    try {
+      await fs.symlink(
+        realDir,
+        linkPath,
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    await writeAt(roots.dotCursor, "skills/real/SKILL.md", "dot\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    // The store possesses skills (its only folder is a link), so it is
+    // the canonical root: the store pass flags the linked folder
+    // incomplete and the shadow copy is never published as a fallback.
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([]);
+    expect(result.incompleteDirs).toContain(linkPath);
+  });
+
+  it("falls back to ~/.cursor skills when the store skills hold only artifacts", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(
+      roots.agentStoreFiles,
+      "skills/__pycache__/run.cpython-312.pyc",
+      Buffer.from([1, 2, 3])
+    );
+    const dotAbs = await writeAt(roots.dotCursor, "skills/real/SKILL.md", "dot\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/real/SKILL.md",
+    ]);
+    expect(result.entries[0]!.absolutePath).toBe(dotAbs);
+  });
+
+  it("skips and flags a skill folder with a malformed sync-key segment", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.dotCursor, "skills/aux/SKILL.md", "reserved\n");
+    await writeAt(roots.dotCursor, "skills/fine/SKILL.md", "fine\n");
+
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      cursorUser: roots.cursorUser,
+      dotCursor: roots.dotCursor,
+    });
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/fine/SKILL.md",
+    ]);
+    expect(result.incompleteDirs.some((d) => d.includes("aux"))).toBe(true);
+  });
+
+  it("skips and flags a malformed skill folder in the canonical store pass", async () => {
+    const roots = await fixtureRoots();
+    await writeAt(roots.agentStoreFiles, "skills/aux/SKILL.md", "reserved\n");
+    await writeAt(roots.agentStoreFiles, "skills/fine/SKILL.md", "fine\n");
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness(roots);
+    expect(result.entries.map((e) => e.relativeSyncKey)).toEqual([
+      "dot-grokbuild/skills/fine/SKILL.md",
+    ]);
+    expect(result.incompleteDirs.some((d) => d.includes("aux"))).toBe(true);
+  });
+
+  it("flags a symlinked snippets container as incomplete instead of enumerating it", async () => {
+    const roots = await fixtureRoots();
+    const targetDir = path.join(tmp, "snippets-target");
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.writeFile(path.join(targetDir, "note.json"), "{}\n");
+    const linkPath = path.join(roots.cursorUser, "snippets");
+    try {
+      await fs.symlink(
+        targetDir,
+        linkPath,
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      cursorUser: roots.cursorUser,
+      dotCursor: roots.dotCursor,
+    });
+    expect(result.entries.some((e) => e.relativeSyncKey.includes("snippets"))).toBe(false);
+    expect(result.incompleteDirs.some((d) => d.includes("snippets"))).toBe(true);
+  });
+
+  it("flags a symlinked skills root as incomplete instead of enumerating through it", async () => {
+    const roots = await fixtureRoots();
+    // Replace the real shadow skills dir with a junction to outside content.
+    await fs.rm(path.join(roots.dotCursor, "skills"), { recursive: true, force: true });
+    const targetDir = path.join(tmp, "skills-target");
+    await fs.mkdir(path.join(targetDir, "outsider"), { recursive: true });
+    await fs.writeFile(path.join(targetDir, "outsider", "SKILL.md"), "outside\n");
+    try {
+      await fs.symlink(
+        targetDir,
+        path.join(roots.dotCursor, "skills"),
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      cursorUser: roots.cursorUser,
+      dotCursor: roots.dotCursor,
+    });
+    expect(result.entries.some((e) => e.relativeSyncKey.includes("outsider"))).toBe(false);
+    expect(result.incompleteDirs.some((d) => d.includes("skills"))).toBe(true);
+  });
+
+  it("skips a symlinked excluded container silently (no incomplete flag)", async () => {
+    const roots = await fixtureRoots();
+    const targetDir = path.join(tmp, "globalstorage-target");
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.writeFile(path.join(targetDir, "state.vscdb"), "blob");
+    try {
+      await fs.symlink(
+        targetDir,
+        path.join(roots.cursorUser, "globalStorage"),
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const { enumerateSyncFilesWithCompleteness } = await import("../src/paths.js");
+    const result = await enumerateSyncFilesWithCompleteness({
+      cursorUser: roots.cursorUser,
+      dotCursor: roots.dotCursor,
+    });
+    expect(result.entries.some((e) => e.relativeSyncKey.includes("globalStorage"))).toBe(false);
+    expect(result.incompleteDirs.some((d) => d.includes("globalStorage"))).toBe(false);
   });
 });

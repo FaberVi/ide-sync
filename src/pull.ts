@@ -10,10 +10,6 @@ import { notifySyncQuiet, notifySyncActionRequired } from "./sync-notify.js";
 import { updateStatusBar, restoreStatusBarAfterCancel } from "./statusbar.js";
 import { refreshSidebar } from "./sidebar/index.js";
 import { sendEvent } from "./analytics.js";
-import {
-  buildSyncDebugFailure,
-  showSyncFailureWithDebug,
-} from "./sync-debug.js";
 import { createSidebarSyncProgress } from "./sync-progress-events.js";
 import { assertNoLinkedSkillPaths } from "./sync-skill-folders.js";
 import type { SyncProgressReport } from "./sync-progress-events.js";
@@ -55,7 +51,7 @@ import {
   rediscoverCloneLayout,
 } from "./sync-clone.js";
 import { buildRepoSyncState } from "./remote/destination.js";
-import { blockOnRelation, failSync, prepareRepoSync, type SyncOpTrigger } from "./sync-prepare.js";
+import { blockOnRelation, failSync, prepareRepoSync, recordSyncFailure, resetScheduledFailureDedupe, type SyncOpTrigger } from "./sync-prepare.js";
 import { isSyncLocked, leaveSyncLock } from "./sync-lock.js";
 import { acquireSyncOperationLock } from "./sync-lock-acquire.js";
 import { classifyPullConflicts, overlayPlanWithResolutions, applyKeepLocalChecksums, keepLocalKeysFromResolutions } from "./sync-conflicts.js";
@@ -181,13 +177,10 @@ export async function executePull(
     await clearPendingCloneReset(context);
     updateStatusBar("error", new Date());
     refreshSidebar();
-    void showSyncFailureWithDebug(
-      context,
-      buildSyncDebugFailure("pull", trigger, errMessage, {
-        direction: "pull",
-      }),
-      { title: `Pull failed: ${errMessage}` }
-    );
+    // Shared failure recording: history + telemetry always, toast only
+    // for non-scheduled triggers (see recordSyncFailure). Previously
+    // this catch toasted unconditionally, scheduled pulls included.
+    await recordSyncFailure(context, "pull", trigger, errMessage);
     return false;
   } finally {
     leaveSyncLock(lockHold);
@@ -306,7 +299,11 @@ async function doPull(
         "pull",
         trigger,
         `Could not update local git clone: ${message}`,
-        /401|403|auth/i.test(message) ? "AUTH_FAILED" : "NETWORK_ERROR"
+        /401|403|auth/i.test(message)
+          ? "AUTH_FAILED"
+          : /ENOENT|EPERM|EBUSY|EACCES|ENOSPC|ENOTDIR|EISDIR/i.test(message)
+            ? "FILE_SYSTEM_ERROR"
+            : "NETWORK_ERROR"
       );
     }
   }
@@ -482,6 +479,7 @@ async function doPull(
         `[${new Date().toISOString()}] Pull (already in sync) completed but history recording failed: ${err instanceof Error ? err.message : String(err)}`
       );
     }
+    resetScheduledFailureDedupe();
     return true;
   }
 
@@ -750,6 +748,7 @@ async function doPull(
   if (trigger === "manual" || trigger === "syncNow") {
     notifySyncQuiet(`Pulled ${applied.writtenKeys.length} file(s).`);
   }
+  resetScheduledFailureDedupe();
   return true;
 }
 

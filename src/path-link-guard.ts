@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { platformFoldsCase } from "./sync-prefixes.js";
 
 function escapesRoot(relative: string): boolean {
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
@@ -7,7 +8,7 @@ function escapesRoot(relative: string): boolean {
 
 export function normalizeForContainment(p: string): string {
   const resolved = path.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  return platformFoldsCase() ? resolved.toLowerCase() : resolved;
 }
 
 export function targetInsideOrEqual(target: string, root: string): boolean {

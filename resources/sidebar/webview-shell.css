@@ -150,6 +150,38 @@ body {
 .status-card.diverged .status-warning {
   color: #fecaca;
 }
+.setup-warning {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fecaca;
+}
+.setup-warning-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.setup-warning-detail {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.setup-warning-btn {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.setup-warning-btn:hover {
+  background: rgba(248, 113, 113, 0.18);
+}
 .conflicts-reopen {
   width: 100%;
   margin-bottom: 12px;
@@ -505,6 +537,19 @@ body {
 }
 .action-btn-span {
   grid-column: 1 / -1;
+}
+.action-btn-danger {
+  border-color: rgba(248, 113, 113, 0.25);
+}
+.action-btn-danger .codicon {
+  color: #f87171;
+}
+.action-btn-danger:hover {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.08);
+}
+.action-btn-danger:hover .codicon {
+  color: #fca5a5;
 }
 
 .shortcut-row {

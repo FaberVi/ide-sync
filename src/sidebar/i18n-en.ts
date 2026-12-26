@@ -14,6 +14,33 @@ export const EN: Record<MessageKey, string> = {
   resetToRemote: "Reset to remote",
   resetToRemoteHint:
     "Delete the local git clone, clone origin again, and replace synced {product} files with the remote",
+  syncInProgress: "A sync operation is already in progress.",
+  resetRemote: "Reset remote branch",
+  resetRemoteHint:
+    "Delete this IDE's branch on GitHub, discard the local clone and re-upload this machine's {product} files from scratch. Irreversible.",
+  resetRemoteConfirmPrompt:
+    "Type {branch} to delete that remote branch and rebuild it from this machine",
+  resetRemoteTypeMismatch: "Type exactly {branch} to continue",
+  resetRemoteConfirmDetail:
+    "This deletes branch {branch} on GitHub and discards the local clone, then uploads {n} local file(s) from this machine as a brand-new {product} branch. The previous remote backup and its history are gone for good; other machines have no {product} backup until the upload finishes. The other IDE branches are not touched.",
+  resetRemoteShadowNote:
+    "{n} divergent shadow skill file(s) will be ignored: the agent store is canonical and only its files are uploaded.",
+  resetRemoteDefaultBranchRefused:
+    "Cannot reset branch {branch}: it is the repository's default branch, which GitHub does not allow deleting. Change the default branch on GitHub first, then retry.",
+  resetRemoteIncomplete:
+    "Local file enumeration is incomplete, so the remote reset was aborted before touching GitHub. Fix the sync problems reported in the status preview (or run the shadow resolution), then retry.",
+  resetRemoteNotConfigured:
+    "Configure a GitHub repository and token first (Sync tab), then run the remote reset.",
+  resetRemoteApiFailed: "GitHub API call failed: {error}. Nothing was changed.",
+  resetRemoteDeleteFailed:
+    "Could not delete remote branch {branch}: {error}. Nothing was changed.",
+  resetRemoteRecreateFailed:
+    "Branch {branch} was deleted but could not be recreated empty: {error}. Run the remote reset again — it skips the deletion and recreates the branch.",
+  resetRemotePushFailed:
+    "The remote branch was deleted and recreated empty, but the upload from this machine failed. Your local files are untouched: run Push Now to upload them.",
+  resetRemoteDone:
+    "Remote branch {branch} rebuilt from this machine ({n} file(s) uploaded).",
+  resetRemoteFailed: "Remote branch reset failed: {error}",
   openSyncClone: "Open clone",
   openSyncCloneHint: "Reveal the local git clone in the file manager to inspect or fix it by hand",
   syncNowHint:
@@ -170,11 +197,63 @@ export const EN: Record<MessageKey, string> = {
   statusPreviewCountsLabel: "Change counts",
   statusPreviewCountModified: "{n} changed",
   statusPreviewCountAdded: "{n} local only",
-  statusPreviewCountRemoved: "{n} missing locally",
+  statusPreviewCountRemoved: "{n} remote only",
   statusPreviewCountIncoming: "{n} incoming",
+  previewUnavailable: "Preview unavailable",
+  previewNotConfigured:
+    "repository not configured: set the destination and token in Settings",
+  previewTokenMissing: "GitHub token missing: add the token in Settings",
+  syncNotConfiguredTitle: "Repository not configured",
+  syncNotConfiguredDetail:
+    "Without a destination in Settings, IDE Sync cannot reach the remote. The values shown here (repository, counts, history) come from the last known state and may not reflect the real remote.",
+  syncTokenMissingTitle: "GitHub token missing",
+  syncTokenMissingDetail:
+    "The destination is configured but no token is stored: probes and sync cannot run. The values shown here may not reflect the real remote.",
+  setupOpenSettings: "Open Settings",
+  syncProbeFailedTitle: "Remote unreachable",
+  syncProbeFailedDetail:
+    "The last remote check failed (network, authentication, or an invalid token): the values shown may not reflect the real remote. Check the log in Output → IDE Sync.",
+  previewProbeFailed:
+    "remote check failed: data may not reflect the real remote (see the IDE Sync log)",
+  previewHashFailures: "{n} local file(s) could not be hashed",
+  previewSkippedPaths: "{n} path(s) were skipped during enumeration",
+  previewCloneDegraded:
+    "the clone copy is degraded (manifest unreadable or unindexable)",
+  previewCloneUnreadable: "{n} clone file(s) could not be read",
+  previewCloneMissingEntry:
+    "{n} clone file(s) have no usable manifest entry",
+  previewOversizedBlocked: "{n} oversized local file(s) have a remote copy",
+  previewAbsentRoots: "local roots are missing for: {prefixes}",
+  previewShadowBlocked:
+    "{n} shadow skill file(s) held by the remote diverge from the agent store and would block Push",
+  previewShadowResolveHint:
+    "Remove them with the \"Remove divergent shadow copies\" button in this panel (or the \"IDE Sync: Resolve Divergent Shadow Skills\" command)",
+  statusPreviewResolveShadow: "Remove divergent shadow copies",
+  statusPreviewResolveShadowHint:
+    "Delete, after confirmation, the shadow skill files that diverge from the agent store",
+  shadowResolveConfirmTitle: "Remove the divergent shadow copies?",
+  shadowResolveConfirmDetail:
+    "{n} file(s) in ~/.cursor/skills diverge from the agent store (the active canonical skills source), and the store holds its own copy of each: only the shadow copies will be deleted. The agent-store copies stay untouched.",
+  shadowResolveConfirmDetailPartial:
+    "{n} file(s) in ~/.cursor/skills diverge from the agent store (the active canonical skills source), and the store holds its own copy of each: only those shadow copies will be deleted. {m} other file(s) exist only in the shadow copy and the remote (no agent-store copy): they will NOT be removed — run Pull first to import them into the agent store, then resolve again.",
+  shadowResolvePullFirst:
+    "{n} shadow skill file(s) exist only in ~/.cursor/skills and the remote copy (the agent store has no copy), so nothing was removed for them: run Pull first to import them into the agent store, then resolve the shadow divergence again.",
+  shadowResolveConfirmOk: "Delete divergent copies",
+  shadowResolveDone: "{n} divergent shadow copies removed.",
+  shadowResolveNone: "No divergence between the shadow copy and the agent store.",
+  shadowResolveFailed:
+    "{n} shadow file(s) could not be removed (locked or inaccessible). Close open files and retry.",
+  shadowResolveUnavailable:
+    "Shadow copy resolution is available only while the agent store is the canonical skills source.",
+  pushShadowRefused:
+    "Push refused: {n} skill file(s) differ between ~/.cursor/skills and the agent store (the active skills location) and still exist in the remote copy ({examples}). Move the wanted content into the agent store skills folder (or turn off \"Sync Skills for Cloud Agents\" and pull first), then push again.",
+  pushShadowResolveHint:
+    "Alternatively remove the divergent copies with the \"IDE Sync: Resolve Divergent Shadow Skills\" command.",
   fileChangeAdded: "Local only",
   fileChangeModified: "Changed",
-  fileChangeRemoved: "Missing locally",
+  fileChangeRemoved: "Remote only",
+  fileChangeRemovedHint:
+    "Present in the remote copy but not on this machine: Push deletes it remotely, Pull restores it locally",
   historyActionCreated: "Added",
   historyActionUpdated: "Updated",
   historyActionDeleted: "Deleted",

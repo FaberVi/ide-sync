@@ -59,13 +59,31 @@ export function hostSyncBranch(appName?: string): string {
     case "cursor":
       return HOST_BRANCH_GROK_BUILD;
     case "unsupported":
-      // Callers guard unsupported hosts before syncing; keep the historic
-      // default so status/read paths stay total.
-      return HOST_BRANCH_GROK_BUILD;
+      // Fail closed like activeManifestHost: an unsupported host owns
+      // no fleet branch, so `grok-build` must never read as its own
+      // branch (two opposite verdicts in one module). The default
+      // branch is the only safe answer here.
+      return DEFAULT_REPO_BRANCH;
     default: {
       const exhaustive: never = host;
       throw new Error(`Unknown sync host kind: ${String(exhaustive)}`);
     }
+  }
+}
+
+/** Manifest `host` value for the active IDE (fresh manifests only). */
+export function activeManifestHost(
+  appName?: string
+): "grokbuild" | "devin" | "antigravity" | undefined {
+  switch (detectSyncHost(appName ?? vscode.env.appName)) {
+    case "devin":
+      return "devin";
+    case "antigravity":
+      return "antigravity";
+    case "cursor":
+      return "grokbuild";
+    default:
+      return undefined;
   }
 }
 
@@ -118,6 +136,17 @@ export function normalizeMigratedFor(
   return trimmed.toLowerCase();
 }
 
+/**
+ * ASCII-only case fold for branch-name comparisons. Unicode
+ * `toLowerCase()` maps e.g. `İ` (U+0130) to `i̇`, letting a
+ * hand-edited `MA\u0130N` slip past the main/fleet guards and fork
+ * the sync onto a lookalike branch (which then collides under
+ * NTFS folding). GitHub branch names here are ASCII vocabulary.
+ */
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
 export function effectiveSyncBranch(
   settings: DestinationSettings,
   migratedFor: string | undefined,
@@ -133,7 +162,90 @@ export function effectiveSyncBranch(
     warnUnsafeBranchOnce(saved);
     return DEFAULT_REPO_BRANCH;
   }
+  // A hand-edited destination.branch pointing at another IDE's fleet branch
+  // must never be trusted pre-migration: the manifest guard alone cannot
+  // stop a push onto an empty/hostless foreign branch, which would then
+  // block the real owner. Fall back to the default branch (the migration
+  // path splitting main into host branches remains available from there).
+  const ownBranch = hostSyncBranch(appName);
+  // Case variants count too (`Devin`, `GROK-BUILD`): isSafeSyncBranchName
+  // accepts uppercase, and a lookalike branch would fragment the fleet
+  // layout while skipping migration entirely.
+  if (
+    saved !== ownBranch &&
+    (ALL_HOST_BRANCHES as readonly string[]).includes(asciiLower(saved))
+  ) {
+    warnForeignFleetBranchOnce(saved, ownBranch);
+    return DEFAULT_REPO_BRANCH;
+  }
+  // Case variants of the default branch (`Main`, `MAIN`) are a
+  // DIFFERENT branch on case-sensitive remotes: trusting the spelling
+  // would silently fork the sync onto a lookalike branch no other
+  // machine reads. Only the exact default spelling is trusted.
+  if (
+    asciiLower(saved) === DEFAULT_REPO_BRANCH &&
+    saved !== DEFAULT_REPO_BRANCH
+  ) {
+    warnCaseVariantBranchOnce(saved);
+    return DEFAULT_REPO_BRANCH;
+  }
   return saved;
+}
+
+/**
+ * Bounded warn-once: each set caps at 32 keys with LRU eviction of
+ * the single oldest key (never a wholesale clear a settings-churn
+ * cycle could turn into unbounded re-warnings), and a key is only
+ * recorded after its log line actually landed — a failed log must
+ * not permanently silence that value for the session.
+ */
+const WARN_ONCE_CAP = 32;
+
+function warnBranchOnce(
+  warned: Set<string>,
+  key: string,
+  logLine: () => string
+): void {
+  if (warned.has(key)) {
+    return;
+  }
+  void import("../diagnostics.js")
+    .then(({ getLogger }) => {
+      getLogger().appendLine(logLine());
+      if (!warned.has(key)) {
+        if (warned.size >= WARN_ONCE_CAP) {
+          const oldest = warned.values().next().value;
+          if (oldest !== undefined) {
+            warned.delete(oldest);
+          }
+        }
+        warned.add(key);
+      }
+    })
+    .catch(() => undefined);
+}
+
+function sanitizeBranchForLog(branch: string): string {
+  return branch.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 80);
+}
+
+const warnedForeignBranches = new Set<string>();
+
+function warnForeignFleetBranchOnce(saved: string, ownBranch: string): void {
+  warnBranchOnce(
+    warnedForeignBranches,
+    `${asciiLower(saved)}->${ownBranch}`,
+    () =>
+      `[${new Date().toISOString()}] destination.branch "${sanitizeBranchForLog(saved)}" is another IDE's sync branch; using ${DEFAULT_REPO_BRANCH} instead of ${saved}. Fix destination.branch in settings.`
+  );
+}
+
+const warnedCaseVariantBranches = new Set<string>();
+
+function warnCaseVariantBranchOnce(saved: string): void {
+  warnBranchOnce(warnedCaseVariantBranches, saved.toLowerCase(), () =>
+    `[${new Date().toISOString()}] destination.branch "${sanitizeBranchForLog(saved)}" differs only by case from the default branch "${DEFAULT_REPO_BRANCH}"; using ${DEFAULT_REPO_BRANCH} instead. Fix destination.branch in settings.`
+  );
 }
 
 /**
@@ -142,35 +254,40 @@ export function effectiveSyncBranch(
  * corrupt refs. Anything unsafe falls back to the default branch.
  */
 export function isSafeSyncBranchName(branch: string): boolean {
-  return (
-    branch.length > 0 &&
-    branch.length <= 255 &&
-    !branch.startsWith("-") &&
-    !branch.startsWith("/") &&
-    !branch.endsWith("/") &&
-    !branch.endsWith(".") &&
-    !branch.endsWith(".lock") &&
-    !branch.includes("..") &&
-    !branch.includes("//") &&
-    !/[\s\u0000-\u001f\u007f~^:?*[\\]/.test(branch)
-  );
+  if (
+    branch.length === 0 ||
+    branch.length > 255 ||
+    branch.startsWith("-") ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.endsWith(".lock") ||
+    branch.includes("..") ||
+    branch.includes("//") ||
+    branch === "@" ||
+    branch.includes("@{") ||
+    /[\s\u0000-\u001f\u007f~^:?*[\\]/.test(branch)
+  ) {
+    return false;
+  }
+  // git check-ref-format, per component: no empty component, no
+  // leading dot, no trailing `.lock` (a non-final `a/.lock/b` is
+  // just as illegal as a final one).
+  return branch
+    .split("/")
+    .every(
+      (seg) =>
+        seg.length > 0 && !seg.startsWith(".") && !seg.endsWith(".lock")
+    );
 }
 
 const warnedUnsafeBranches = new Set<string>();
 
 /** One-time-per-value warning when an unsafe branch falls back to the default. */
 function warnUnsafeBranchOnce(branch: string): void {
-  if (warnedUnsafeBranches.has(branch)) {
-    return;
-  }
-  warnedUnsafeBranches.add(branch);
-  void import("../diagnostics.js")
-    .then(({ getLogger }) => {
-      getLogger().appendLine(
-        `[${new Date().toISOString()}] destination.branch "${branch.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 80)}" is not a safe git branch name; using ${DEFAULT_REPO_BRANCH} instead. Fix destination.branch in settings.`
-      );
-    })
-    .catch(() => undefined);
+  warnBranchOnce(warnedUnsafeBranches, branch, () =>
+    `[${new Date().toISOString()}] destination.branch "${sanitizeBranchForLog(branch)}" is not a safe git branch name; using ${DEFAULT_REPO_BRANCH} instead. Fix destination.branch in settings.`
+  );
 }
 
 export function readDestinationSettings(): DestinationSettings {
@@ -180,10 +297,37 @@ export function readDestinationSettings(): DestinationSettings {
   if (!isSafeSyncBranchName(rawBranch)) {
     warnUnsafeBranchOnce(rawBranch);
   }
+  // Case-variant default branch: normalize here too, since settings
+  // branch feeds identity resolution on paths that never consult
+  // effectiveSyncBranch.
+  const isCaseVariantDefault =
+    asciiLower(rawBranch) === DEFAULT_REPO_BRANCH &&
+    rawBranch !== DEFAULT_REPO_BRANCH;
+  if (isCaseVariantDefault) {
+    warnCaseVariantBranchOnce(rawBranch);
+  }
+  // Fleet guard at READ time too (same rule as effectiveSyncBranch):
+  // a foreign-host branch or a case variant of any fleet branch —
+  // including this host's own (`DEVIN` on Devin) — must not survive
+  // into persisted state via consumers that read settings.branch
+  // verbatim (e.g. migration rollback), where it would resurrect
+  // the foreign branch as this host's destination.
+  const ownBranch = hostSyncBranch();
+  const isForeignFleetBranch =
+    rawBranch !== ownBranch &&
+    (ALL_HOST_BRANCHES as readonly string[]).includes(asciiLower(rawBranch));
+  if (isForeignFleetBranch) {
+    warnForeignFleetBranchOnce(rawBranch, ownBranch);
+  }
   return {
     type: "repo",
     repo: (readSyncSetting<string>("destination.repo") ?? "").trim(),
-    branch: isSafeSyncBranchName(rawBranch) ? rawBranch : DEFAULT_REPO_BRANCH,
+    branch:
+      isSafeSyncBranchName(rawBranch) &&
+      !isCaseVariantDefault &&
+      !isForeignFleetBranch
+        ? rawBranch
+        : DEFAULT_REPO_BRANCH,
     // Every host branch publishes the same `ide-sync/` folder. A leftover
     // destination.path only matters as a legacy folder to read once.
     path: DEFAULT_REPO_BASE_PATH,
@@ -312,9 +456,27 @@ export async function persistDestinationSettings(
   }
   if (patch.branch !== undefined) {
     const rawBranch = patch.branch.trim() || DEFAULT_REPO_BRANCH;
-    // Persist only ref-safe names: anything else would read back as the
-    // default branch while settings.json shows a different name.
-    const branch = isSafeSyncBranchName(rawBranch) ? rawBranch : current.branch;
+    // Persist only ref-safe names, canonicalizing like the readers:
+    // a case-variant of `main` persists as `main`; a foreign-host
+    // branch (or a case variant of any fleet branch, including this
+    // host's own) is never written — the writer must not recreate
+    // the exact values read/effective then neutralize per read.
+    let branch = current.branch;
+    if (isSafeSyncBranchName(rawBranch)) {
+      const ownBranch = hostSyncBranch();
+      if (asciiLower(rawBranch) === DEFAULT_REPO_BRANCH) {
+        branch = DEFAULT_REPO_BRANCH;
+      } else if (
+        rawBranch !== ownBranch &&
+        (ALL_HOST_BRANCHES as readonly string[]).includes(
+          asciiLower(rawBranch)
+        )
+      ) {
+        branch = current.branch;
+      } else {
+        branch = rawBranch;
+      }
+    }
     if (branch !== current.branch) {
       await updateSyncSetting("destination.branch", branch);
     }

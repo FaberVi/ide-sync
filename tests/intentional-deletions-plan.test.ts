@@ -167,6 +167,7 @@ describe("planCloneToCursor intentional deletions", () => {
       skillReplace: ["dot-grokbuild/skills/foo"],
       skillDeleteLocalOnly: ["dot-grokbuild/skills/foo"],
       remoteChecksums: { "dot-grokbuild/skills/foo/SKILL.md": "remote-sum" },
+      roots: { cursorUser: "/tmp/user", dotCursor: "/tmp/dot" },
     };
     const filtered = omitIntentionalDeletions(plan, ["dot-grokbuild/skills/foo/SKILL.md"]);
     expect(filtered.filesToWrite).toEqual([]);

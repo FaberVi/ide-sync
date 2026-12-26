@@ -92,6 +92,7 @@ describe("overlayPlanWithResolutions", () => {
     skillReplace: [],
     skillDeleteLocalOnly: [],
     remoteChecksums: {},
+    roots: { cursorUser: "/tmp/user", dotCursor: "/tmp/dot" },
   };
 
   it("treats skip and unknown resolutions as keepLocal (fail closed)", () => {

@@ -98,7 +98,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-import { restoreVacantSkillFoldersFromClone } from "../src/restore-vacant-skill-folders.js";
+import {
+  listVacantSkillRestoreKeys,
+  restoreVacantSkillFoldersFromClone,
+} from "../src/restore-vacant-skill-folders.js";
 import { isVacantSkillDirectory } from "../src/sync-skill-folders.js";
 import { unlinkCreatedFiles } from "../src/rollback.js";
 import {
@@ -118,6 +121,9 @@ describe("restoreVacantSkillFoldersFromClone", () => {
     linkGate.epermOnce = false;
     linkGate.failWxFor = "";
     linkGate.failUnlinkFor = "";
+    readFailGate.failSuffix = "";
+    abortGate.calls = 0;
+    abortGate.failAfter = -1;
     commitSyncFileJournal();
     if (tmp) {
       await fs.rm(tmp, { recursive: true, force: true });
@@ -159,6 +165,39 @@ describe("restoreVacantSkillFoldersFromClone", () => {
       "analyze\n"
     );
     await expect(fs.access(path.join(dotCursor, "skills", "gone", "SKILL.md"))).rejects.toThrow();
+    expect(await isVacantSkillDirectory(vacant)).toBe(false);
+  });
+
+  it("fails the restore when the rollback unlink itself fails (no partial folder published)", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-rb-"));
+    const dotCursor = path.join(tmp, "dot");
+    const clone = path.join(tmp, "clone");
+    const basePath = "sync-data";
+    const vacant = path.join(dotCursor, "skills", "rollback-skill");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "rollback-skill");
+    await fs.mkdir(vacant, { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "a.md"), "a\n");
+    await fs.writeFile(path.join(present, "z.md"), "z\n");
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+    });
+    // Second file's clone read fails -> folder rollback unlinks the first
+    // file; make that unlink fail too. The restore must surface the
+    // incomplete rollback instead of returning normally and letting the
+    // next push publish the partial folder.
+    readFailGate.failSuffix = "/z.md";
+    linkGate.failUnlinkFor = "a.md";
+    await expect(
+      restoreVacantSkillFoldersFromClone({ clonePath: clone, basePath })
+    ).rejects.toThrow(/rollback incomplete/);
+    readFailGate.failSuffix = "";
+    // The failed unlink leaves a.md on disk: the folder is no longer
+    // vacant, so a later push cannot publish the partial restore as a
+    // deletion. (The journal itself is consumed by the rollback before
+    // this throw, so trackability is not observable from here.)
+    await expect(fs.access(path.join(vacant, "a.md"))).resolves.toBeUndefined();
     expect(await isVacantSkillDirectory(vacant)).toBe(false);
   });
 
@@ -544,5 +583,135 @@ describe("restoreVacantSkillFoldersFromClone on Devin dot-agents", () => {
 
     expect(restored).toEqual(["dot-agents/skills/unity-cli/SKILL.md"]);
     expect(await fs.readFile(path.join(vacant, "SKILL.md"), "utf8")).toBe("# unity\n");
+  });
+
+  it("refills a vacant agent-store folder and leaves the missing .cursor copy missing", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-store-"));
+    const dotCursor = path.join(tmp, "dot");
+    const agentStoreFiles = path.join(tmp, "store-files");
+    const clone = path.join(tmp, "clone");
+    const basePath = "ide-sync";
+    const storeVacant = path.join(agentStoreFiles, "skills", "foo");
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
+    await fs.mkdir(storeVacant, { recursive: true });
+    await fs.mkdir(path.join(dotCursor, "skills"), { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: true,
+    });
+
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+    });
+    expect(restored).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+    expect(await fs.readFile(path.join(storeVacant, "SKILL.md"), "utf8")).toBe("# foo\n");
+    await expect(
+      fs.access(path.join(dotCursor, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("listVacantSkillRestoreKeys counts only the canonical store folder when both copies are vacant", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-store-"));
+    const dotCursor = path.join(tmp, "dot");
+    const agentStoreFiles = path.join(tmp, "store-files");
+    const clone = path.join(tmp, "clone");
+    const basePath = "ide-sync";
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
+    await fs.mkdir(path.join(dotCursor, "skills", "foo"), { recursive: true });
+    await fs.mkdir(path.join(agentStoreFiles, "skills", "foo"), { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: true,
+    });
+
+    expect(
+      await listVacantSkillRestoreKeys({ clonePath: clone, basePath })
+    ).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+    // Listing is read-only: neither vacant shell gains files.
+    await expect(
+      fs.access(path.join(agentStoreFiles, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+    await expect(
+      fs.access(path.join(dotCursor, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("restoreVacantSkillFoldersFromClone refills only the canonical copy when both are vacant", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-store-"));
+    const dotCursor = path.join(tmp, "dot");
+    const agentStoreFiles = path.join(tmp, "store-files");
+    const clone = path.join(tmp, "clone");
+    const basePath = "ide-sync";
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
+    await fs.mkdir(path.join(dotCursor, "skills", "foo"), { recursive: true });
+    await fs.mkdir(path.join(agentStoreFiles, "skills", "foo"), { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: true,
+    });
+
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+    });
+    expect(restored).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+    expect(
+      await fs.readFile(
+        path.join(agentStoreFiles, "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("# foo\n");
+    // The non-canonical shadow shell stays vacant and untouched.
+    await expect(
+      fs.access(path.join(dotCursor, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("refills only the ~/.cursor copy when roots explicitly mark the store non-canonical", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-vacant-dot-"));
+    const dotCursor = path.join(tmp, "dot");
+    const agentStoreFiles = path.join(tmp, "store-files");
+    const clone = path.join(tmp, "clone");
+    const basePath = "ide-sync";
+    const present = path.join(clone, basePath, "dot-grokbuild", "skills", "foo");
+    await fs.mkdir(path.join(dotCursor, "skills", "foo"), { recursive: true });
+    await fs.mkdir(path.join(agentStoreFiles, "skills", "foo"), { recursive: true });
+    await fs.mkdir(present, { recursive: true });
+    await fs.writeFile(path.join(present, "SKILL.md"), "# foo\n");
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue({
+      cursorUser: path.join(tmp, "user"),
+      dotCursor,
+      agentStoreFiles,
+      agentStoreSkillsCanonical: false,
+    });
+
+    const restored = await restoreVacantSkillFoldersFromClone({
+      clonePath: clone,
+      basePath,
+    });
+    expect(restored).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+    expect(
+      await fs.readFile(
+        path.join(dotCursor, "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("# foo\n");
+    // The store copy is not the skills source here: stays vacant.
+    await expect(
+      fs.access(path.join(agentStoreFiles, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
   });
 });

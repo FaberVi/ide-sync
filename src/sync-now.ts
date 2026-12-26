@@ -3,6 +3,7 @@ import { executePush, stageDeletionsAndRebase } from "./push.js";
 import { executePull } from "./pull.js";
 import {
   clearStagedAbortMarker,
+  divergedMessage,
   persistStagedAbortMarker,
   pushClone,
   replayStagedAbortMarkerIfNeeded,
@@ -179,10 +180,12 @@ export async function executeSyncNow(
           break;
         }
         if (followUp.action === "error") {
-          const errorMessage = `Sync failed: ${followUp.reason}`;
+          const displayReason =
+            followUp.reason === "diverged" ? divergedMessage() : followUp.reason;
+          const errorMessage = `Sync failed: ${displayReason}`;
           void showSyncFailureWithDebug(
             context,
-            buildSyncDebugFailure("syncNow", "manual", followUp.reason, {
+            buildSyncDebugFailure("syncNow", "manual", displayReason, {
               category: followUp.reason,
             }),
             { title: errorMessage }
@@ -198,10 +201,12 @@ export async function executeSyncNow(
         progress.complete(await executePush(context, { skipLock: true, trigger: "syncNow" }));
         break;
       case "error": {
-        const errorMessage = `Sync failed: ${result.reason}`;
+        const displayReason =
+          result.reason === "diverged" ? divergedMessage() : result.reason;
+        const errorMessage = `Sync failed: ${displayReason}`;
         void showSyncFailureWithDebug(
           context,
-          buildSyncDebugFailure("syncNow", "manual", result.reason, {
+          buildSyncDebugFailure("syncNow", "manual", displayReason, {
             category: result.reason,
           }),
           { title: errorMessage }

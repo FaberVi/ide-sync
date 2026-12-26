@@ -4,13 +4,54 @@ import * as os from "node:os";
 import * as vscode from "vscode";
 import { minimatch } from "minimatch";
 import { readSyncSetting } from "./ide-config.js";
-import { stripSyncKeyPrefixForClassification } from "./sync-prefixes.js";
+import {
+  hasMalformedSyncKeySegment,
+  isSkillArtifactSegment,
+  platformFoldsCase,
+  stripSyncKeyPrefixForClassification,
+  win32TrimSegment,
+} from "./sync-prefixes.js";
+export { isSkillArtifactSegment, win32TrimSegment };
+import { canonicalizeSyncKeyCase } from "./sync-key-canon.js";
 import { isSensitiveSyncFileName } from "./scoped-sync-enumeration.js";
+import { isUsableHomePath } from "./home-path.js";
+import {
+  agentStoreBasePath,
+  agentStoreCanonicalUnresolved,
+  agentStoreFilesRootHasSkills,
+  agentStoreIsCanonicalSkillsRoot,
+  agentStoreLooseShadowAmbiguous,
+  resolveAgentStoreScan,
+} from "./agent-store.js";
+import { computeChecksum } from "./packaging.js";
+import {
+  excludeJsonKeysForSyncKey,
+  stripExcludedJsonKeys,
+} from "./json-key-filter.js";
 import type { SyncFileEntry } from "./types.js";
 
 export interface SyncRoots {
   cursorUser: string;
   dotCursor: string;
+  /**
+   * Personal agent store `files/` root (skills under `skills/`), when the
+   * store could be identified unambiguously. It is the canonical skills
+   * source only while `agentStoreSkillsCanonical` holds (store mounted
+   * with skills — the observable equivalent of Cursor's "Sync Skills for
+   * Cloud Agents" being on); otherwise `~/.cursor/skills` is canonical
+   * and the store is ignored entirely. Exactly one root is ever read or
+   * written for `skills/**` keys.
+   */
+  agentStoreFiles?: string;
+  /** True when the agent store above is the canonical skills source. */
+  agentStoreSkillsCanonical?: boolean;
+  /**
+   * True when a personal-named agent store exists but was rejected for
+   * link-shaped components (see personalAgentStoreBaseBlocked):
+   * enumeration then reports incomplete instead of falling back to the
+   * shadow `~/.cursor/skills` copy.
+   */
+  agentStoreBlocked?: boolean;
 }
 
 const DENYLIST_DIRS = [
@@ -44,25 +85,20 @@ const DENYLIST_GLOBS = [
 /** Path segments that must never be synced (matched anywhere in the relative path). */
 const DENYLIST_PATH_SEGMENTS = ["__pycache__", "node_modules", ".git"];
 
-/** skill-creator / skill-forge backup folder names (matched as path segments). */
-const SKILL_BACKUP_SEGMENT_RE = /^skill-.+-backup$/;
-
 const MAX_SYNC_VSIX_BYTES = 50 * 1024 * 1024;
 
-/** True for skill-creator snapshot/backup directory names. */
-export function isSkillArtifactSegment(name: string): boolean {
-  return (
-    name === "skill-snapshot" ||
-    name.startsWith("skill-snapshot-") ||
-    SKILL_BACKUP_SEGMENT_RE.test(name)
-  );
-}
+// `isSkillArtifactSegment` is defined in sync-prefixes.ts (shared
+// with the agent-store probes without an import cycle) and
+// re-exported above for existing importers.
 
 function isSkillCreatorActivitySegment(name: string): boolean {
+  // Case-fold only where the filesystem does: on Linux `Outputs/` or
+  // `Iteration-1/` under a `-workspace` folder are legitimate names.
+  const checked = platformFoldsCase() ? name.toLowerCase() : name;
   return (
-    name.startsWith("iteration-") ||
-    name.startsWith("eval-") ||
-    name === "outputs"
+    checked.startsWith("iteration-") ||
+    checked.startsWith("eval-") ||
+    checked === "outputs"
   );
 }
 
@@ -77,7 +113,8 @@ function isSkillCreatorActivitySegment(name: string): boolean {
  */
 export function isSkillSyncArtifact(relativePath: string): boolean {
   const parts = relativePath.split("/").filter(Boolean);
-  if (parts[0] !== "skills" || parts.length < 2) {
+  const head = platformFoldsCase() ? parts[0]?.toLowerCase() : parts[0];
+  if (head !== "skills" || parts.length < 2) {
     return false;
   }
 
@@ -119,7 +156,11 @@ export function isExcludedSyncKey(
     excludeGlobs ??
     readSyncSetting<string[]>("excludeGlobs") ??
     [];
-  return globs.some((g) => minimatch(rel, g));
+  // Mirror the enumeration matchers exactly (dot segments and win32 nocase),
+  // so a glob excludes the same keys at push enumeration and at pull restore.
+  return globs.some((g) =>
+    minimatch(rel, g, { dot: true, nocase: platformFoldsCase() })
+  );
 }
 
 /** Sync keys under `dot-cursor/skills/` that are skill-creator artifacts. */
@@ -131,28 +172,7 @@ export function listSkillArtifactSyncKeys(
   );
 }
 
-/** One home/env validation for every source (env vars, homedir(),
- * userInfo()): platform-absolute, and on win32 drive-absolute or UNC
- * (`\\host\share` or `//host/share`) — never a drive-less rooted path,
- * which path.join would resolve against the current drive. */
-export function isUsableHomePath(
-  v: string | undefined,
-  platform: NodeJS.Platform = process.platform
-): v is string {
-  if (!v) {
-    return false;
-  }
-  const platPath = platform === "win32" ? path.win32 : path.posix;
-  if (!platPath.isAbsolute(v)) {
-    return false;
-  }
-  if (platform !== "win32") {
-    return true;
-  }
-  return (
-    /^[A-Za-z]:[\\/]/.test(v) || v.startsWith("\\\\") || /^\/\/[^/]/.test(v)
-  );
-}
+export { isUsableHomePath } from "./home-path.js";
 
 export function resolveSyncRoots(
   platform: NodeJS.Platform = process.platform
@@ -182,27 +202,76 @@ export function resolveSyncRoots(
     }
     throw new Error("Cannot determine an absolute home directory for IDE Sync layouts");
   };
+  // One atomic scan: blocked and the files root come from the same
+  // filesystem instant (splitting them across scans let a swapped
+  // component produce a stale blocked=false + no-root snapshot).
+  // Blocked propagates even when a valid root was also found (one
+  // valid candidate plus a link-shaped candidate is ambiguous: the
+  // valid root must not silently win). A blocked verdict suppresses
+  // the store root in the snapshot entirely: consumers must never see
+  // a usable root next to the blocked flag.
+  const scan = resolveAgentStoreScan(platform);
+  let agentStoreBlocked = scan.blocked;
+  let storeFiles = agentStoreBlocked ? undefined : scan.filesRoot;
+  // Folder-aware canonical verdict (see agentStoreIsCanonicalSkillsRoot):
+  // a store holding only loose files does not displace real skill
+  // folders under ~/.cursor/skills. When BOTH sides hold countable
+  // content (store loose files, shadow folders) neither source can
+  // win wholesale: mark blocked so skills fail closed instead of
+  // mirror-deleting the losing side's remote keys.
+  const applyAmbiguity = (dotCursor: string): void => {
+    if (
+      storeFiles &&
+      agentStoreLooseShadowAmbiguous(storeFiles, dotCursor)
+    ) {
+      agentStoreBlocked = true;
+      storeFiles = undefined;
+    }
+  };
+  const canonicalFor = (dotCursor: string): boolean | undefined =>
+    storeFiles
+      ? agentStoreIsCanonicalSkillsRoot({
+          dotCursor,
+          agentStoreFiles: storeFiles,
+          agentStoreBlocked,
+        })
+      : undefined;
   if (platform === "win32") {
     const appData = envAbs(process.env["APPDATA"]) || platPath.join(homeFallback(), "AppData", "Roaming");
     const userProfile = envAbs(process.env["USERPROFILE"]) || homeFallback();
+    const dotCursor = platPath.join(userProfile, ".cursor");
+    applyAmbiguity(dotCursor);
     return {
       cursorUser: platPath.join(appData, "Cursor", "User"),
-      dotCursor: platPath.join(userProfile, ".cursor"),
+      dotCursor,
+      agentStoreFiles: storeFiles,
+      agentStoreSkillsCanonical: canonicalFor(dotCursor),
+      agentStoreBlocked,
     };
   }
 
   if (platform === "darwin") {
     const home = homeFallback();
+    const dotCursor = platPath.join(home, ".cursor");
+    applyAmbiguity(dotCursor);
     return {
       cursorUser: platPath.join(home, "Library", "Application Support", "Cursor", "User"),
-      dotCursor: platPath.join(home, ".cursor"),
+      dotCursor,
+      agentStoreFiles: storeFiles,
+      agentStoreSkillsCanonical: canonicalFor(dotCursor),
+      agentStoreBlocked,
     };
   }
 
   const configHome = envAbs(process.env["XDG_CONFIG_HOME"]) || platPath.join(homeFallback(), ".config");
+  const dotCursor = platPath.join(homeFallback(), ".cursor");
+  applyAmbiguity(dotCursor);
   return {
     cursorUser: platPath.join(configHome, "Cursor", "User"),
-    dotCursor: platPath.join(homeFallback(), ".cursor"),
+    dotCursor,
+    agentStoreFiles: storeFiles,
+    agentStoreSkillsCanonical: canonicalFor(dotCursor),
+    agentStoreBlocked,
   };
 }
 
@@ -210,17 +279,23 @@ export function isMcpSyncEnabled(): boolean {
   return readSyncSetting<boolean>("mcp.syncEnabled") ?? true;
 }
 
-/** Root-only MCP config files (`dot-cursor/mcp.json` and `cursor-user/mcp.json`). */
+/**
+ * Root-only MCP config files (`dot-cursor/mcp.json` and `cursor-user/mcp.json`).
+ * Case-insensitive: win32 enumeration matches globs nocase and preserves
+ * on-disk case, so a pushed `MCP.JSON` key must still read as an MCP key
+ * (toggle-off preservation) on every machine.
+ */
 export function isMcpSyncKey(syncKey: string): boolean {
+  const key = syncKey.toLowerCase();
   return (
-    syncKey === "dot-grokbuild/mcp.json" ||
-    syncKey === "grokbuild-user/mcp.json" ||
-    syncKey === "dot-cursor/mcp.json" ||
-    syncKey === "cursor-user/mcp.json" ||
-    syncKey === "devin-agent/mcp_config.json" ||
-    syncKey === "codeium-legacy/mcp_config.json" ||
-    syncKey === "codeium-legacy/windsurf/mcp_config.json" ||
-    syncKey === "dot-gemini/mcp_config.json"
+    key === "dot-grokbuild/mcp.json" ||
+    key === "grokbuild-user/mcp.json" ||
+    key === "dot-cursor/mcp.json" ||
+    key === "cursor-user/mcp.json" ||
+    key === "devin-agent/mcp_config.json" ||
+    key === "codeium-legacy/mcp_config.json" ||
+    key === "codeium-legacy/windsurf/mcp_config.json" ||
+    key === "dot-gemini/mcp_config.json"
   );
 }
 
@@ -256,12 +331,93 @@ export interface SyncEnumerationResult {
    * oversized file must not brick bootstrap pushes).
    */
   oversizedPaths?: string[];
+  /**
+   * `dot-grokbuild/skills/**` keys present in the NON-canonical
+   * `~/.cursor/skills` copy (while the agent store is canonical) whose
+   * canonical-store counterpart is missing or has different stripped
+   * content. Identical shadow copies are not listed. Push refuses when
+   * the clone holds any of these keys, because mirror-deletion would
+   * otherwise publish their loss; the files themselves are never read
+   * as sync entries, written, or deleted by sync.
+   */
+  shadowedSkillKeys?: string[];
 }
 
 export async function enumerateSyncFiles(
   roots?: SyncRoots
 ): Promise<SyncFileEntry[]> {
   return (await enumerateSyncFilesWithCompleteness(roots)).entries;
+}
+
+async function strippedEntryChecksum(entry: SyncFileEntry): Promise<string | undefined> {
+  try {
+    const buf = await fs.readFile(entry.absolutePath);
+    return computeChecksum(
+      stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Keys whose non-canonical `~/.cursor/skills` copy diverges from the
+ * canonical agent-store copy (missing there, unreadable, or a different
+ * stripped checksum). Identical shadow copies are harmless leftovers of
+ * the pre-migration layout and are not reported.
+ */
+async function divergentShadowedSkillKeys(
+  shadow: readonly SyncFileEntry[],
+  canonical: readonly SyncFileEntry[]
+): Promise<string[]> {
+  // Enumeration on case-folding platforms preserves on-disk case, so
+  // a shadow key may differ only by case from its canonical twin.
+  const foldKey = (key: string): string =>
+    platformFoldsCase() ? key.toLowerCase() : key;
+  const canonicalByKey = new Map(
+    canonical.map((entry) => [foldKey(entry.relativeSyncKey), entry])
+  );
+  const divergent: string[] = [];
+  for (const shadowEntry of shadow) {
+    const canonicalEntry = canonicalByKey.get(foldKey(shadowEntry.relativeSyncKey));
+    if (!canonicalEntry) {
+      divergent.push(shadowEntry.relativeSyncKey);
+      continue;
+    }
+    // Size pre-check: different sizes diverge without reading either
+    // file (the common case for stale shadow copies). Only valid when
+    // the key has no excluded JSON keys — stripping changes raw size,
+    // so strippable keys always go through the checksum comparison.
+    // Stripping can only change files that are JSON and have excluded
+    // keys configured; every other file's raw size is decisive.
+    const strippable =
+      excludeJsonKeysForSyncKey(shadowEntry.relativeSyncKey).length > 0 &&
+      /\.json$/i.test(shadowEntry.relativeSyncKey);
+    if (!strippable) {
+      let sameSize = false;
+      try {
+        const [shadowStat, canonicalStat] = await Promise.all([
+          fs.stat(shadowEntry.absolutePath),
+          fs.stat(canonicalEntry.absolutePath),
+        ]);
+        sameSize = shadowStat.size === canonicalStat.size;
+      } catch {
+        sameSize = false;
+      }
+      if (!sameSize) {
+        divergent.push(shadowEntry.relativeSyncKey);
+        continue;
+      }
+    }
+    const [shadowHash, canonicalHash] = await Promise.all([
+      strippedEntryChecksum(shadowEntry),
+      strippedEntryChecksum(canonicalEntry),
+    ]);
+    if (shadowHash === undefined || shadowHash !== canonicalHash) {
+      divergent.push(shadowEntry.relativeSyncKey);
+    }
+  }
+  return divergent;
 }
 
 export async function enumerateSyncFilesWithCompleteness(
@@ -281,6 +437,26 @@ export async function enumerateSyncFilesWithCompleteness(
   const incompleteDirs: string[] = [];
   const absentPrefixes: string[] = [];
   const oversizedPaths: string[] = [];
+  // Exactly one skills source is canonical (see agent-store.ts): when the
+  // personal agent store holds skills it replaces `~/.cursor/skills`
+  // wholesale; the shadow copy is never enumerated as sync entries.
+  const storeIsCanonical =
+    resolved.agentStoreFiles !== undefined &&
+    agentStoreIsCanonicalSkillsRoot(resolved);
+  // Hand-built roots may omit the blocked flag: the derivation in
+  // agentStoreCanonicalUnresolved (blocked base / loose-vs-shadow
+  // ambiguity) must fail closed here exactly like an explicit flag.
+  const skillsUnresolved =
+    resolved.agentStoreBlocked === true ||
+    agentStoreCanonicalUnresolved(resolved);
+  if (skillsUnresolved) {
+    // A personal store exists but is link-shaped: enumerating the
+    // shadow ~/.cursor/skills as canonical would mirror-delete the
+    // store-served skills on Push. Mark incomplete so Push refuses.
+    incompleteDirs.push(
+      `agent-store-unusable:${agentStoreBasePath() ?? resolved.dotCursor}`
+    );
+  }
 
   await collectFiles(
     resolved.cursorUser,
@@ -297,7 +473,9 @@ export async function enumerateSyncFilesWithCompleteness(
     resolved.dotCursor,
     "dot-grokbuild",
     enabledPaths,
-    excludeGlobs,
+    storeIsCanonical || skillsUnresolved
+      ? [...excludeGlobs, "skills/**"]
+      : excludeGlobs,
     maxBytes,
     entries,
     incompleteDirs,
@@ -305,11 +483,87 @@ export async function enumerateSyncFilesWithCompleteness(
     oversizedPaths
   );
 
+  let shadowedSkillKeys: string[] = [];
+  if (storeIsCanonical) {
+    // Skills only: the store root holds unrelated trees (rules, scripts,
+    // canvases, a possible root mcp.json/settings.json) that must never
+    // enter the `dot-grokbuild/` sync set through this pass.
+    const storeEntries: SyncFileEntry[] = [];
+    const storeIncomplete: string[] = [];
+    const storeAbsent: string[] = [];
+    await collectFiles(
+      resolved.agentStoreFiles!,
+      "dot-grokbuild",
+      ["skills/**"],
+      excludeGlobs,
+      maxBytes,
+      storeEntries,
+      storeIncomplete,
+      storeAbsent,
+      oversizedPaths
+    );
+    incompleteDirs.push(...storeIncomplete);
+    // A missing store root is an absent prefix like any other: Push's
+    // absent-root guard must refuse instead of mirror-deleting every
+    // skill key the clone still holds. Scope the absence to skills
+    // only: the dotCursor walk already enumerated the rest of
+    // dot-grokbuild successfully.
+    absentPrefixes.push(
+      ...storeAbsent.map((prefix) =>
+        prefix === "dot-grokbuild" ? "dot-grokbuild/skills" : prefix
+      )
+    );
+    entries.push(...storeEntries);
+
+    // The shadow `~/.cursor/skills` copy contributes no entries, but a
+    // divergent shadow key that the clone still holds would be
+    // mirror-deleted by Push: report those keys so Push can refuse.
+    const shadowEntries: SyncFileEntry[] = [];
+    const shadowIncomplete: string[] = [];
+    const shadowAbsent: string[] = [];
+    const shadowOversized: string[] = [];
+    await collectFiles(
+      resolved.dotCursor,
+      "dot-grokbuild",
+      ["skills/**"],
+      excludeGlobs,
+      maxBytes,
+      shadowEntries,
+      shadowIncomplete,
+      shadowAbsent,
+      shadowOversized
+    );
+    if (shadowIncomplete.length > 0) {
+      incompleteDirs.push(
+        `noncanonical-skills-incomplete:${path.join(resolved.dotCursor, "skills")}`
+      );
+    }
+    shadowedSkillKeys = await divergentShadowedSkillKeys(
+      shadowEntries,
+      storeEntries
+    );
+    // Oversized shadow files never reach divergentShadowedSkillKeys:
+    // surface them as divergent too, or Push mirror-deletes the remote
+    // copy of a key whose only local copy sits oversized in the shadow.
+    for (const abs of shadowOversized) {
+      const rel = path
+        .relative(resolved.dotCursor, abs)
+        .split(path.sep)
+        .join("/");
+      const key = `dot-grokbuild/${rel}`;
+      if (!shadowedSkillKeys.includes(key)) {
+        shadowedSkillKeys.push(key);
+      }
+    }
+  }
+
   return {
     entries: entries.sort((a, b) => a.relativeSyncKey.localeCompare(b.relativeSyncKey)),
     incompleteDirs,
     absentPrefixes,
     oversizedPaths,
+    shadowedSkillKeys:
+      shadowedSkillKeys.length > 0 ? shadowedSkillKeys : undefined,
   };
 }
 
@@ -344,19 +598,84 @@ async function collectFiles(
     return;
   }
 
+  // Segment-prefix test between a rel path and an include glob's static
+  // (pre-wildcard) segments, either direction: `hooks` is a prefix of
+  // `hooks/**`, `agents/sub` sits under `agents/**/*.md`'s static root.
+  const staticSegsOf = (glob: string): string[] => {
+    const segs: string[] = [];
+    for (const seg of glob.split("/")) {
+      if (/[*?[{]/.test(seg)) {
+        break;
+      }
+      segs.push(seg);
+    }
+    return segs;
+  };
+  const foldSeg = (seg: string): string =>
+    platformFoldsCase() ? seg.toLowerCase() : seg;
+  const segPrefixEitherWay = (a: string[], b: string[]): boolean => {
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i += 1) {
+      if (foldSeg(a[i]!) !== foldSeg(b[i]!)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const includeStatics = includeGlobs.map(staticSegsOf);
+  // A container counts as user-excluded only when a glob covers it
+  // ENTIRELY: the glob matches the container itself, or every
+  // remaining segment after the container prefix is `**` (a tree
+  // glob like `skills/**`). A deeper wildcard (`skills/**/*.md`)
+  // excludes only some files below — the container must stay
+  // included so a linked container still flags incomplete instead
+  // of silently mirror-deleting the non-matching remote keys.
+  const globFullyCoversContainer = (g: string, segs: string[]): boolean => {
+    if (minimatch(segs.join("/"), g, { dot: true, nocase: platformFoldsCase() })) {
+      return true;
+    }
+    const gsegs = g.split("/");
+    if (gsegs.length <= segs.length) {
+      return false;
+    }
+    for (let i = 0; i < segs.length; i += 1) {
+      const gseg = gsegs[i]!;
+      if (/[*?[{]/.test(gseg) || foldSeg(gseg) !== foldSeg(segs[i]!)) {
+        return false;
+      }
+    }
+    return gsegs.slice(segs.length).every((s) => s === "**");
+  };
+  const isIncludedContainerRel = (rel: string): boolean => {
+    // Denylisted / skill-artifact containers prune silently exactly
+    // like their real-directory equivalents; containerRel (and its
+    // incomplete flag for links) applies only to classes excluded
+    // merely for being outside the include globs.
+    if (isDenylisted(rel) || isSkillSyncArtifact(rel)) {
+      return false;
+    }
+    const segs = rel.split("/");
+    // User-excluded trees stay silently pruned, exactly like files.
+    if (excludeGlobs.some((g) => globFullyCoversContainer(g, segs))) {
+      return false;
+    }
+    return includeStatics.some((stat) => segPrefixEitherWay(stat, segs));
+  };
+
   const allFiles = await walkDirectory(
     rootDir,
     {
       rootDirs: includedRootDirectories(includeGlobs),
       rootDir,
+      isIncludedContainerRel,
       isExcludedRel: (rel: string) =>
         isDenylisted(rel) ||
         isSkillSyncArtifact(rel) ||
         !includeGlobs.some((g) =>
-          minimatch(rel, g, { dot: true, nocase: process.platform === "win32" })
+          minimatch(rel, g, { dot: true, nocase: platformFoldsCase() })
         ) ||
         excludeGlobs.some((g) =>
-          minimatch(rel, g, { dot: true, nocase: process.platform === "win32" })
+          minimatch(rel, g, { dot: true, nocase: platformFoldsCase() })
         ),
     },
     0,
@@ -369,21 +688,31 @@ async function collectFiles(
       continue;
     }
 
-    if (rel === "mcp.json" && !isMcpSyncEnabled()) {
+    if (rel.toLowerCase() === "mcp.json" && !isMcpSyncEnabled()) {
       continue;
     }
 
     const matchesInclude = includeGlobs.some((g) =>
-      minimatch(rel, g, { dot: true, nocase: process.platform === "win32" })
+      minimatch(rel, g, { dot: true, nocase: platformFoldsCase() })
     );
     if (!matchesInclude) {
       continue;
     }
 
     const matchesExclude = excludeGlobs.some((g) =>
-      minimatch(rel, g, { dot: true, nocase: process.platform === "win32" })
+      minimatch(rel, g, { dot: true, nocase: platformFoldsCase() })
     );
     if (matchesExclude) {
+      continue;
+    }
+
+    // Publish-side malformed gate: a key every read side rejects
+    // (reserved device names, illegal Win32 characters, trailing
+    // dot/space segments) must never enter the clone/manifest — on
+    // Windows the clone checkout would fail outright, elsewhere the
+    // key strands forever. Skip + incomplete so Push refuses.
+    if (rel.split("/").some(hasMalformedSyncKeySegment)) {
+      incompleteDirs.push(absPath);
       continue;
     }
 
@@ -418,20 +747,17 @@ async function collectFiles(
 
     result.push({
       absolutePath: absPath,
-      relativeSyncKey: `${prefix}/${rel}`,
+      // One canonical key spelling everywhere: structural segments are
+      // folded so a win32 `SKILLS/`/`SETTINGS.JSON` on disk publishes
+      // under the exact key every other machine plans against.
+      relativeSyncKey: canonicalizeSyncKeyCase(`${prefix}/${rel}`),
     });
   }
 }
 
-/** Win32 APIs strip trailing dots/spaces: match denylist checks on the
- * normalized name so `secret.pem.` / `api.key ` cannot smuggle secrets. */
-export function win32TrimSegment(seg: string): string {
-  return process.platform === "win32" ? seg.replace(/[. ]+$/, "") : seg;
-}
-
 function segmentInList(list: readonly string[], seg: string): boolean {
   const trimmed = win32TrimSegment(seg);
-  if (process.platform === "win32") {
+  if (platformFoldsCase()) {
     const folded = trimmed.toLowerCase();
     return list.some((item) => item.toLowerCase() === folded);
   }
@@ -486,7 +812,7 @@ function isDenylisted(relativePath: string): boolean {
 
   if (fileName) {
     for (const glob of DENYLIST_GLOBS) {
-      if (minimatch(fileName, glob, { nocase: process.platform === "win32" })) {
+      if (minimatch(fileName, glob, { nocase: platformFoldsCase() })) {
         return true;
       }
     }
@@ -556,6 +882,14 @@ interface WalkOptions {
   /** True when the root-relative posix path is outside the sync set
    * (denylisted / skill artifact / not included / user-excluded). */
   isExcludedRel?: (relPosix: string) => boolean;
+  /**
+   * True when the rel could CONTAIN included files (it is a segment
+   * prefix of an include glob's static prefix, or sits under one).
+   * A symlinked container (`hooks` -> junction) never matches a file
+   * glob itself; without this it pruned silently and enumeration
+   * reported complete while Push mirror-deleted the whole tree.
+   */
+  isIncludedContainerRel?: (relPosix: string) => boolean;
 }
 
 async function walkDirectory(
@@ -585,7 +919,7 @@ async function walkDirectory(
   const rootDirs = options?.rootDirs;
   const rootDir = options?.rootDir;
   const fold = (seg: string): string =>
-    process.platform === "win32" ? win32TrimSegment(seg).toLowerCase() : seg;
+    platformFoldsCase() ? win32TrimSegment(seg).toLowerCase() : seg;
   const rootDirPruned = (name: string): boolean => {
     if (!atRoot) {
       return false;
@@ -596,7 +930,7 @@ async function walkDirectory(
     if (rootDirs === undefined) {
       return false;
     }
-    if (process.platform === "win32") {
+    if (platformFoldsCase()) {
       const folded = fold(name);
       return ![...rootDirs].some((d) => fold(d) === folded);
     }
@@ -620,8 +954,14 @@ async function walkDirectory(
       // Classify through the same predicate collectFiles uses: a symlink
       // whose would-be key is outside the sync set (e.g. the common
       // ~/.cursor/extensions junction) is pruned silently; an included
-      // symlink (settings.json, a skills folder) flags incomplete.
-      if (!classifyExcluded(fullPath, entry.name)) {
+      // symlink (settings.json, a skills folder) flags incomplete. A
+      // symlinked CONTAINER (hooks/, skills/, agents/) never matches a
+      // file glob, so the prefix-aware container check flags it too.
+      const containerRel =
+        rootDir && options?.isIncludedContainerRel
+          ? options.isIncludedContainerRel(relOf(fullPath))
+          : false;
+      if (!classifyExcluded(fullPath, entry.name) || containerRel) {
         incompleteDirs.push(fullPath);
       }
       continue;

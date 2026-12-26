@@ -197,8 +197,12 @@ export function __setActiveTabInput(input: unknown): void {
 let mockShowErrorMessageResult: string | undefined;
 let mockShowWarningMessageResult: string | undefined;
 let mockShowInformationMessageResult: string | undefined;
+let mockShowInputBoxResult: string | undefined;
 let clipboardWriteTextImpl: (text: string) => Promise<void> = async () => {};
 export const __infoMessageCalls: string[] = [];
+export const __warningMessageCalls: string[] = [];
+export const __errorMessageCalls: string[] = [];
+export const __inputBoxCalls: Array<Record<string, unknown>> = [];
 
 export function __setShowErrorMessageResult(result: string | undefined): void {
   mockShowErrorMessageResult = result;
@@ -212,6 +216,10 @@ export function __setShowInformationMessageResult(result: string | undefined): v
   mockShowInformationMessageResult = result;
 }
 
+export function __setShowInputBoxResult(result: string | undefined): void {
+  mockShowInputBoxResult = result;
+}
+
 export function __setClipboardWriteTextImpl(
   impl: (text: string) => Promise<void>
 ): void {
@@ -222,8 +230,12 @@ export function __resetMessageMocks(): void {
   mockShowErrorMessageResult = undefined;
   mockShowWarningMessageResult = undefined;
   mockShowInformationMessageResult = undefined;
+  mockShowInputBoxResult = undefined;
   clipboardWriteTextImpl = async () => {};
   __infoMessageCalls.length = 0;
+  __warningMessageCalls.length = 0;
+  __errorMessageCalls.length = 0;
+  __inputBoxCalls.length = 0;
 }
 
 export const env = {
@@ -254,11 +266,18 @@ export const window = {
     __infoMessageCalls.push(msg);
     return mockShowInformationMessageResult;
   },
-  showWarningMessage: async (_msg: string, ..._items: string[]) =>
-    mockShowWarningMessageResult,
-  showErrorMessage: async (_msg: string, ..._items: string[]) =>
-    mockShowErrorMessageResult,
-  showInputBox: async () => undefined,
+  showWarningMessage: async (msg: string, ..._items: unknown[]) => {
+    __warningMessageCalls.push(msg);
+    return mockShowWarningMessageResult;
+  },
+  showErrorMessage: async (msg: string, ..._items: unknown[]) => {
+    __errorMessageCalls.push(msg);
+    return mockShowErrorMessageResult;
+  },
+  showInputBox: async (options?: Record<string, unknown>) => {
+    __inputBoxCalls.push(options ?? {});
+    return mockShowInputBoxResult;
+  },
   showQuickPick: async <T>(items: T[]) => items[0],
   showSaveDialog: async () => undefined,
   withProgress: async <T>(

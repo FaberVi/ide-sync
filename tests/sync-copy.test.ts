@@ -761,6 +761,7 @@ describe("sync-copy", () => {
       skillReplace: ["dot-grokbuild/skills/foo"],
       skillDeleteLocalOnly: [],
       remoteChecksums: {},
+      roots: { cursorUser: path.join(tmp, "user"), dotCursor },
     };
     const applied = await applyCloneToCursor(
       { globalStorageUri: { fsPath: storage } } as import("vscode").ExtensionContext,
@@ -801,6 +802,7 @@ describe("sync-copy", () => {
       skillReplace: ["dot-grokbuild/skills/foo"],
       skillDeleteLocalOnly: [],
       remoteChecksums: {},
+      roots: { cursorUser: path.join(tmp, "user"), dotCursor },
     };
     await expect(
       applyCloneToCursor(
@@ -833,6 +835,7 @@ describe("sync-copy", () => {
       skillReplace: [],
       skillDeleteLocalOnly: ["dot-grokbuild/skills/foo"],
       remoteChecksums: {},
+      roots: { cursorUser: path.join(tmp, "user"), dotCursor },
     };
     await applyCloneToCursor(
       { globalStorageUri: { fsPath: storage } } as import("vscode").ExtensionContext,
@@ -992,6 +995,85 @@ describe("devin windsurf MCP preservation", () => {
       )
     ).toBe(false);
   });
+
+  it("does not delete the clone antigravity mcp_config.json when MCP sync is off", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-mcp-antigravity-"));
+    const home = path.join(tmp, "home");
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Antigravity IDE");
+
+    const ideUser = path.join(
+      home,
+      "AppData",
+      "Roaming",
+      "Antigravity IDE",
+      "User"
+    );
+    await fs.mkdir(ideUser, { recursive: true });
+    await fs.writeFile(path.join(ideUser, "settings.json"), "{}");
+    await fs.mkdir(path.join(home, ".gemini", "config"), { recursive: true });
+
+    const clone = path.join(tmp, "clone");
+    const mcpAbs = path.join(
+      clone,
+      "ide-sync",
+      "dot-gemini",
+      "mcp_config.json"
+    );
+    await fs.mkdir(path.dirname(mcpAbs), { recursive: true });
+    await fs.writeFile(mcpAbs, '{"keep":true}');
+
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+    });
+
+    expect(await fs.readFile(mcpAbs, "utf8")).toBe('{"keep":true}');
+  });
+
+  it("does not plan pulling the antigravity mcp_config.json when MCP sync is off", async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-mcp-antigravity-pull-"));
+    const home = path.join(tmp, "home");
+    process.env.USERPROFILE = home;
+    process.env.HOME = home;
+    process.env.APPDATA = path.join(home, "AppData", "Roaming");
+    __setAppName("Antigravity IDE");
+
+    const clone = path.join(tmp, "clone");
+    const mcpAbs = path.join(
+      clone,
+      "ide-sync",
+      "dot-gemini",
+      "mcp_config.json"
+    );
+    await fs.mkdir(path.dirname(mcpAbs), { recursive: true });
+    await fs.writeFile(mcpAbs, '{"keep":true}');
+    const settingsAbs = path.join(
+      clone,
+      "ide-sync",
+      "antigravity-user",
+      "settings.json"
+    );
+    await fs.mkdir(path.dirname(settingsAbs), { recursive: true });
+    await fs.writeFile(settingsAbs, "{}");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "antigravity-user/settings.json": "{}",
+    });
+
+    __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    expect(
+      plan.filesToWrite.some(
+        (file) => file.syncKey === "dot-gemini/mcp_config.json"
+      )
+    ).toBe(false);
+  });
 });
 
 describe("checksumsExcludingSkipped", () => {
@@ -1054,5 +1136,527 @@ describe("hashCursorSyncFilesWithFailures facade", () => {
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("agent store skill sync", () => {
+  let tmp = "";
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    __clearMockGlobalConfigKeys("excludeJsonKeys", "mcp.syncEnabled");
+    if (tmp) {
+      await fs.rm(tmp, { recursive: true, force: true });
+      tmp = "";
+    }
+  });
+
+  async function fixture() {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-agentstore-sync-"));
+    const roots = {
+      cursorUser: path.join(tmp, "user"),
+      dotCursor: path.join(tmp, "dot"),
+      agentStoreFiles: path.join(tmp, "store-files"),
+      // The personal store is the canonical skills source in this suite
+      // (cloud sync on); individual tests flip it where noted.
+      agentStoreSkillsCanonical: true,
+    };
+    const clone = path.join(tmp, "clone");
+    const storage = path.join(tmp, "storage");
+    await fs.mkdir(roots.cursorUser, { recursive: true });
+    await fs.mkdir(path.join(roots.dotCursor, "skills"), { recursive: true });
+    await fs.mkdir(path.join(roots.agentStoreFiles, "skills"), {
+      recursive: true,
+    });
+    await fs.mkdir(storage, { recursive: true });
+    const realEnumerate = paths.enumerateSyncFilesWithCompleteness;
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue(roots);
+    const enumerateSpy = vi
+      .spyOn(paths, "enumerateSyncFilesWithCompleteness")
+      .mockImplementation((r) => realEnumerate(r ?? roots));
+    const context = {
+      globalStorageUri: { fsPath: storage },
+    } as unknown as import("vscode").ExtensionContext;
+    const writeLocal = async (
+      root: string,
+      rel: string,
+      content: string | Buffer
+    ) => {
+      const abs = path.join(root, ...rel.split("/"));
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, content);
+      return abs;
+    };
+    return {
+      roots,
+      clone,
+      storage,
+      context,
+      writeLocal,
+      realEnumerate,
+      enumerateSpy,
+    };
+  }
+
+  it("push publishes a store-only skill and skips its __pycache__", async () => {
+    const { roots, clone, writeLocal, enumerateSpy } = await fixture();
+    await writeLocal(roots.agentStoreFiles, "skills/fhub-quality-control/SKILL.md", "# qc\n");
+    await writeLocal(roots.agentStoreFiles, "skills/fhub-quality-control/scripts/run.py", "x=1\n");
+    await writeLocal(
+      roots.agentStoreFiles,
+      "skills/fhub-quality-control/scripts/__pycache__/run.cpython-312.pyc",
+      Buffer.from([1, 2, 3])
+    );
+
+    const result = await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+    });
+    // Enumeration runs on the resolved roots, not fixture defaults.
+    expect(enumerateSpy).toHaveBeenCalledWith(roots);
+
+    const clonedSkill = path.join(
+      clone,
+      "ide-sync",
+      "dot-grokbuild",
+      "skills",
+      "fhub-quality-control"
+    );
+    expect(await fs.readFile(path.join(clonedSkill, "SKILL.md"), "utf8")).toBe("# qc\n");
+    await expect(
+      fs.access(path.join(clonedSkill, "scripts", "__pycache__"))
+    ).rejects.toThrow();
+    expect(result.createdKeys).toContain(
+      "dot-grokbuild/skills/fhub-quality-control/SKILL.md"
+    );
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(clone, "ide-sync", "manifest.json"), "utf8")
+    ) as { files: Record<string, { checksum: string }> };
+    expect(
+      manifest.files["dot-grokbuild/skills/fhub-quality-control/SKILL.md"]
+        ?.checksum
+    ).toBe(computeChecksum(Buffer.from("# qc\n", "utf8")));
+    expect(
+      Object.keys(manifest.files).some((k) => k.includes("__pycache__"))
+    ).toBe(false);
+    // The shadow .cursor copy was never created or read.
+    await expect(
+      fs.access(path.join(roots.dotCursor, "skills", "fhub-quality-control"))
+    ).rejects.toThrow();
+  });
+
+  it("push refuses when a synced clone folder is a junction (writes would escape)", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(roots.cursorUser, "settings.json", "{}\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "grokbuild-user/settings.json": "{}\n",
+    });
+    const manifestBefore = await fs.readFile(
+      path.join(clone, "ide-sync", "manifest.json"),
+      "utf8"
+    );
+    // Replace the clone scope dir with a junction to outside content.
+    const outside = path.join(tmp, "outside-user");
+    await fs.mkdir(outside, { recursive: true });
+    await fs.writeFile(path.join(outside, "settings.json"), "outside\n");
+    await fs.mkdir(path.join(clone, "ide-sync"), { recursive: true });
+    try {
+      await fs.symlink(
+        outside,
+        path.join(clone, "ide-sync", "grokbuild-user"),
+        process.platform === "win32" ? "junction" : "dir"
+      );
+    } catch (err) {
+      throw new Error(
+        `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    await expect(
+      copyCursorToClone({
+        clonePath: clone,
+        basePath: "ide-sync",
+        profileName: "default",
+      })
+    ).rejects.toThrow(/would escape the clone/);
+    // Nothing outside the clone was written; the manifest is untouched.
+    expect(await fs.readFile(path.join(outside, "settings.json"), "utf8")).toBe(
+      "outside\n"
+    );
+    expect(
+      await fs.readFile(path.join(clone, "ide-sync", "manifest.json"), "utf8")
+    ).toBe(manifestBefore);
+  });
+
+  it("push refuses an oversized canonical store file the clone still holds", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "remote foo\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "remote foo\n",
+    });
+    const manifestBefore = await fs.readFile(
+      path.join(clone, "ide-sync", "manifest.json"),
+      "utf8"
+    );
+    await writeLocal(
+      roots.agentStoreFiles,
+      "skills/foo/SKILL.md",
+      Buffer.alloc(600 * 1024, 66)
+    );
+
+    await expect(
+      copyCursorToClone({ clonePath: clone, basePath: "ide-sync", profileName: "default" })
+    ).rejects.toThrow(/exceeds the sync size limit locally/);
+    expect(
+      await fs.readFile(path.join(clone, "ide-sync", "manifest.json"), "utf8")
+    ).toBe(manifestBefore);
+  });
+
+  it("push publishes the store copy when a divergent shadow copy exists and the store holds its own", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/grokbuild-user/settings.json", '{"sentinel":true}');
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "remote foo\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "grokbuild-user/settings.json": '{"sentinel":true}',
+      "dot-grokbuild/skills/foo/SKILL.md": "remote foo\n",
+    });
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "dot version\n");
+    await writeLocal(roots.agentStoreFiles, "skills/foo/SKILL.md", "store version\n");
+
+    // The store is canonical and holds its own copy: Push publishes it
+    // like any other entry. The divergent shadow copy is ignored (and
+    // left on disk untouched) instead of refusing every Push forever
+    // once the clone holds the key.
+    await copyCursorToClone({ clonePath: clone, basePath: "ide-sync", profileName: "default" });
+
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("store version\n");
+    expect(
+      await fs.readFile(
+        path.join(roots.dotCursor, "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("dot version\n");
+  });
+
+  it("push succeeds with a divergent shadow copy when the store holds its own copy", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "remote\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "remote\n",
+    });
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "dot\n");
+    await writeLocal(roots.agentStoreFiles, "skills/foo/SKILL.md", "different\n");
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+    });
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("different\n");
+    // Steady state: a second Push with the same divergent shadow copy
+    // (clone now holds the store copy) must also succeed, not refuse.
+    await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+    });
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("different\n");
+  });
+
+  it("push refuses rather than publishing a deletion when the folder was removed only from the store", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "remote foo\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "remote foo\n",
+    });
+    // Canonical store no longer holds foo; only the shadow copy remains.
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "remote foo\n");
+
+    await expect(
+      copyCursorToClone({ clonePath: clone, basePath: "ide-sync", profileName: "default" })
+    ).rejects.toThrow(/differ between/);
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("remote foo\n");
+  });
+
+  it("push publishes a deletion when the folder is missing from the canonical store and the shadow", async () => {
+    const { clone, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "remote foo\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "remote foo\n",
+    });
+
+    const result = await copyCursorToClone({
+      clonePath: clone,
+      basePath: "ide-sync",
+      profileName: "default",
+    });
+    expect(result.deletedKeys).toContain("dot-grokbuild/skills/foo/SKILL.md");
+    await expect(
+      fs.access(path.join(clone, "ide-sync", "dot-grokbuild", "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("push refuses after a store-only rename leaves a remote-held shadow copy", async () => {
+    const { roots, clone, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "foo\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "foo\n",
+    });
+    // The user renamed foo -> bar in the canonical store; the shadow
+    // .cursor copy still holds foo, which the clone still holds: pushing
+    // would mirror-delete foo, so it must refuse instead.
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "foo\n");
+    await writeLocal(roots.agentStoreFiles, "skills/bar/SKILL.md", "foo\n");
+
+    await expect(
+      copyCursorToClone({ clonePath: clone, basePath: "ide-sync", profileName: "default" })
+    ).rejects.toThrow(/differ between/);
+    expect(
+      await fs.readFile(
+        path.join(clone, "ide-sync", "dot-grokbuild", "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("foo\n");
+    await expect(
+      fs.access(path.join(clone, "ide-sync", "dot-grokbuild", "skills", "bar", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("pull writes a new remote skill into the canonical store only", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "# foo\n");
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/refs/a.md", "ref\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "# foo\n",
+      "dot-grokbuild/skills/foo/refs/a.md": "ref\n",
+    });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    const applied = await applyCloneToCursor(context, plan);
+
+    expect(
+      await fs.readFile(path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"), "utf8")
+    ).toBe("# foo\n");
+    expect(
+      await fs.readFile(path.join(roots.agentStoreFiles, "skills", "foo", "refs", "a.md"), "utf8")
+    ).toBe("ref\n");
+    await expect(
+      fs.access(path.join(roots.dotCursor, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+    expect(new Set(applied.writtenKeys)).toEqual(
+      new Set([
+        "dot-grokbuild/skills/foo/SKILL.md",
+        "dot-grokbuild/skills/foo/refs/a.md",
+      ])
+    );
+    expect(applied.writtenKeys).toHaveLength(2);
+    expect(applied.checksums["dot-grokbuild/skills/foo/SKILL.md"]).toBe(
+      computeChecksum(Buffer.from("# foo\n", "utf8"))
+    );
+  });
+
+  it("pull replaces stale children in the canonical store only without removing its directory", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(roots.agentStoreFiles, "skills/foo/SKILL.md", "old\n");
+    await writeLocal(roots.agentStoreFiles, "skills/foo/stale.txt", "stale\n");
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "shadow old\n");
+    await writeLocal(roots.dotCursor, "skills/foo/stale.txt", "shadow stale\n");
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "new\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "new\n",
+    });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    const applied = await applyCloneToCursor(context, plan);
+
+    const storeDir = path.join(roots.agentStoreFiles, "skills", "foo");
+    expect((await fs.stat(storeDir)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(storeDir, "SKILL.md"), "utf8")).toBe("new\n");
+    await expect(fs.access(path.join(storeDir, "stale.txt"))).rejects.toThrow();
+    // The shadow copy is untouched by the wipe.
+    const dotDir = path.join(roots.dotCursor, "skills", "foo");
+    expect(await fs.readFile(path.join(dotDir, "SKILL.md"), "utf8")).toBe("shadow old\n");
+    expect(await fs.readFile(path.join(dotDir, "stale.txt"), "utf8")).toBe("shadow stale\n");
+    const restoredPaths = applied.directoryRestores.map((d) => d.absolutePath);
+    expect(restoredPaths).toContain(storeDir);
+    expect(restoredPaths).not.toContain(dotDir);
+  });
+
+  it("pull overwrites only the canonical store copy of a divergent folder", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "dot local\n");
+    await writeLocal(roots.agentStoreFiles, "skills/foo/SKILL.md", "store local\n");
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "remote\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "remote\n",
+    });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    expect(plan.skippedKeys ?? []).not.toContain("dot-grokbuild/skills/foo/SKILL.md");
+    expect(plan.filesToWrite).toEqual([
+      expect.objectContaining({
+        syncKey: "dot-grokbuild/skills/foo/SKILL.md",
+        absolutePath: path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"),
+      }),
+    ]);
+
+    const applied = await applyCloneToCursor(context, plan);
+    expect(
+      await fs.readFile(
+        path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("remote\n");
+    expect(
+      await fs.readFile(path.join(roots.dotCursor, "skills", "foo", "SKILL.md"), "utf8")
+    ).toBe("dot local\n");
+    expect(applied.checksums["dot-grokbuild/skills/foo/SKILL.md"]).toBe(
+      computeChecksum(Buffer.from("remote\n", "utf8"))
+    );
+  });
+
+  it("pull creates the missing canonical store copy even when the shadow copy matches the remote", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(roots.dotCursor, "skills/foo/SKILL.md", "same as remote\n");
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "same as remote\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "same as remote\n",
+    });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    expect(
+      plan.filesToWrite.some(
+        (f) =>
+          f.absolutePath ===
+          path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md")
+      )
+    ).toBe(true);
+    expect(
+      plan.filesToWrite.some(
+        (f) =>
+          f.absolutePath ===
+          path.join(roots.dotCursor, "skills", "foo", "SKILL.md")
+      )
+    ).toBe(false);
+    await applyCloneToCursor(context, plan);
+    expect(
+      await fs.readFile(
+        path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("same as remote\n");
+  });
+
+  it("pull mirror-deletes a local-only skill from the canonical store only", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(roots.agentStoreFiles, "skills/local-only/SKILL.md", "local\n");
+    await writeLocal(roots.dotCursor, "skills/local-only/SKILL.md", "shadow local\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {});
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    // Local-only skill folders are removed by the folder wipe, not by
+    // per-key deletes (coveredDeletes in the planner).
+    expect(plan.skillDeleteLocalOnly).toContain(
+      "dot-grokbuild/skills/local-only"
+    );
+    expect(plan.keysToDelete).not.toContain(
+      "dot-grokbuild/skills/local-only/SKILL.md"
+    );
+    await applyCloneToCursor(context, plan);
+
+    await expect(
+      fs.access(path.join(roots.agentStoreFiles, "skills", "local-only", "SKILL.md"))
+    ).rejects.toThrow();
+    expect(
+      (await fs.stat(path.join(roots.agentStoreFiles, "skills"))).isDirectory()
+    ).toBe(true);
+    // The shadow copy is ignored, not deleted.
+    expect(
+      await fs.readFile(path.join(roots.dotCursor, "skills", "local-only", "SKILL.md"), "utf8")
+    ).toBe("shadow local\n");
+  });
+
+  it("pull writes legacy dot-cursor skill keys into the canonical store only", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-cursor/skills/foo/SKILL.md", "legacy\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-cursor/skills/foo/SKILL.md": "legacy\n",
+    });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    await applyCloneToCursor(context, plan);
+    expect(
+      await fs.readFile(
+        path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"),
+        "utf8"
+      )
+    ).toBe("legacy\n");
+    await expect(
+      fs.access(path.join(roots.dotCursor, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("pull writes skills to ~/.cursor while the store is non-canonical", async () => {
+    const { roots, clone, context, writeLocal, realEnumerate } = await fixture();
+    const dotRoots = { ...roots, agentStoreSkillsCanonical: false };
+    vi.spyOn(paths, "resolveSyncRoots").mockReturnValue(dotRoots);
+    vi.spyOn(paths, "enumerateSyncFilesWithCompleteness").mockImplementation(
+      () => realEnumerate(dotRoots)
+    );
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "dot canonical\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "dot canonical\n",
+    });
+
+    const plan = await planCloneToCursor(clone, "ide-sync");
+    await applyCloneToCursor(context, plan);
+    expect(
+      await fs.readFile(path.join(roots.dotCursor, "skills", "foo", "SKILL.md"), "utf8")
+    ).toBe("dot canonical\n");
+    await expect(
+      fs.access(path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
+  });
+
+  it("a second pull rewrites the canonical skill folder idempotently", async () => {
+    const { roots, clone, context, writeLocal } = await fixture();
+    await writeLocal(clone, "ide-sync/dot-grokbuild/skills/foo/SKILL.md", "# foo\n");
+    await writeCloneManifest(path.join(clone, "ide-sync"), {
+      "dot-grokbuild/skills/foo/SKILL.md": "# foo\n",
+    });
+
+    await applyCloneToCursor(context, await planCloneToCursor(clone, "ide-sync"));
+    const second = await applyCloneToCursor(
+      context,
+      await planCloneToCursor(clone, "ide-sync")
+    );
+    expect(second.writtenKeys).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+    expect(second.createdKeys).toEqual([]);
+    expect(second.updatedKeys).toEqual(["dot-grokbuild/skills/foo/SKILL.md"]);
+    expect(
+      await fs.readFile(path.join(roots.agentStoreFiles, "skills", "foo", "SKILL.md"), "utf8")
+    ).toBe("# foo\n");
+    await expect(
+      fs.access(path.join(roots.dotCursor, "skills", "foo", "SKILL.md"))
+    ).rejects.toThrow();
   });
 });

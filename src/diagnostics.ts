@@ -266,6 +266,26 @@ async function loadSyncStateAttempt(
     }
     return undefined;
   }
+  // Heal the branch-migration flag from globalState: rememberMigration
+  // writes both stores, but a whole-object save built from a snapshot
+  // loaded before the migration can lose the state-file copy while the
+  // globalState copy survives. Operations keep working through
+  // loadRepoIdentity's globalState fallback, yet every state-file-only
+  // reader (sidebar destination label, buildRepoSyncState's previous
+  // state) then keeps deriving the pre-migration saved branch ("main")
+  // forever, and nothing re-persists the flag. Refilling on load makes
+  // the next save whole again; a flag for a different repo is inert
+  // (effectiveSyncBranch compares it against the current repo id).
+  if (!sanitized.mainBranchMigratedFor) {
+    try {
+      const stored = context.globalState?.get<string>("mainBranchMigratedFor");
+      if (typeof stored === "string" && stored.length > 0) {
+        sanitized.mainBranchMigratedFor = stored;
+      }
+    } catch {
+      // globalState unavailable: the flag simply stays unset.
+    }
+  }
   return sanitized;
 }
 

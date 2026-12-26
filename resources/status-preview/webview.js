@@ -112,6 +112,12 @@
       vscode.postMessage({ type: "refresh", generation: currentGeneration });
       return;
     }
+    var resolveShadow = el && el.closest ? el.closest('[data-command="resolveShadowSkills"]') : null;
+    if (resolveShadow) {
+      ev.preventDefault();
+      vscode.postMessage({ type: "resolveShadowSkills", generation: currentGeneration });
+      return;
+    }
     var syncKey = syncKeyFromEvent(ev);
     if (!syncKey) return;
     ev.preventDefault();

@@ -138,6 +138,10 @@ describe("cloneNonEmpty with ambient autocrlf=true", () => {
       const dirty = (await runGit({ args: ["status", "--porcelain"], cwd: clone })).stdout.trim();
       expect(dirty).toBe("");
       await expect(fs.stat(path.join(clone, "README.md"))).rejects.toThrow();
-    }
+    },
+    // Real git init/clone/push/checkout round-trips: under full-suite
+    // parallel load these exceed the suite-wide 20s timeout and the
+    // aborted clone then fails cleanup with EBUSY. Budget explicitly.
+    120_000
   );
 });

@@ -7,6 +7,12 @@ import {
   linkedTargetIsPublished,
 } from "./scoped-sync-link-targets.js";
 import { parseScopedPath, pathStaysInside } from "./scoped-sync-patterns.js";
+import { canonicalizeSyncKeyCase } from "./sync-key-canon.js";
+import {
+  hasMalformedSyncKeySegment,
+  platformFoldsCase,
+  win32TrimSegment,
+} from "./sync-prefixes.js";
 import type { SyncFileEntry } from "./types.js";
 
 export {
@@ -99,8 +105,21 @@ async function listFiles(
     incompleteDirs.push(dir);
     return results;
   }
+  // Case-insensitive filesystems (Windows/macOS) must not bypass the deny
+  // list with casing variants such as HISTORY/ or NODE_MODULES/ (the
+  // per-file exclusion predicates lowercase too; the walk just avoids
+  // descending into denied trees in the first place). On case-sensitive
+  // filesystems matching stays exact: `History` is a legitimate folder.
+  const foldDeny = platformFoldsCase();
+  const deniedLower = foldDeny
+    ? new Set([...denySegments].map((s) => s.toLowerCase()))
+    : undefined;
   for (const entry of entries) {
-    if (denySegments.has(entry.name)) {
+    if (
+      deniedLower
+        ? deniedLower.has(win32TrimSegment(entry.name).toLowerCase())
+        : denySegments.has(win32TrimSegment(entry.name))
+    ) {
       continue;
     }
     const full = path.join(dir, entry.name);
@@ -167,6 +186,8 @@ export interface ScopedEnumerationResult {
   absentPrefixes?: string[];
   /** Present-but-oversized files; refuse only when the clone holds them. */
   oversizedPaths?: string[];
+  /** Cursor-host shadow skills keys; scoped hosts never set it. */
+  shadowedSkillKeys?: string[];
 }
 
 export async function enumerateScopedEntries(
@@ -184,6 +205,13 @@ export async function enumerateScopedEntriesWithCompleteness(
   }
   const entries: SyncFileEntry[] = [];
   const seen = new Set<string>();
+  const pairCandidates: Array<{
+    key: string;
+    counterpart: string;
+    dev: number;
+    ino: number;
+    absolutePath: string;
+  }> = [];
   const incompleteDirs: string[] = [];
   const absentPrefixes: string[] = [];
   const oversizedPaths: string[] = [];
@@ -250,8 +278,10 @@ export async function enumerateScopedEntriesWithCompleteness(
         }
         continue;
       }
-      const relativeSyncKey = `${prefix}/${scoped.relativeFile}`;
-      await pushFile(entries, seen, absolutePath, relativeSyncKey, scoped.relativeFile, config, incompleteDirs, oversizedPaths, isPublishedLinkTarget);
+      const relativeSyncKey = canonicalizeSyncKeyCase(
+        `${prefix}/${scoped.relativeFile}`
+      );
+      await pushFile(entries, seen, absolutePath, relativeSyncKey, scoped.relativeFile, config, incompleteDirs, oversizedPaths, isPublishedLinkTarget, pairCandidates);
       continue;
     }
     const childAbs = path.resolve(base, ...scoped.child.split("/"));
@@ -282,13 +312,43 @@ export async function enumerateScopedEntriesWithCompleteness(
         entries,
         seen,
         absolutePath,
-        `${prefix}/${keyRel}`,
+        canonicalizeSyncKeyCase(`${prefix}/${keyRel}`),
         keyRel,
         config,
         incompleteDirs,
         oversizedPaths,
-        isPublishedLinkTarget
+        isPublishedLinkTarget,
+        pairCandidates
       );
+    }
+  }
+
+  // Two-pass hardlink-pair validation: an AGENTS.md/GEMINI.md pair
+  // key with nlink > 1 was tentatively accepted; it stays only when
+  // its config↔root counterpart was enumerated with the SAME
+  // dev+ino (the IDE's legitimate hardlink). A sensitive file merely
+  // hardlinked under the pair name has no such counterpart (or a
+  // different inode) and is expelled to incomplete.
+  for (const candidate of pairCandidates) {
+    const counterpart = entries.find(
+      (e) => e.relativeSyncKey === candidate.counterpart
+    );
+    let verified = false;
+    if (counterpart) {
+      try {
+        const st = await fs.lstat(counterpart.absolutePath);
+        verified = st.dev === candidate.dev && st.ino === candidate.ino;
+      } catch {
+        verified = false;
+      }
+    }
+    if (!verified) {
+      const at = entries.findIndex((e) => e.relativeSyncKey === candidate.key);
+      if (at >= 0) {
+        entries.splice(at, 1);
+      }
+      seen.delete(candidate.key);
+      incompleteDirs.push(candidate.absolutePath);
     }
   }
 
@@ -300,6 +360,22 @@ export async function enumerateScopedEntriesWithCompleteness(
   };
 }
 
+/** config↔root hardlink pair counterparts for the AGENTS/GEMINI exemption. */
+const HARDLINK_PAIR_COUNTERPART: Record<string, string> = {
+  "dot-gemini/AGENTS.md": "dot-gemini-root/AGENTS.md",
+  "dot-gemini-root/AGENTS.md": "dot-gemini/AGENTS.md",
+  "dot-gemini/GEMINI.md": "dot-gemini-root/GEMINI.md",
+  "dot-gemini-root/GEMINI.md": "dot-gemini/GEMINI.md",
+};
+
+type HardlinkPairCandidate = {
+  key: string;
+  counterpart: string;
+  dev: number;
+  ino: number;
+  absolutePath: string;
+};
+
 async function pushFile(
   entries: SyncFileEntry[],
   seen: Set<string>,
@@ -309,12 +385,22 @@ async function pushFile(
   config: Pick<ScopedEnumConfig, "isExcluded" | "maxBytes" | "excludeGlobs">,
   incompleteDirs: string[],
   oversizedPaths: string[],
-  isPublishedLinkTarget: (linkedPath: string) => Promise<boolean>
+  isPublishedLinkTarget: (linkedPath: string) => Promise<boolean>,
+  pairCandidates: HardlinkPairCandidate[]
 ): Promise<void> {
   if (seen.has(relativeSyncKey) || config.isExcluded(denyRelative)) {
     return;
   }
+  // User-excluded paths skip silently BEFORE the malformed gate: an
+  // excluded file with a malformed segment must not poison every Push
+  // as incomplete.
   if (config.excludeGlobs?.some((glob) => minimatch(denyRelative, glob))) {
+    return;
+  }
+  // Publish-side malformed gate (mirrors collectFiles): never publish
+  // a key every read side rejects; mark incomplete so Push refuses.
+  if (denyRelative.split("/").some(hasMalformedSyncKeySegment)) {
+    incompleteDirs.push(absolutePath);
     return;
   }
   let lst: Awaited<ReturnType<typeof fs.lstat>>;
@@ -338,6 +424,41 @@ async function pushFile(
   if (!lst.isFile()) {
     incompleteDirs.push(absolutePath);
     return;
+  }
+  // Hard-link firewall (parity with paths collectFiles): a file
+  // hard-linked from outside the sync roots carries foreign bytes
+  // under an innocent name; realpath cannot detect it. Extension
+  // payloads legitimately hardlink inside extensions/; anywhere else
+  // nlink > 1 reads as incomplete, never as content. Sole exemption:
+  // the Antigravity AGENTS.md/GEMINI.md pair, which the IDE legitimately
+  // hardlinks between ~/.gemini/config and ~/.gemini root. The pair
+  // exemption is NOT by name alone: the entry is accepted
+  // tentatively here and expelled after enumeration unless its
+  // counterpart key was enumerated with the same dev+ino.
+  // The extensions check looks at the scope-RELATIVE first segment
+  // (denyRelative), matching paths parity — the prefixed sync key's
+  // first segment is the scope prefix, never "extensions".
+  const denyFirstSegment = denyRelative.split("/")[0] ?? "";
+  const isExtensionsPayload = platformFoldsCase()
+    ? win32TrimSegment(denyFirstSegment).toLowerCase() === "extensions"
+    : denyFirstSegment === "extensions";
+  const pairCounterpart = HARDLINK_PAIR_COUNTERPART[relativeSyncKey];
+  if (
+    typeof lst.nlink === "number" &&
+    lst.nlink > 1 &&
+    !isExtensionsPayload
+  ) {
+    if (pairCounterpart === undefined) {
+      incompleteDirs.push(absolutePath);
+      return;
+    }
+    pairCandidates.push({
+      key: relativeSyncKey,
+      counterpart: pairCounterpart,
+      dev: lst.dev,
+      ino: lst.ino,
+      absolutePath,
+    });
   }
   const limit = relativeSyncKey.toLowerCase().endsWith(".vsix")
     ? MAX_SYNC_VSIX_BYTES

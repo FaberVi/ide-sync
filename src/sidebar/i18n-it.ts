@@ -14,6 +14,32 @@ export const IT: Record<MessageKey, string> = {
   resetToRemote: "Reset dal remoto",
   resetToRemoteHint:
     "Elimina il clone git locale, clona di nuovo origin e sostituisce i file {product} syncati con il remoto",
+  syncInProgress: "Un'operazione di sync è già in corso.",
+  resetRemote: "Reset branch remoto",
+  resetRemoteHint:
+    "Elimina il branch di questo IDE su GitHub, scarta il clone locale e ricarica da zero i file {product} di questa macchina. Irreversibile.",
+  resetRemoteConfirmPrompt:
+    "Digita {branch} per eliminare quel branch remoto e ricostruirlo da questa macchina",
+  resetRemoteTypeMismatch: "Digita esattamente {branch} per continuare",
+  resetRemoteConfirmDetail:
+    "Verranno eliminati il branch {branch} su GitHub e il clone locale, poi verranno caricati {n} file locali da questa macchina come nuovo branch {product}. Il backup remoto precedente e la sua storia sono persi per sempre; le altre macchine restano senza backup {product} finché il caricamento non finisce. Gli altri branch IDE non vengono toccati.",
+  resetRemoteShadowNote:
+    "{n} file skill divergenti nella shadow verranno ignorati: l'agent store è canonico e vengono caricati solo i suoi file.",
+  resetRemoteDefaultBranchRefused:
+    "Impossibile resettare il branch {branch}: è il branch di default del repository e GitHub non ne consente l'eliminazione. Cambia prima il branch di default su GitHub, poi riprova.",
+  resetRemoteIncomplete:
+    "L'enumerazione dei file locali è incompleta, quindi il reset remoto è stato annullato prima di toccare GitHub. Risolvi i problemi segnalati nell'anteprima di stato (o la divergenza shadow), poi riprova.",
+  resetRemoteNotConfigured:
+    "Configura prima repository GitHub e token (scheda Sync), poi esegui il reset remoto.",
+  resetRemoteApiFailed: "Chiamata API GitHub fallita: {error}. Non è stato modificato nulla.",
+  resetRemoteDeleteFailed:
+    "Impossibile eliminare il branch remoto {branch}: {error}. Non è stato modificato nulla.",
+  resetRemoteRecreateFailed:
+    "Il branch {branch} è stato eliminato ma non è stato possibile ricrearlo vuoto: {error}. Esegui di nuovo il reset remoto: salterà l'eliminazione e ricreerà il branch.",
+  resetRemotePushFailed:
+    "Il branch remoto è stato eliminato e ricreato vuoto, ma il caricamento da questa macchina è fallito. I file locali sono intatti: esegui Push per caricarli.",
+  resetRemoteDone: "Branch remoto {branch} ricostruito da questa macchina ({n} file caricati).",
+  resetRemoteFailed: "Reset del branch remoto fallito: {error}",
   openSyncClone: "Apri clone",
   openSyncCloneHint: "Apre il clone git locale nel file manager per ispezionarlo o sistemarlo a mano",
   syncNowHint:
@@ -170,11 +196,65 @@ export const IT: Record<MessageKey, string> = {
   statusPreviewCountsLabel: "Riepilogo modifiche",
   statusPreviewCountModified: "{n} modificate",
   statusPreviewCountAdded: "{n} solo in locale",
-  statusPreviewCountRemoved: "{n} eliminate",
+  statusPreviewCountRemoved: "{n} solo nel remoto",
   statusPreviewCountIncoming: "{n} in arrivo",
+  previewUnavailable: "Anteprima non disponibile",
+  previewNotConfigured:
+    "repository non configurato: imposta destination e token in Impostazioni",
+  previewTokenMissing:
+    "token GitHub mancante: inserisci il token in Impostazioni",
+  syncNotConfiguredTitle: "Repository non configurato",
+  syncNotConfiguredDetail:
+    "Senza la destination nelle Impostazioni IDE Sync non può contattare il remoto. I valori mostrati qui (repo, conteggi, cronologia) vengono dall'ultimo stato noto e potrebbero non riflettere il remoto reale.",
+  syncTokenMissingTitle: "Token GitHub mancante",
+  syncTokenMissingDetail:
+    "La destination è configurata ma non c'è nessun token salvato: probe e sincronizzazione non possono partire. I valori mostrati qui potrebbero non riflettere il remoto reale.",
+  setupOpenSettings: "Apri Impostazioni",
+  syncProbeFailedTitle: "Remoto non raggiungibile",
+  syncProbeFailedDetail:
+    "L'ultimo controllo del remoto è fallito (rete, autenticazione o token non valido): i valori mostrati potrebbero non riflettere il remoto reale. Controlla il log in Output → IDE Sync.",
+  previewProbeFailed:
+    "controllo del remoto fallito: i dati potrebbero non riflettere il remoto reale (vedi log IDE Sync)",
+  previewHashFailures: "Per {n} file locali non è stato possibile calcolare l'hash",
+  previewSkippedPaths: "{n} percorsi saltati durante l'elenco dei file",
+  previewCloneDegraded:
+    "la copia nel clone è degradata (manifest illeggibile o non indicizzabile)",
+  previewCloneUnreadable: "{n} file nel clone non sono leggibili",
+  previewCloneMissingEntry:
+    "{n} file nel clone non hanno una voce manifest utilizzabile",
+  previewOversizedBlocked:
+    "{n} file locali di dimensioni eccessive hanno una copia remota",
+  previewAbsentRoots: "cartelle locali mancanti per: {prefixes}",
+  previewShadowBlocked:
+    "{n} file skill nella shadow (~/.cursor/skills) divergono dall'agent store, sono presenti nel remoto e bloccano il Push",
+  previewShadowResolveHint:
+    "Rimuovile con il pulsante \"Rimuovi le copie shadow divergenti\" in questo pannello (o con il comando \"IDE Sync: Resolve Divergent Shadow Skills\")",
+  statusPreviewResolveShadow: "Rimuovi le copie shadow divergenti",
+  statusPreviewResolveShadowHint:
+    "Elimina, previa conferma, i file skill nella shadow che divergono dall'agent store",
+  shadowResolveConfirmTitle: "Rimuovere le copie shadow divergenti?",
+  shadowResolveConfirmDetail:
+    "{n} file in ~/.cursor/skills divergono dall'agent store (la fonte canonica attiva delle skill) e lo store ne conserva una copia propria: verranno eliminate solo le copie shadow. Le copie nello store restano intatte.",
+  shadowResolveConfirmDetailPartial:
+    "{n} file in ~/.cursor/skills divergono dall'agent store (la fonte canonica attiva delle skill) e lo store ne conserva una copia propria: verranno eliminate solo quelle copie shadow. Altri {m} file esistono solo nella copia shadow e nel remoto (nessuna copia nello store): NON verranno rimossi — esegui prima un Pull per importarli nello store, poi riprova la risoluzione.",
+  shadowResolvePullFirst:
+    "{n} file skill nella shadow esistono solo in ~/.cursor/skills e nella copia remota (lo store non ne ha copia), quindi per loro non è stato rimosso nulla: esegui prima un Pull per importarli nello store, poi riprova a risolvere la divergenza shadow.",
+  shadowResolveConfirmOk: "Elimina le copie divergenti",
+  shadowResolveDone: "{n} copie shadow divergenti rimosse.",
+  shadowResolveNone: "Nessuna divergenza tra shadow e agent store.",
+  shadowResolveFailed:
+    "{n} file shadow non sono stati rimossi (occupati o non accessibili). Riprova o chiudi i file aperti.",
+  shadowResolveUnavailable:
+    "La risoluzione delle copie shadow è disponibile solo quando l'agent store è la fonte canonica delle skill.",
+  pushShadowRefused:
+    "Push rifiutato: {n} file skill differiscono tra ~/.cursor/skills e l'agent store (la posizione attiva delle skill) e sono ancora presenti nella copia remota ({examples}). Sposta il contenuto desiderato nella cartella skills dell'agent store (oppure disattiva \"Sync Skills for Cloud Agents\" ed esegui prima un Pull), poi riprova il Push.",
+  pushShadowResolveHint:
+    "In alternativa rimuovi le copie divergenti con il comando \"IDE Sync: Resolve Divergent Shadow Skills\".",
   fileChangeAdded: "Solo in locale",
   fileChangeModified: "Modificato",
-  fileChangeRemoved: "Assente in locale",
+  fileChangeRemoved: "Solo nel remoto",
+  fileChangeRemovedHint:
+    "Presente nella copia remota ma non su questa macchina: col Push viene eliminato dal remoto, col Pull torna in locale",
   historyActionCreated: "Aggiunto",
   historyActionUpdated: "Aggiornato",
   historyActionDeleted: "Eliminato",

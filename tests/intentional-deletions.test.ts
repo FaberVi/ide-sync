@@ -38,6 +38,7 @@ function plan(files: string[], skillReplace: string[] = []): PullReplacePlan {
     skillReplace,
     skillDeleteLocalOnly: ["dot-grokbuild/skills/local-only"],
     remoteChecksums: { [RULE]: "remote" },
+    roots: { cursorUser: "/tmp/user", dotCursor: "/tmp/dot" },
   };
 }
 

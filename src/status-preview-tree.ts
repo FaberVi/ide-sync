@@ -72,14 +72,99 @@ function sortTreeChildren(folder: PreviewTreeFolder): void {
   });
 }
 
+const FOLDER_SUMMARY_ORDER = [
+  "modified",
+  "added",
+  "removed",
+  "incoming",
+  "created",
+  "updated",
+  "deleted",
+] as const;
+
+function collectEntryChanges(
+  node: PreviewTreeNode,
+  counts: Map<SyncKeyPreviewEntry["change"], number>
+): void {
+  if (node.type === "file") {
+    counts.set(node.entry.change, (counts.get(node.entry.change) ?? 0) + 1);
+    return;
+  }
+  for (const child of node.children) {
+    collectEntryChanges(child, counts);
+  }
+}
+
+function folderSummaryLabel(
+  change: SyncKeyPreviewEntry["change"],
+  n: number
+): string {
+  if (n === 1) {
+    return syncKeyChangeLabel(change) ?? t("historyCountFiles", { n });
+  }
+  switch (change) {
+    case "modified":
+      return t("statusPreviewCountModified", { n });
+    case "added":
+      return t("statusPreviewCountAdded", { n });
+    case "removed":
+      return t("statusPreviewCountRemoved", { n });
+    case "incoming":
+      return t("statusPreviewCountIncoming", { n });
+    case "created":
+      return t("historyCountCreated", { n });
+    case "updated":
+      return t("historyCountUpdated", { n });
+    case "deleted":
+      return t("historyCountDeleted", { n });
+    default:
+      return t("historyCountFiles", { n });
+  }
+}
+
+/** Per-state rollup of every descendant entry, rendered on the folder row. */
+function renderFolderSummary(node: PreviewTreeFolder): string {
+  const counts = new Map<SyncKeyPreviewEntry["change"], number>();
+  for (const child of node.children) {
+    collectEntryChanges(child, counts);
+  }
+  const segments: string[] = [];
+  const pushSegment = (change: SyncKeyPreviewEntry["change"]) => {
+    const n = counts.get(change) ?? 0;
+    if (n === 0) {
+      return;
+    }
+    const tone = syncKeyChangeTone(change) ?? "plain";
+    const hint =
+      change === "removed"
+        ? ` title="${escapeHtml(t("fileChangeRemovedHint"))}"`
+        : "";
+    segments.push(
+      `<span class="preview-change preview-change-${tone}"${hint}>${escapeHtml(folderSummaryLabel(change, n))}</span>`
+    );
+  };
+  for (const change of FOLDER_SUMMARY_ORDER) {
+    pushSegment(change);
+  }
+  pushSegment(undefined);
+  if (segments.length === 0) {
+    return "";
+  }
+  return `<span class="preview-folder-summary">${segments.join("")}</span>`;
+}
+
 function renderNode(node: PreviewTreeNode): string {
   if (node.type === "file") {
     const change = syncKeyChangeLabel(node.entry.change);
     const tone = syncKeyChangeTone(node.entry.change);
     const changeClass =
       change && tone ? `preview-change preview-change-${tone}` : "preview-change";
+    const removedHint =
+      node.entry.change === "removed"
+        ? ` title="${escapeHtml(t("fileChangeRemovedHint"))}"`
+        : "";
     const badge = change
-      ? `<span class="${changeClass}">${escapeHtml(change)}</span>`
+      ? `<span class="${changeClass}"${removedHint}>${escapeHtml(change)}</span>`
       : "";
     return `<div class="preview-row" data-sync-key="${escapeHtml(node.entry.syncKey)}" role="button" tabindex="0">
         <span class="preview-path">${escapeHtml(fileName(node.entry.syncKey))}</span>
@@ -91,6 +176,7 @@ function renderNode(node: PreviewTreeNode): string {
       <div class="preview-folder-head">
         <button type="button" class="folder-toggle" aria-expanded="true" aria-label="${escapeHtml(t("conflictFolderToggle"))}">▾</button>
         <span class="preview-folder-name" title="${escapeHtml(node.prefix)}">${escapeHtml(node.name)}/</span>
+        ${renderFolderSummary(node)}
       </div>
       <div class="preview-folder-children">${children}</div>
     </div>`;

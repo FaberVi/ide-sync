@@ -3,6 +3,7 @@ import { t } from "./sidebar/i18n.js";
 import { escapeHtml } from "./sidebar/sync-tab.js";
 import {
   listStatusPreviewEntries,
+  PreviewUnavailableError,
   type StatusPreviewKind,
 } from "./status-preview.js";
 import { loadSyncHistory } from "./diagnostics.js";
@@ -29,7 +30,13 @@ export type StatusPreviewBody =
   | { kind: "loading" }
   | { kind: "list"; entries: readonly SyncKeyPreviewEntry[] }
   | { kind: "empty"; message?: string }
-  | { kind: "error"; error: string };
+  | {
+      kind: "error";
+      error: string;
+      /** >0 when divergent shadow skill copies block the preview/Push:
+       *  the panel offers the one-click resolution action. */
+      shadowBlockedCount?: number;
+    };
 
 type PanelSource =
   | { type: "status"; kind: StatusPreviewKind }
@@ -127,9 +134,13 @@ function renderBody(body: StatusPreviewBody): string {
     return `<p class="preview-empty">${escapeHtml(body.message ?? t("statusPreviewEmpty"))}</p>`;
   }
   if (body.kind === "error") {
+    const resolveButton =
+      (body.shadowBlockedCount ?? 0) > 0
+        ? `<button type="button" class="preview-action" data-command="resolveShadowSkills" title="${escapeHtml(t("statusPreviewResolveShadowHint"))}">${escapeHtml(t("statusPreviewResolveShadow"))}</button>`
+        : "";
     return `<p class="preview-error">${escapeHtml(
       t("statusPreviewFailed", { error: body.error })
-    )}</p>`;
+    )}</p>${resolveButton}`;
   }
   return renderStatusPreviewTree(body.entries);
 }
@@ -306,6 +317,19 @@ function wirePanel(current: PanelSession): void {
       }
       return reloadCurrent(current);
     }
+    if (msg.type === "resolveShadowSkills") {
+      if (!generationOk) {
+        return;
+      }
+      void vscode.commands
+        .executeCommand<boolean>("cursorSync.resolveShadowSkills")
+        .then((resolved) => {
+          if (resolved === true && session === current) {
+            void reloadCurrent(current);
+          }
+        }, () => undefined);
+      return;
+    }
   });
   current.panel.onDidDispose(() => {
     if (session === current) {
@@ -333,7 +357,9 @@ async function fetchSource(current: PanelSession, generation: number): Promise<v
     }
     current.loading = false;
     const error = err instanceof Error ? err.message : String(err);
-    assignHtml(current, { kind: "error", error });
+    const shadowBlockedCount =
+      err instanceof PreviewUnavailableError ? err.shadowBlockedCount : 0;
+    assignHtml(current, { kind: "error", error, shadowBlockedCount });
   }
 }
 

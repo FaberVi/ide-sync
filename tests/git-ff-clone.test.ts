@@ -377,15 +377,278 @@ describe("git fast-forward clone", () => {
         userEmail: "t@t",
       });
       vi.spyOn(extensions, "ensureExtensionsJsonOnDisk").mockResolvedValue(undefined);
-      vi.spyOn(syncCopy, "hashCursorSyncFiles").mockResolvedValue({});
-      vi.spyOn(syncCopy, "hashCloneSyncFiles").mockResolvedValue({
-        "dot-grokbuild/skills/foo/SKILL.md": "hash1",
+      vi.spyOn(syncCopy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+        checksums: {},
+        failures: [],
+      });
+      vi.spyOn(syncCopy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+        checksums: { "dot-grokbuild/skills/foo/SKILL.md": "hash1" },
+        unreadableKeys: [],
+        missingEntryKeys: [],
+        degraded: false,
       });
 
       const res = await stageDeletionsAndRebase(
         {} as import("vscode").ExtensionContext,
         { report: () => {} }
       );
+      expect(res).toEqual({ status: "skipped" });
+      expect(await gitRevParse(local, "HEAD")).toBe(baseSha);
+      // The skipped staging left the clone untouched: content intact,
+      // working tree clean.
+      expect(
+        await fs.readFile(
+          path.join(local, "sync-data", "dot-grokbuild", "skills", "foo", "SKILL.md"),
+          "utf8"
+        )
+      ).toBe("skill");
+      expect(
+        (await runGit({ args: ["status", "--porcelain"], cwd: local })).stdout.trim()
+      ).toBe("");
+      vi.restoreAllMocks();
+    }
+  );
+
+  async function stageFixture(
+    options: { originKeepsKey?: boolean; baseFolder?: string } = {}
+  ) {
+    const { runGit, gitRevParse } = await import("../src/git-cli.js");
+    const { computeChecksum } = await import("../src/packaging.js");
+    const baseFolder = options.baseFolder ?? "sync-data";
+    // Real manifest entry: without it the clone hash read lands in
+    // missingEntryKeys with an empty checksum, which deletion planning
+    // classifies as modified, never removed — the positive-control
+    // staging path would be unreachable.
+    const manifestFiles = {
+      "dot-grokbuild/skills/foo/SKILL.md": {
+        checksum: computeChecksum(Buffer.from("skill", "utf8")),
+        sizeBytes: 5,
+      },
+    };
+    const bare = path.join(tmp, "origin.git");
+    const origin = path.join(tmp, "origin-work");
+    const local = path.join(tmp, "local");
+    await runGit({ args: ["init", "--bare", "-b", "main", bare] });
+    await runGit({ args: ["clone", fileUrl(bare), origin] });
+    await fs.mkdir(path.join(origin, baseFolder, "dot-grokbuild", "skills", "foo"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(origin, baseFolder, "dot-grokbuild", "skills", "foo", "SKILL.md"),
+      "skill"
+    );
+    await fs.writeFile(
+      path.join(origin, baseFolder, "manifest.json"),
+      JSON.stringify({ schemaVersion: 1, createdAt: "t1", files: manifestFiles })
+    );
+    await runGit({ args: ["add", "."], cwd: origin });
+    await runGit({
+      args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "initial"],
+      cwd: origin,
+      env: gitIdentity,
+    });
+    await runGit({ args: ["push", "-u", "origin", "HEAD:main"], cwd: origin });
+    await runGit({ args: ["clone", "-b", "main", fileUrl(bare), local] });
+    const baseSha = await gitRevParse(local, "HEAD");
+    if (!options.originKeepsKey) {
+      await fs.rm(path.join(origin, baseFolder, "dot-grokbuild", "skills", "foo", "SKILL.md"));
+    }
+    await fs.writeFile(
+      path.join(origin, baseFolder, "manifest.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        createdAt: "t2",
+        files: options.originKeepsKey ? manifestFiles : {},
+      })
+    );
+    await runGit({ args: ["add", "-A"], cwd: origin });
+    await runGit({
+      args: ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", options.originKeepsKey ? "origin manifest update" : "origin delete"],
+      cwd: origin,
+      env: gitIdentity,
+    });
+    await runGit({ args: ["push", "origin", "HEAD:main"], cwd: origin });
+    await runGit({ args: ["fetch", "origin"], cwd: local });
+    return { local, baseSha, baseFolder };
+  }
+
+  it.skipIf(!gitAvailable())(
+    "stageDeletionsAndRebase skips staging (HEAD unchanged) when local hashing fails",
+    async () => {
+      const { runGit, gitRevParse } = await import("../src/git-cli.js");
+      const { stageDeletionsAndRebase } = await import("../src/push.js");
+      const syncPrepare = await import("../src/sync-prepare.js");
+      const extensions = await import("../src/extensions.js");
+      const syncCopy = await import("../src/sync-copy.js");
+      const hostProfile = await import("../src/host-profile.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-stage-hashfail-"));
+      // Origin KEEPS the key: without the hash-failure guard the staging
+      // pipeline would happily stage the deletion, so HEAD-unchanged
+      // proves the guard itself (no origin-delete masking).
+      const { local, baseSha, baseFolder } = await stageFixture({
+        originKeepsKey: true,
+        baseFolder: "ide-sync",
+      });
+      vi.spyOn(syncPrepare, "prepareRepoSync").mockResolvedValue({
+        token: "ghp_test",
+        clone: {
+          clonePath: local,
+          identity: { owner: "o", repo: "r", branch: "main", basePath: baseFolder },
+          empty: false,
+        },
+        relation: "behind",
+        userName: "t",
+        userEmail: "t@t",
+      });
+      vi.spyOn(extensions, "ensureExtensionsJsonOnDisk").mockResolvedValue(undefined);
+      const enumerateSpy = vi
+        .spyOn(hostProfile, "enumerateActiveHostWithCompleteness")
+        .mockResolvedValue({
+          entries: [],
+          incompleteDirs: [],
+          absentPrefixes: [],
+          oversizedPaths: [],
+        } as never);
+      vi.spyOn(syncCopy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+        checksums: {},
+        failures: ["dot-grokbuild/skills/foo/SKILL.md"],
+      });
+
+      const res = await stageDeletionsAndRebase(
+        {} as import("vscode").ExtensionContext,
+        { report: () => {} }
+      );
+      expect(enumerateSpy).toHaveBeenCalled();
+      expect(res).toEqual({ status: "skipped" });
+      expect(await gitRevParse(local, "HEAD")).toBe(baseSha);
+      // The hash-failure guard left the clone untouched: content
+      // intact, working tree clean.
+      expect(
+        await fs.readFile(
+          path.join(local, baseFolder, "dot-grokbuild", "skills", "foo", "SKILL.md"),
+          "utf8"
+        )
+      ).toBe("skill");
+      expect(
+        (await runGit({ args: ["status", "--porcelain"], cwd: local })).stdout.trim()
+      ).toBe("");
+      vi.restoreAllMocks();
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "stageDeletionsAndRebase stages a proven local deletion when origin keeps the key (positive control)",
+    async () => {
+      const { gitRevParse } = await import("../src/git-cli.js");
+      const { stageDeletionsAndRebase } = await import("../src/push.js");
+      const syncPrepare = await import("../src/sync-prepare.js");
+      const extensions = await import("../src/extensions.js");
+      const syncCopy = await import("../src/sync-copy.js");
+      const hostProfile = await import("../src/host-profile.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-stage-positive-"));
+      const { local, baseSha, baseFolder } = await stageFixture({
+        originKeepsKey: true,
+        baseFolder: "ide-sync",
+      });
+      vi.spyOn(syncPrepare, "prepareRepoSync").mockResolvedValue({
+        token: "ghp_test",
+        clone: {
+          clonePath: local,
+          identity: { owner: "o", repo: "r", branch: "main", basePath: baseFolder },
+          empty: false,
+        },
+        relation: "behind",
+        userName: "t",
+        userEmail: "t@t",
+      });
+      vi.spyOn(extensions, "ensureExtensionsJsonOnDisk").mockResolvedValue(undefined);
+      const enumerateSpy = vi
+        .spyOn(hostProfile, "enumerateActiveHostWithCompleteness")
+        .mockResolvedValue({
+          entries: [],
+          incompleteDirs: [],
+          absentPrefixes: [],
+          oversizedPaths: [],
+        } as never);
+      vi.spyOn(syncCopy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+        checksums: {},
+        failures: [],
+      });
+      // Clone hashing stays REAL: the fixture manifest attests the key,
+      // the local enumeration is empty, so the key is a proven local
+      // deletion candidate — exactly the staging input.
+      const res = await stageDeletionsAndRebase(
+        {} as import("vscode").ExtensionContext,
+        { report: () => {} }
+      );
+      expect(enumerateSpy).toHaveBeenCalled();
+      expect(res.status).toBe("staged");
+      expect(await gitRevParse(local, "HEAD")).not.toBe(baseSha);
+      await expect(
+        fs.access(
+          path.join(local, baseFolder, "dot-grokbuild", "skills", "foo", "SKILL.md")
+        )
+      ).rejects.toThrow();
+      vi.restoreAllMocks();
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "stageDeletionsAndRebase skips staging (HEAD unchanged) when a shadow skill diverges and the clone holds it",
+    async () => {
+      const { gitRevParse } = await import("../src/git-cli.js");
+      const { stageDeletionsAndRebase } = await import("../src/push.js");
+      const syncPrepare = await import("../src/sync-prepare.js");
+      const extensions = await import("../src/extensions.js");
+      const syncCopy = await import("../src/sync-copy.js");
+      const hostProfile = await import("../src/host-profile.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-stage-shadow-"));
+      // Origin KEEPS the key here too: HEAD-unchanged must come from the
+      // shadow guard, not from an origin-side deletion.
+      const { local, baseSha, baseFolder } = await stageFixture({
+        originKeepsKey: true,
+        baseFolder: "ide-sync",
+      });
+      vi.spyOn(syncPrepare, "prepareRepoSync").mockResolvedValue({
+        token: "ghp_test",
+        clone: {
+          clonePath: local,
+          identity: { owner: "o", repo: "r", branch: "main", basePath: baseFolder },
+          empty: false,
+        },
+        relation: "behind",
+        userName: "t",
+        userEmail: "t@t",
+      });
+      vi.spyOn(extensions, "ensureExtensionsJsonOnDisk").mockResolvedValue(undefined);
+      const enumerateSpy = vi
+        .spyOn(hostProfile, "enumerateActiveHostWithCompleteness")
+        .mockResolvedValue({
+          entries: [],
+          incompleteDirs: [],
+          absentPrefixes: [],
+          oversizedPaths: [],
+          shadowedSkillKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
+        } as never);
+      vi.spyOn(syncCopy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+        checksums: {},
+        failures: [],
+      });
+      vi.spyOn(syncCopy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+        checksums: { "dot-grokbuild/skills/foo/SKILL.md": "hash1" },
+        unreadableKeys: [],
+        missingEntryKeys: [],
+        degraded: false,
+      });
+
+      const res = await stageDeletionsAndRebase(
+        {} as import("vscode").ExtensionContext,
+        { report: () => {} }
+      );
+      expect(enumerateSpy).toHaveBeenCalled();
       expect(res).toEqual({ status: "skipped" });
       expect(await gitRevParse(local, "HEAD")).toBe(baseSha);
       vi.restoreAllMocks();

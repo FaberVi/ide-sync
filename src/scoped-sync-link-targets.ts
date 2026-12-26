@@ -9,6 +9,10 @@ import {
   targetInsideOrEqual,
 } from "./path-link-guard.js";
 import { parseScopedPath, pathStaysInside } from "./scoped-sync-patterns.js";
+import {
+  platformFoldsCase,
+  win32TrimSegment,
+} from "./sync-prefixes.js";
 
 export type PublishedSyncTargets = {
   treeRoots: Array<{ root: string; scope: string; child: string }>;
@@ -89,7 +93,25 @@ export async function collectPublishedSyncTargets(
       continue;
     }
     if (scoped.kind === "file") {
+      // Deny segments are enforced here on the pattern-relative path
+      // (same fold as linkedTargetIsPublished), so the published
+      // `files` set never attests a deny-segment path even if a
+      // caller's isExcluded does not fold them itself.
+      const relSegs = relative.split("/");
+      const denyFolded = platformFoldsCase()
+        ? new Set(
+            [...config.denySegments].map((s) =>
+              win32TrimSegment(s).toLowerCase()
+            )
+          )
+        : undefined;
+      const hasDenySegment = relSegs.some((seg) =>
+        denyFolded
+          ? denyFolded.has(win32TrimSegment(seg).toLowerCase())
+          : config.denySegments.has(seg)
+      );
       if (
+        !hasDenySegment &&
         !config.isExcluded(relative) &&
         !config.excludeGlobs?.some((glob) => minimatch(relative, glob))
       ) {
@@ -125,18 +147,33 @@ export async function linkedTargetIsPublished(
   if (published.files.has(normalized)) {
     return kind === "file" || kind === "missing";
   }
+  // Deny-segment check folds on case-insensitive filesystems (with
+  // win32 trailing-space/dot trim): a link target under `Projects/`
+  // or `SECRETS/` must not publish through a casing variant.
+  const denyFolded = platformFoldsCase()
+    ? new Set(
+        [...config.denySegments].map((s) => win32TrimSegment(s).toLowerCase())
+      )
+    : undefined;
+  const isDeniedSegment = (segment: string): boolean =>
+    denyFolded
+      ? denyFolded.has(win32TrimSegment(segment).toLowerCase())
+      : config.denySegments.has(segment);
   for (const tree of published.treeRoots) {
     if (!targetInsideOrEqual(normalized, tree.root)) {
       continue;
     }
     const rel = path.relative(tree.root, normalized);
     if (rel === "") {
-      return true;
+      // The tree root itself: publishable only when the pattern's
+      // child path carries no deny segment (the per-file check below
+      // cannot see an empty rel).
+      return !tree.child.split("/").some(isDeniedSegment);
     }
     const relPosix = rel.split(path.sep).join("/");
     const keyRel = `${tree.child}/${relPosix}`;
     if (
-      relPosix.split("/").some((segment) => config.denySegments.has(segment)) ||
+      relPosix.split("/").some(isDeniedSegment) ||
       config.isExcluded(keyRel) ||
       config.excludeGlobs?.some((glob) => minimatch(keyRel, glob)) ||
       (!config.mcpEnabled && config.isMcpFile(tree.scope, keyRel))

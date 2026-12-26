@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { activeHostScopeRoots } from "./host-profile.js";
+import { platformFoldsCase } from "./sync-prefixes.js";
 import { findContainingRoot, pathCrossesLink } from "./path-link-guard.js";
 import { isExcludedSyncKey, resolveSyncRoots, type SyncRoots } from "./paths.js";
 import { syncKeyToAbsolutePath } from "./sync-local-deletes.js";
@@ -16,7 +17,7 @@ import {
   isSafeSkillFolderPath,
   isVacantSkillDirectory,
   keyUnderSkillPrefix,
-  skillFolderAbsolutePath,
+  skillFolderAbsolutePaths,
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
 import { ensureParentDirectory } from "./rollback.js";
@@ -106,12 +107,17 @@ export async function restoreVacantSkillFoldersFromClone(options: {
     byPrefix.set(prefix, keys);
   }
 
-  const scopeRoots = [roots.cursorUser, roots.dotCursor, ...activeHostScopeRoots()];
+  const scopeRoots = [
+    roots.cursorUser,
+    roots.dotCursor,
+    ...(roots.agentStoreFiles ? [roots.agentStoreFiles] : []),
+    ...activeHostScopeRoots(),
+  ];
 
   const restored: string[] = [];
   for (const [prefix, keys] of byPrefix) {
-    const skillDir = skillFolderAbsolutePath(prefix, roots);
-    if (!skillDir || !isSafeSkillFolderPath(skillDir, roots)) {
+   for (const skillDir of skillFolderAbsolutePaths(prefix, roots)) {
+    if (!isSafeSkillFolderPath(skillDir, roots)) {
       continue;
     }
     const containing = findContainingRoot(skillDir, scopeRoots) ?? path.dirname(skillDir);
@@ -134,7 +140,7 @@ export async function restoreVacantSkillFoldersFromClone(options: {
       }
     };
     const samePath = (a: string, b: string): boolean =>
-      process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+      platformFoldsCase() ? a.toLowerCase() === b.toLowerCase() : a === b;
     const journalUncreate = (localAbs: string): void => {
       // Mutate in place (never reassign): callers may hold the same array
       // as both sink and journal list, and identity must be preserved.
@@ -160,7 +166,7 @@ export async function restoreVacantSkillFoldersFromClone(options: {
      * caller's rollback can retry instead of stranding a partial folder.
      */
     const rollbackFolderFiles = async (): Promise<void> => {
-      let failed = false;
+      const failedPaths: string[] = [];
       for (const createdPath of [...folderCreated]) {
         try {
           await fs.unlink(createdPath);
@@ -169,16 +175,24 @@ export async function restoreVacantSkillFoldersFromClone(options: {
           if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
             journalUncreate(createdPath);
           } else {
-            failed = true;
+            failedPaths.push(createdPath);
             getLogger().appendLine(
               `[${new Date().toISOString()}] Vacant refill rollback unlink failed for ${createdPath}: ${err instanceof Error ? err.message : String(err)}`
             );
           }
         }
       }
-      if (!failed) {
-        restored.length = restoredStart;
+      if (failedPaths.length > 0) {
+        // A partially rolled-back folder is no longer vacant: returning
+        // normally would let the next push enumerate the partial refill
+        // and mirror-delete the unrefilled clone files. Fail the whole
+        // restore instead — files still journal-owned stay owned for
+        // the caller's rollback, but sync must not proceed past here.
+        throw new Error(
+          `Vacant skill refill rollback incomplete for ${prefix}: could not remove ${failedPaths.join(", ")}. Sync aborted so the partial folder is never published.`
+        );
       }
+      restored.length = restoredStart;
     };
     // With an active sync journal, created files stay journal-owned for
     // the caller's rollback; without one (activation-time refill) this
@@ -199,8 +213,14 @@ export async function restoreVacantSkillFoldersFromClone(options: {
         continue;
       }
       const cloneAbs = resolveCloneAbs(index, key);
-      const localAbs = syncKeyToAbsolutePath(key, roots);
-      if (!cloneAbs || !localAbs) {
+      // Destination inside the skill dir being refilled: the loop runs
+      // over skillFolderAbsolutePaths, which yields the single canonical
+      // skills directory (agent store while canonical, else ~/.cursor).
+      const localAbs = path.join(
+        skillDir,
+        ...key.slice(prefix.length + 1).split("/")
+      );
+      if (!cloneAbs) {
         continue;
       }
       // Never write through a junctioned subfolder inside the skill dir.
@@ -345,8 +365,12 @@ export async function restoreVacantSkillFoldersFromClone(options: {
           : new Error(String(cleanupFailure));
       }
     }
+   }
   }
 
+  const dedupedRestored = [...new Set(restored)];
+  restored.length = 0;
+  restored.push(...dedupedRestored);
   if (restored.length > 0) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Restored ${restored.length} file(s) into empty skill folders from the clone`
@@ -390,11 +414,16 @@ export async function listVacantSkillRestoreKeys(options: {
     keys.push(key);
     byPrefix.set(prefix, keys);
   }
-  const scopeRoots = [roots.cursorUser, roots.dotCursor, ...activeHostScopeRoots()];
+  const scopeRoots = [
+    roots.cursorUser,
+    roots.dotCursor,
+    ...(roots.agentStoreFiles ? [roots.agentStoreFiles] : []),
+    ...activeHostScopeRoots(),
+  ];
   const restored: string[] = [];
   for (const [prefix, keys] of byPrefix) {
-    const skillDir = skillFolderAbsolutePath(prefix, roots);
-    if (!skillDir || !isSafeSkillFolderPath(skillDir, roots)) {
+   for (const skillDir of skillFolderAbsolutePaths(prefix, roots)) {
+    if (!isSafeSkillFolderPath(skillDir, roots)) {
       continue;
     }
     const containing = findContainingRoot(skillDir, scopeRoots) ?? path.dirname(skillDir);
@@ -434,6 +463,7 @@ export async function listVacantSkillRestoreKeys(options: {
     if (!aborted) {
       restored.push(...folderKeys);
     }
+   }
   }
-  return restored.sort();
+  return [...new Set(restored)].sort();
 }

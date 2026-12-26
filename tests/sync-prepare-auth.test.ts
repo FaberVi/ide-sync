@@ -270,7 +270,9 @@ describe("prepareRepoSync quietAuthFailure", () => {
       prompt: false,
       cleanupOnReject: false,
     });
-    expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "rotated");
+    expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "rotated", {
+      createMissingBranch: true,
+    });
     expect(showFailureMock).not.toHaveBeenCalled();
     expect(historyMock).not.toHaveBeenCalled();
   });
@@ -325,7 +327,9 @@ describe("prepareRepoSync quietAuthFailure", () => {
       quietAuthFailure: true,
     });
     expect(prepared?.token).toBe("tok");
-    expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "tok");
+    expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "tok", {
+      createMissingBranch: true,
+    });
     expect(clientCtorArgs).toContainEqual(["tok", "AcMe", "BackUp"]);
   });
 
@@ -375,7 +379,9 @@ describe("prepareRepoSync quietAuthFailure", () => {
     const prepared = await prepareRepoSync(fakeContext(), "pull", "manual", progress);
     expect(prepared?.token).toBe("fresh-detailed");
     expect(authMocks.requireToken).not.toHaveBeenCalled();
-    expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "fresh-detailed");
+    expect(ensureSyncCloneMock).toHaveBeenCalledWith(expect.anything(), "fresh-detailed", {
+      createMissingBranch: false,
+    });
   });
 
   it("surfaces failAuth with toast and history when no token can be required interactively", async () => {

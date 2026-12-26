@@ -27,6 +27,9 @@ const previousEnv = {
   APPDATA: process.env.APPDATA,
   USERPROFILE: process.env.USERPROFILE,
   HOME: process.env.HOME,
+  LOCALAPPDATA: process.env.LOCALAPPDATA,
+  XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
 };
 const previousAppName = env.appName;
 
@@ -78,6 +81,12 @@ function useTempHome(home: string): void {
   process.env.USERPROFILE = home;
   process.env.HOME = home;
   process.env.APPDATA = path.join(home, "AppData", "Roaming");
+  // The agent-store base derives from LOCALAPPDATA on Windows and
+  // XDG_STATE_HOME on Linux: without these redirects the real
+  // personal store would leak into enumeration/counts.
+  process.env.LOCALAPPDATA = path.join(home, "AppData", "Local");
+  process.env.XDG_STATE_HOME = path.join(home, ".local", "state");
+  process.env.XDG_CONFIG_HOME = path.join(home, ".config");
 }
 
 async function runPushPresteps(clonePath: string, basePath: string): Promise<void> {
@@ -109,6 +118,21 @@ describe("countFilesAsNextPushWould", () => {
       delete process.env.HOME;
     } else {
       process.env.HOME = previousEnv.HOME;
+    }
+    if (previousEnv.LOCALAPPDATA === undefined) {
+      delete process.env.LOCALAPPDATA;
+    } else {
+      process.env.LOCALAPPDATA = previousEnv.LOCALAPPDATA;
+    }
+    if (previousEnv.XDG_STATE_HOME === undefined) {
+      delete process.env.XDG_STATE_HOME;
+    } else {
+      process.env.XDG_STATE_HOME = previousEnv.XDG_STATE_HOME;
+    }
+    if (previousEnv.XDG_CONFIG_HOME === undefined) {
+      delete process.env.XDG_CONFIG_HOME;
+    } else {
+      process.env.XDG_CONFIG_HOME = previousEnv.XDG_CONFIG_HOME;
     }
     vi.restoreAllMocks();
     if (tmp) {
@@ -165,6 +189,96 @@ describe("countFilesAsNextPushWould", () => {
     expect(keys).not.toContain("dot-grokbuild/mcp.json");
     expect(predicted).toBe(enumerated.length);
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "skips the shadow skill-forge delta when the agent store is canonical (S-9)",
+    async () => {
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-count-store-"));
+      const home = path.join(tmp, "home");
+      useTempHome(home);
+      __setAppName("Cursor");
+      __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+      const user = path.join(home, "AppData", "Roaming", "Cursor", "User");
+      const dot = path.join(home, ".cursor");
+      await writeText(path.join(user, "settings.json"), "{}");
+      await writeText(path.join(user, "extensions.json"), "[]");
+      // Canonical personal agent store holding one live skill.
+      const storeDir = path.join(
+        home,
+        "AppData",
+        "Local",
+        "Cursor",
+        "AgentStores",
+        "cursor_agent_stores",
+        "u4242"
+      );
+      await fs.mkdir(path.join(storeDir, ".sync"), { recursive: true });
+      const storeFiles = path.join(storeDir, "files");
+      await writeText(path.join(storeFiles, "skills", "live", "SKILL.md"), "# live");
+      // Shadow-side forge tree: migration would promote it into
+      // ~/.cursor/skills/live, but enumeration reads the store, so the
+      // predicted count must not gain the shadow delta.
+      await writeText(
+        path.join(dot, "skills", "live-workspace", "skill-snapshot", "extra.md"),
+        "extra"
+      );
+
+      const predicted = await countFilesAsNextPushWould();
+      const enumerated = await enumerateActiveHostFiles();
+      const keys = enumerated.map((entry) => entry.relativeSyncKey);
+      expect(keys).toContain("dot-grokbuild/skills/live/SKILL.md");
+      expect(keys).not.toContain("dot-grokbuild/skills/live/extra.md");
+      expect(predicted).toBe(enumerated.length);
+    }
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "blocked agent-store scan: skills stay out of both enumeration and the predicted count",
+    async () => {
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-count-blocked-"));
+      const home = path.join(tmp, "home");
+      useTempHome(home);
+      __setAppName("Cursor");
+      __setMockGlobalConfig({ "mcp.syncEnabled": false });
+
+      const user = path.join(home, "AppData", "Roaming", "Cursor", "User");
+      const dot = path.join(home, ".cursor");
+      await writeText(path.join(user, "settings.json"), "{}");
+      await writeText(path.join(user, "extensions.json"), "[]");
+      // Personal store whose skills component is a junction: the scan
+      // is blocked (fail closed), so NO skills source may be counted —
+      // neither the store's nor the shadow's.
+      const storeDir = path.join(
+        home,
+        "AppData",
+        "Local",
+        "Cursor",
+        "AgentStores",
+        "cursor_agent_stores",
+        "u4242"
+      );
+      await fs.mkdir(path.join(storeDir, ".sync"), { recursive: true });
+      const storeFiles = path.join(storeDir, "files");
+      const realSkills = path.join(tmp, "real-skills");
+      await writeText(path.join(realSkills, "live", "SKILL.md"), "# live");
+      await fs.mkdir(storeFiles, { recursive: true });
+      try {
+        await fs.symlink(realSkills, path.join(storeFiles, "skills"), "junction");
+      } catch (err) {
+        throw new Error(
+          `symlink creation unavailable in this test environment: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      await writeText(path.join(dot, "skills", "shadow", "SKILL.md"), "# shadow");
+
+      const predicted = await countFilesAsNextPushWould();
+      const enumerated = await enumerateActiveHostFiles();
+      const keys = enumerated.map((entry) => entry.relativeSyncKey);
+      expect(keys.some((k) => k.startsWith("dot-grokbuild/skills/"))).toBe(false);
+      expect(predicted).toBe(enumerated.length);
+    }
+  );
 
   it("matches enumerate-after-presteps on Devin and counts a VSIX that is not on disk yet", async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), "ide-sync-count-devin-"));

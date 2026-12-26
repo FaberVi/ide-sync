@@ -5,7 +5,9 @@ import {
   syncStateIdentity,
   readDestinationSettings,
   normalizeSyncStateDestination,
+  isRepoDestinationConfigured,
 } from "../remote/index.js";
+import { getToken } from "../auth.js";
 import { readExtensionVersion } from "../extension-version.js";
 import type { SyncTabState } from "./sync-tab.js";
 import { renderSyncPane } from "./sync-tab.js";
@@ -55,6 +57,8 @@ function buildSyncTabStateShell(context: vscode.ExtensionContext): SyncTabState 
     behindCount: undefined,
     conflictCount: 0,
     firstSyncOnly: true,
+    destinationConfigured: true,
+    tokenConfigured: true,
   };
 }
 
@@ -71,6 +75,13 @@ export async function buildSyncTabState(
     (syncState
       ? normalizeSyncStateDestination(syncState, destSettings).destination?.type
       : undefined) ?? destSettings.type;
+  const destinationConfigured = isRepoDestinationConfigured();
+  let tokenConfigured = false;
+  try {
+    tokenConfigured = Boolean(await getToken(context));
+  } catch {
+    tokenConfigured = false;
+  }
   const firstSyncOnly = await refreshFirstSyncUiContext(context);
   const cursorDiffers = await resolveCursorDiffersForTab(context, deferHeavyMetrics);
   let fileCount = syncState ? Object.keys(syncState.localChecksums).length : 0;
@@ -122,6 +133,9 @@ export async function buildSyncTabState(
       fileCount,
       remoteLabel: syncState ? syncStateIdentity(syncState) || undefined : undefined,
       remoteUrl: syncState ? remoteUrlForState(syncState) : undefined,
+      destinationConfigured,
+      tokenConfigured,
+      probeError: getRemoteAheadCache()?.probeError,
       destinationKind,
       extensionVersion,
       history,

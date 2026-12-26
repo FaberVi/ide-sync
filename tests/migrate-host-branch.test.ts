@@ -2,13 +2,46 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
+// Capture channel for destination.ts warn-once diagnostics (dynamic
+// import of ../diagnostics.js). `fail` makes appendLine throw so tests
+// can prove a failed log does not record the warned key.
+const warnLog = vi.hoisted(() => ({ lines: [] as string[], fail: false }));
+vi.mock("../src/diagnostics.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/diagnostics.js")>();
+  const channel = {
+    name: "ide-sync-test",
+    appendLine: (line: string) => {
+      if (warnLog.fail) {
+        throw new Error("log unavailable");
+      }
+      warnLog.lines.push(line);
+    },
+    append: () => undefined,
+    show: () => undefined,
+    hide: () => undefined,
+    replace: () => undefined,
+    clear: () => undefined,
+    dispose: () => undefined,
+  };
+  return {
+    ...actual,
+    getLogger: () =>
+      channel as unknown as ReturnType<typeof actual.getLogger>,
+  };
+});
+
 import { collectRepoFullNames, placeholderTreeBody } from "../src/github-repo.js";
 import {
   migrationConfirmModalText,
   runMainBranchMigration,
   type MainBranchMigrationDeps,
 } from "../src/migrate-host-branch.js";
-import { buildRepoSyncState, effectiveSyncBranch, hostSyncBranch } from "../src/remote/destination.js";
+import {
+  activeManifestHost,
+  buildRepoSyncState,
+  effectiveSyncBranch,
+  hostSyncBranch,
+} from "../src/remote/destination.js";
 import { renderSettingsPane, readSettingsValues, updateSettingValue } from "../src/sidebar/settings-tab.js";
 
 const settings = {
@@ -87,6 +120,164 @@ describe("host branch", () => {
     expect(effectiveSyncBranch(settings, undefined, "Grok Build")).toBe("main");
     expect(effectiveSyncBranch(settings, "acme/backup", "Grok Build")).toBe("grok-build");
     expect(effectiveSyncBranch(settings, "acme/backup", "Devin Desktop")).toBe("devin");
+  });
+
+  it("never trusts another host's fleet branch as the saved branch", () => {
+    const onDevinBranch = { ...settings, branch: "devin" };
+    expect(effectiveSyncBranch(onDevinBranch, undefined, "Grok Build")).toBe("main");
+    expect(effectiveSyncBranch(onDevinBranch, undefined, "Antigravity IDE")).toBe("main");
+    const onGrokBranch = { ...settings, branch: "grok-build" };
+    expect(effectiveSyncBranch(onGrokBranch, undefined, "Devin Desktop")).toBe("main");
+    // The host's own fleet branch remains a legitimate saved value.
+    expect(effectiveSyncBranch(onGrokBranch, undefined, "Grok Build")).toBe("grok-build");
+    expect(effectiveSyncBranch(onDevinBranch, undefined, "Devin Desktop")).toBe("devin");
+    // Antigravity completes the matrix: foreign on Grok Build and
+    // Devin, its own on Antigravity; grok-build is foreign there.
+    const onAntigravityBranch = { ...settings, branch: "antigravity" };
+    expect(effectiveSyncBranch(onAntigravityBranch, undefined, "Grok Build")).toBe("main");
+    expect(effectiveSyncBranch(onAntigravityBranch, undefined, "Devin Desktop")).toBe("main");
+    expect(effectiveSyncBranch(onAntigravityBranch, undefined, "Antigravity IDE")).toBe("antigravity");
+    expect(effectiveSyncBranch(onGrokBranch, undefined, "Antigravity IDE")).toBe("main");
+    // A non-fleet custom branch is untouched by this guard.
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "my-branch" }, undefined, "Grok Build")
+    ).toBe("my-branch");
+  });
+
+  it("treats case-variant fleet branch names as foreign (S-6)", () => {
+    // Foreign host branch in the wrong case.
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "Devin" }, undefined, "Grok Build")
+    ).toBe("main");
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "Antigravity" }, undefined, "Devin Desktop")
+    ).toBe("main");
+    // Own fleet branch in the wrong case also falls back: the saved
+    // value is never trusted verbatim, migration stays available.
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "GROK-BUILD" }, undefined, "Grok Build")
+    ).toBe("main");
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "DEVIN" }, undefined, "Devin Desktop")
+    ).toBe("main");
+    // Exact own-branch spelling still passes through.
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "devin" }, undefined, "Devin Desktop")
+    ).toBe("devin");
+  });
+
+  it("never trusts case variants of the default branch", () => {
+    // `Main` is a different branch from `main` on case-sensitive
+    // remotes: trusting the spelling would fork the sync.
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "Main" }, undefined, "Grok Build")
+    ).toBe("main");
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "MAIN" }, undefined, "Devin Desktop")
+    ).toBe("main");
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "main" }, undefined, "Grok Build")
+    ).toBe("main");
+  });
+
+  it("gives an unsupported host no fleet branch (fails closed to main)", () => {
+    expect(hostSyncBranch("Visual Studio Code")).toBe("main");
+    expect(activeManifestHost("Visual Studio Code")).toBeUndefined();
+    // Pre-migration saved grok-build reads as foreign for unsupported.
+    expect(
+      effectiveSyncBranch(
+        { ...settings, branch: "grok-build" },
+        undefined,
+        "Visual Studio Code"
+      )
+    ).toBe("main");
+    // Even post-migration an unsupported host lands on main, never on
+    // a fleet branch it does not own.
+    expect(
+      effectiveSyncBranch(settings, "acme/backup", "Visual Studio Code")
+    ).toBe("main");
+  });
+
+  it("maps manifest hosts per IDE, undefined for unsupported", () => {
+    expect(activeManifestHost("Grok Build")).toBe("grokbuild");
+    expect(activeManifestHost("Cursor")).toBe("grokbuild");
+    expect(activeManifestHost("Devin Desktop")).toBe("devin");
+    expect(activeManifestHost("Antigravity IDE")).toBe("antigravity");
+  });
+
+  it("does not Unicode-fold lookalike branch names into the guards", () => {
+    // ASCII-only folding: `MA\u0130N` (Latin capital I with dot) and a
+    // Kelvin-sign `gro\u212A-build` are NOT main/fleet variants — they
+    // pass through verbatim as the distinct branch names git sees,
+    // instead of being folded (or rejected) by Unicode lowercasing.
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "MA\u0130N" }, undefined, "Grok Build")
+    ).toBe("MA\u0130N");
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "gro\u212A-build" }, undefined, "Grok Build")
+    ).toBe("gro\u212A-build");
+    expect(
+      effectiveSyncBranch({ ...settings, branch: "DEV\u0130N" }, undefined, "Grok Build")
+    ).toBe("DEV\u0130N");
+  });
+
+  it("warns once per unsafe branch value, LRU-evicted past the 32-key cap", async () => {
+    warnLog.lines.length = 0;
+    warnLog.fail = false;
+    const unsafeLinesFor = (branch: string): number =>
+      warnLog.lines.filter((l) => l.includes(`"${branch}"`)).length;
+    const trigger = (branch: string): void => {
+      expect(
+        effectiveSyncBranch({ ...settings, branch }, undefined, "Grok Build")
+      ).toBe("main");
+    };
+    const branchName = (i: number): string => `-warn-${String(i).padStart(2, "0")}`;
+
+    // Fill the warn set to its 32-key cap, one flush per value so the
+    // recording order matches insertion order.
+    for (let i = 1; i <= 33; i += 1) {
+      const branch = branchName(i);
+      trigger(branch);
+      await vi.waitFor(() => expect(unsafeLinesFor(branch)).toBe(1));
+    }
+    // Adding the 33rd value evicted only the oldest (-warn-01):
+    // -warn-02 stays silent, -warn-01 warns again (evicting -warn-02).
+    trigger(branchName(2));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(unsafeLinesFor(branchName(2))).toBe(1);
+    trigger(branchName(1));
+    await vi.waitFor(() => expect(unsafeLinesFor(branchName(1))).toBe(2));
+    trigger(branchName(2));
+    await vi.waitFor(() => expect(unsafeLinesFor(branchName(2))).toBe(2));
+    // -warn-04 was never evicted: still silent.
+    trigger(branchName(4));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(unsafeLinesFor(branchName(4))).toBe(1);
+  });
+
+  it("does not record a warned key when the log write fails (retries later)", async () => {
+    warnLog.lines.length = 0;
+    const branch = "-warnfail";
+    const linesFor = (): number =>
+      warnLog.lines.filter((l) => l.includes(`"${branch}"`)).length;
+    const trigger = (): void => {
+      expect(
+        effectiveSyncBranch({ ...settings, branch }, undefined, "Grok Build")
+      ).toBe("main");
+    };
+    warnLog.fail = true;
+    trigger();
+    trigger();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(linesFor()).toBe(0);
+    // The failures above must not have silenced the value: once the
+    // log works again the next trigger warns exactly once.
+    warnLog.fail = false;
+    trigger();
+    await vi.waitFor(() => expect(linesFor()).toBe(1));
+    trigger();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(linesFor()).toBe(1);
   });
 });
 

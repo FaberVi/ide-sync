@@ -5,6 +5,29 @@ import * as path from "node:path";
 
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
+type EnumerateResult = {
+  entries: unknown[];
+  incompleteDirs: string[];
+  absentPrefixes: string[];
+  oversizedPaths: string[];
+  shadowedSkillKeys?: string[];
+};
+const enumerateActiveHostWithCompleteness = vi.hoisted(() =>
+  vi.fn(async (): Promise<EnumerateResult> => ({
+    entries: [],
+    incompleteDirs: [],
+    absentPrefixes: [],
+    oversizedPaths: [],
+  }))
+);
+vi.mock("../src/host-profile.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/host-profile.js")>();
+  return {
+    ...actual,
+    enumerateActiveHostWithCompleteness,
+  };
+});
+
 const ensureExtensionsJsonOnDisk = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../src/extensions.js", () => ({
   ensureExtensionsJsonOnDisk,
@@ -19,6 +42,15 @@ import {
   resolveSyncCardStatus,
 } from "../src/cursor-differs.js";
 import * as copy from "../src/sync-copy.js";
+
+function spyCloneHashes(hashes: Record<string, string>) {
+  return vi.spyOn(copy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+    checksums: hashes,
+    unreadableKeys: [],
+    missingEntryKeys: [],
+    degraded: false,
+  });
+}
 
 function context(): import("vscode").ExtensionContext {
   return {
@@ -145,11 +177,11 @@ describe("computeCursorDiffers", () => {
     ensureExtensionsJsonOnDisk.mockImplementation(async () => {
       order.push("extensions");
     });
-    vi.spyOn(copy, "hashCursorSyncFiles").mockImplementation(async () => {
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockImplementation(async () => {
       order.push("hash");
-      return hashes;
+      return { checksums: hashes, failures: [] };
     });
-    vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue(hashes);
+    spyCloneHashes(hashes);
     expect(await computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")).toBe(
       false
     );
@@ -157,19 +189,18 @@ describe("computeCursorDiffers", () => {
   });
 
   it("is true when a local file hash differs", async () => {
-    vi.spyOn(copy, "hashCursorSyncFiles").mockResolvedValue({
-      "grokbuild-user/settings.json": "local",
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: { "grokbuild-user/settings.json": "local" },
+      failures: [],
     });
-    vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue({
-      "grokbuild-user/settings.json": "clone",
-    });
+    spyCloneHashes({ "grokbuild-user/settings.json": "clone" });
     expect(await computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")).toBe(
       true
     );
   });
 
   it("propagates hashing errors so the scheduler can treat them as action error", async () => {
-    vi.spyOn(copy, "hashCursorSyncFiles").mockRejectedValue(new Error("io"));
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockRejectedValue(new Error("io"));
     await expect(
       computeCursorDiffers(context(), "/tmp/clone", "cursor-sync")
     ).rejects.toThrow("io");
@@ -184,8 +215,11 @@ describe("computeCursorDiffers", () => {
         JSON.stringify({ schemaVersion: 1, host: "cursor", files: {} })
       );
       const hashes = { "grokbuild-user/settings.json": "aaa" };
-      vi.spyOn(copy, "hashCursorSyncFiles").mockResolvedValue(hashes);
-      const cloneHash = vi.spyOn(copy, "hashCloneSyncFiles").mockResolvedValue(hashes);
+      vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+        checksums: hashes,
+        failures: [],
+      });
+      const cloneHash = spyCloneHashes(hashes);
       expect(await computeCursorDiffers(context(), clonePath, "ide-sync")).toBe(
         false
       );
@@ -193,5 +227,230 @@ describe("computeCursorDiffers", () => {
     } finally {
       await fs.rm(clonePath, { recursive: true, force: true });
     }
+  });
+
+  it("ignores shadow skill keys when canonical hashes match", async () => {
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
+    const canonicalEntries = [
+      {
+        relativeSyncKey: "grokbuild-user/settings.json",
+        absolutePath: "/home/me/.cursor/settings.json",
+      },
+    ];
+    enumerateActiveHostWithCompleteness.mockResolvedValueOnce({
+      entries: canonicalEntries,
+      incompleteDirs: [],
+      absentPrefixes: [],
+      oversizedPaths: [],
+      shadowedSkillKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
+    });
+    const hashSpy = vi
+      .spyOn(copy, "hashCursorSyncFilesWithFailures")
+      .mockImplementation(async (entries) => {
+        // Derive checksums from the argument so hashing anything
+        // other than the canonical enumeration entries fails here.
+        const checksums: Record<string, string> = {};
+        for (const entry of entries) {
+          checksums[entry.relativeSyncKey] = hashes[
+            entry.relativeSyncKey as keyof typeof hashes
+          ] ?? "unexpected";
+        }
+        return { checksums, failures: [] };
+      });
+    spyCloneHashes(hashes);
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      false
+    );
+    expect(hashSpy).toHaveBeenCalledWith(canonicalEntries);
+  });
+
+  it("differs when a shadowed skill key case-folds onto a clone key", async () => {
+    // The shadow copy carries an uppercased key spelling; on a
+    // case-folding clone filesystem it names the same entry as the
+    // canonical clone key, so the shadow counts as a difference.
+    enumerateActiveHostWithCompleteness.mockResolvedValueOnce({
+      entries: [],
+      incompleteDirs: [],
+      absentPrefixes: [],
+      oversizedPaths: [],
+      shadowedSkillKeys: ["DOT-GROKBUILD/SKILLS/FOO/SKILL.MD"],
+    });
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: {},
+      failures: [],
+    });
+    spyCloneHashes({ "dot-grokbuild/skills/foo/SKILL.md": "x" });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
+  });
+
+  it("is true when enumeration is incomplete even if hashes match", async () => {
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
+    enumerateActiveHostWithCompleteness.mockResolvedValueOnce({
+      entries: [
+        {
+          relativeSyncKey: "grokbuild-user/settings.json",
+          absolutePath: "/home/me/.cursor/settings.json",
+        },
+      ],
+      incompleteDirs: ["/home/me/.cursor/skills/linked"],
+      absentPrefixes: [],
+      oversizedPaths: [],
+    });
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: hashes,
+      failures: [],
+    });
+    const cloneHash = spyCloneHashes(hashes);
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
+    expect(cloneHash).not.toHaveBeenCalled();
+  });
+
+  it("is true when hashing reports failures even if checksums match", async () => {
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: hashes,
+      failures: ["grokbuild-user/settings.json"],
+    });
+    spyCloneHashes(hashes);
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
+  });
+
+  it("is true when the clone hash read is degraded even if checksums match", async () => {
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: hashes,
+      failures: [],
+    });
+    vi.spyOn(copy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+      checksums: hashes,
+      unreadableKeys: [],
+      missingEntryKeys: [],
+      degraded: true,
+    });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
+  });
+
+  it("is true when the clone still holds a divergent shadow skill key", async () => {
+    const canonicalEntries = [
+      {
+        relativeSyncKey: "grokbuild-user/settings.json",
+        absolutePath: "/home/me/.cursor/settings.json",
+      },
+    ];
+    enumerateActiveHostWithCompleteness.mockResolvedValueOnce({
+      entries: canonicalEntries,
+      incompleteDirs: [],
+      absentPrefixes: [],
+      oversizedPaths: [],
+      shadowedSkillKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
+    });
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: { "grokbuild-user/settings.json": "aaa" },
+      failures: [],
+    });
+    // Canonical hashes match, but the clone holds the shadowed key:
+    // Push would refuse, so the card must not claim Synced.
+    spyCloneHashes({
+      "grokbuild-user/settings.json": "aaa",
+      "dot-grokbuild/skills/foo/SKILL.md": "clone-shadow-copy",
+    });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
+  });
+
+  it("is false when the store holds its own copy of the divergent shadow key and hashes match", async () => {
+    // Steady state after a successful Push: the clone holds the store
+    // copy, the shadow copy diverges, but Push publishes from the
+    // store — the card must be able to claim Synced.
+    const canonicalEntries = [
+      {
+        relativeSyncKey: "dot-grokbuild/skills/foo/SKILL.md",
+        absolutePath: "/home/me/store/skills/foo/SKILL.md",
+      },
+    ];
+    enumerateActiveHostWithCompleteness.mockResolvedValueOnce({
+      entries: canonicalEntries,
+      incompleteDirs: [],
+      absentPrefixes: [],
+      oversizedPaths: [],
+      shadowedSkillKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
+    });
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: { "dot-grokbuild/skills/foo/SKILL.md": "same" },
+      failures: [],
+    });
+    spyCloneHashes({
+      "dot-grokbuild/skills/foo/SKILL.md": "same",
+    });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      false
+    );
+  });
+
+  it("is false when the clone does not hold the shadowed skill key", async () => {
+    const canonicalEntries = [
+      {
+        relativeSyncKey: "grokbuild-user/settings.json",
+        absolutePath: "/home/me/.cursor/settings.json",
+      },
+    ];
+    enumerateActiveHostWithCompleteness.mockResolvedValueOnce({
+      entries: canonicalEntries,
+      incompleteDirs: [],
+      absentPrefixes: [],
+      oversizedPaths: [],
+      shadowedSkillKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
+    });
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: { "grokbuild-user/settings.json": "aaa" },
+      failures: [],
+    });
+    spyCloneHashes({ "grokbuild-user/settings.json": "aaa" });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      false
+    );
+  });
+
+  it("is true when a clone file is unreadable even if local hashes match", async () => {
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: hashes,
+      failures: [],
+    });
+    vi.spyOn(copy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+      checksums: hashes,
+      unreadableKeys: ["dot-grokbuild/skills/foo/SKILL.md"],
+      missingEntryKeys: [],
+      degraded: false,
+    });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
+  });
+
+  it("is true when a clone file has no manifest entry even if hashes match", async () => {
+    const hashes = { "grokbuild-user/settings.json": "aaa" };
+    vi.spyOn(copy, "hashCursorSyncFilesWithFailures").mockResolvedValue({
+      checksums: hashes,
+      failures: [],
+    });
+    vi.spyOn(copy, "hashCloneSyncFilesDetailed").mockResolvedValue({
+      checksums: hashes,
+      unreadableKeys: [],
+      missingEntryKeys: ["dot-grokbuild/hooks.json"],
+      degraded: false,
+    });
+    expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
+      true
+    );
   });
 });

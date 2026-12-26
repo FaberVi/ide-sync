@@ -24,7 +24,7 @@ export interface ResolvedScheduleInterval {
 export function resolveScheduleInterval(
   config: vscode.WorkspaceConfiguration
 ): ResolvedScheduleInterval {
-  const enabled = config.get<boolean>("schedule.enabled") ?? true;
+  const enabled = config.get<boolean>("schedule.enabled") ?? false;
   const unitRaw = config.get<string>("schedule.intervalUnit");
   const unit: ScheduleIntervalUnit =
     unitRaw === "seconds" || unitRaw === "minutes"
