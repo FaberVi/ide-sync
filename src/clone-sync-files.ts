@@ -12,10 +12,7 @@ import {
 import { enumerateActiveHostFiles, isBlockedActiveHostSyncKey } from "./host-profile.js";
 import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
 import { isLegacyDashedRelative } from "./remote/path-map.js";
-import {
-  excludeJsonKeysForSyncKey,
-  stripExcludedJsonKeys,
-} from "./json-key-filter.js";
+import { transformForSyncRepository } from "./sync-transform.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
@@ -544,7 +541,7 @@ export async function hashCursorSyncFiles(
     try {
       const buf = await fs.readFile(entry.absolutePath);
       out[entry.relativeSyncKey] = computeChecksum(
-        stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
+        transformForSyncRepository(buf, entry.relativeSyncKey, { roots })
       );
     } catch {
       // skip unreadable
@@ -558,7 +555,8 @@ export async function hashCursorSyncFiles(
  * otherwise its key would look locally deleted and be pushed as a deletion.
  */
 export async function hashCursorSyncFilesWithFailures(
-  entries: readonly SyncFileEntry[]
+  entries: readonly SyncFileEntry[],
+  roots?: SyncRoots
 ): Promise<{ checksums: Record<string, string>; failures: string[] }> {
   const checksums: Record<string, string> = {};
   const failures: string[] = [];
@@ -566,7 +564,7 @@ export async function hashCursorSyncFilesWithFailures(
     try {
       const buf = await fs.readFile(entry.absolutePath);
       checksums[entry.relativeSyncKey] = computeChecksum(
-        stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
+        transformForSyncRepository(buf, entry.relativeSyncKey, { roots })
       );
     } catch {
       failures.push(entry.relativeSyncKey);
@@ -682,7 +680,7 @@ export async function hashCloneSyncFilesDetailed(
     }
     try {
       const buf = await readCloneBuffer(abs, key, manifest);
-      out[key] = computeChecksum(stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key)));
+      out[key] = computeChecksum(transformForSyncRepository(buf, key));
     } catch {
       if (manifest !== undefined && manifestEntryFor(manifest, key) === undefined) {
         missingEntryKeys.push(key);

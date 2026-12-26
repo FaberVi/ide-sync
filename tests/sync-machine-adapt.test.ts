@@ -1,0 +1,278 @@
+import { Buffer } from "node:buffer";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("vscode", () => import("./__mocks__/vscode.js"));
+import {
+  buildMachinePathContext,
+  MACHINE_PATH_PLACEHOLDERS,
+} from "../src/machine-path-context.js";
+import {
+  adaptPathStringForTests,
+  canonicalizeMachinePaths,
+  hookCommandSatisfiable,
+  localizeMachinePaths,
+} from "../src/sync-machine-adapt.js";
+import { transformForSyncRepository, transformForLocalMachine } from "../src/sync-transform.js";
+
+const envSnapshot = { ...process.env };
+
+afterEach(() => {
+  for (const key of Object.keys(process.env)) {
+    if (!(key in envSnapshot)) {
+      delete process.env[key];
+    }
+  }
+  for (const [key, value] of Object.entries(envSnapshot)) {
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+});
+
+function winCtx(profile: string): ReturnType<typeof buildMachinePathContext> {
+  process.env.USERPROFILE = profile;
+  process.env.APPDATA = path.win32.join(profile, "AppData", "Roaming");
+  process.env.LOCALAPPDATA = path.win32.join(profile, "AppData", "Local");
+  const cursor = path.win32.join(profile, ".cursor");
+  return buildMachinePathContext("win32", {
+    cursorUser: path.win32.join(process.env.APPDATA, "Cursor", "User"),
+    dotCursor: cursor,
+  });
+}
+
+describe("sync-machine-adapt", () => {
+  it("builds win32 placeholder anchors for profile literals", () => {
+    const profile = "C:\\Users\\Utente";
+    const ctx = winCtx(profile);
+    expect(ctx.literalToPlaceholder.length).toBeGreaterThan(0);
+  });
+
+  it("adapts Windows profile paths in JSON escaped, backslash, and forward-slash forms", () => {
+    const profile = "C:\\Users\\Utente";
+    const ctx = winCtx(profile);
+    const samples = [
+      "C:\\Users\\Utente\\AppData\\Local\\ai-memory",
+      "C:/Users/Utente/.cursor/ponytail/hooks/run.js",
+      "C:\\\\Users\\\\Utente\\\\AppData\\\\Local\\\\Programs\\\\ai-memory\\\\ai-memory.exe",
+    ];
+    for (const sample of samples) {
+      const remote = adaptPathStringForTests(sample, ctx, "toRemote");
+      const hasPlaceholder =
+        remote.includes(MACHINE_PATH_PLACEHOLDERS.userProfile) ||
+        remote.includes(MACHINE_PATH_PLACEHOLDERS.localAppData) ||
+        remote.includes(MACHINE_PATH_PLACEHOLDERS.home) ||
+        remote.includes(MACHINE_PATH_PLACEHOLDERS.cursor);
+      expect(hasPlaceholder, `sample=${JSON.stringify(sample)} remote=${JSON.stringify(remote)}`).toBe(
+        true
+      );
+      expect(remote).not.toContain("Utente");
+    }
+  });
+
+  it("localizes portable placeholders onto another Windows user profile", () => {
+    const sourceProfile = "C:\\Users\\Utente";
+    const targetProfile = "C:\\Users\\vince";
+    const sourceCtx = winCtx(sourceProfile);
+    const targetCtx = winCtx(targetProfile);
+
+    const remotePath = adaptPathStringForTests(
+      path.win32.join(sourceProfile, ".cursor", "hooks", "x.js"),
+      sourceCtx,
+      "toRemote"
+    );
+
+    const localized = adaptPathStringForTests(remotePath, targetCtx, "toLocal");
+    expect(localized).toBe(path.win32.join(targetProfile, ".cursor", "hooks", "x.js"));
+  });
+
+  it("adapts legacy literal hooks.json from another user when pulling", () => {
+    const legacy = JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          beforeSubmitPrompt: [
+            {
+              command:
+                "C:\\\\Users\\\\Utente\\\\AppData\\\\Local\\\\Programs\\\\ai-memory\\\\ai-memory.exe",
+            },
+          ],
+        },
+      },
+      null,
+      2
+    );
+    const syncKey = "dot-grokbuild/hooks.json";
+    const targetProfile = "C:\\Users\\vince";
+    process.env.USERPROFILE = targetProfile;
+    process.env.APPDATA = path.win32.join(targetProfile, "AppData", "Roaming");
+    process.env.LOCALAPPDATA = path.win32.join(targetProfile, "AppData", "Local");
+    const { buf } = localizeMachinePaths(Buffer.from(legacy, "utf8"), syncKey, undefined, {
+      platform: "win32",
+      probe: {
+        existsSync: () => true,
+        pathInPath: () => true,
+      },
+    });
+    const text = buf.toString("utf8");
+    expect(text).toContain("vince");
+    expect(text).not.toContain("Utente");
+    expect(text).toContain("ai-memory.exe");
+  });
+
+  it("keeps satisfiable hooks and skips missing script/binary paths", () => {
+    const profile = path.join(os.tmpdir(), "hook-user");
+    const script = path.join(profile, ".cursor", "hooks", "ok.js");
+    const hooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          stop: [
+            { command: `node ${script}` },
+            { command: "C:\\\\Missing\\\\rtk.exe run" },
+          ],
+        },
+      },
+      null,
+      2
+    );
+    process.env.USERPROFILE = profile;
+    const probe = {
+      existsSync: (p: string) => p === script,
+      pathInPath: (name: string) => name.toLowerCase() === "node",
+    };
+    const { buf, diagnostics } = localizeMachinePaths(
+      Buffer.from(hooks, "utf8"),
+      "dot-grokbuild/hooks.json",
+      undefined,
+      { probe }
+    );
+    const parsed = JSON.parse(buf.toString("utf8")) as {
+      hooks: { stop: Array<{ command: string }> };
+    };
+    expect(parsed.hooks.stop).toHaveLength(1);
+    expect(parsed.hooks.stop[0]!.command).toContain("ok.js");
+    expect(diagnostics.skippedHooks.length).toBeGreaterThan(0);
+  });
+
+  it("round-trips push/pull checksums via portable placeholders", () => {
+    const profileA = path.join(os.tmpdir(), "user-a");
+    const profileB = path.join(os.tmpdir(), "user-b");
+    const syncKey = "dot-grokbuild/mcp.json";
+    const localMcp = JSON.stringify(
+      {
+        mcpServers: {
+          demo: {
+            command: path.join(profileA, "tools", "server.exe"),
+            args: [path.join(profileA, ".cursor", "cfg.json")],
+          },
+        },
+      },
+      null,
+      2
+    );
+    process.env.HOME = profileA;
+    delete process.env.USERPROFILE;
+    const remote = transformForSyncRepository(Buffer.from(localMcp, "utf8"), syncKey);
+    expect(remote.toString("utf8")).toContain(MACHINE_PATH_PLACEHOLDERS.home);
+
+    process.env.HOME = profileB;
+    delete process.env.USERPROFILE;
+    const probe = {
+      existsSync: (p: string) =>
+        p.endsWith("server.exe") || p.endsWith("cfg.json"),
+      pathInPath: () => true,
+    };
+    const { buf: pulled } = transformForLocalMachine(remote, syncKey);
+    const pulledHash = transformForSyncRepository(
+      Buffer.from(
+        JSON.stringify(JSON.parse(pulled.toString("utf8")), null, 2) + "\n",
+        "utf8"
+      ),
+      syncKey
+    );
+    expect(transformForSyncRepository(pulled, syncKey).equals(remote)).toBe(true);
+    process.env.USERPROFILE = profileB;
+    const localB = pulled.toString("utf8");
+    expect(localB).toContain("user-b");
+    expect(localB).not.toContain(`${path.sep}user-a${path.sep}`);
+    expect(
+      transformForSyncRepository(pulled, syncKey).equals(
+        transformForSyncRepository(
+          transformForLocalMachine(remote, syncKey).buf,
+          syncKey
+        )
+      )
+    ).toBe(true);
+  });
+
+  it("merges remote-only unsatisfiable hooks on push instead of dropping them", () => {
+    const syncKey = "dot-grokbuild/hooks.json";
+    const cloneHooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          beforeSubmitPrompt: [
+            {
+              command:
+                "${ideSync:userProfile}\\\\AppData\\\\Local\\\\Programs\\\\ai-memory\\\\ai-memory.exe",
+            },
+          ],
+        },
+      },
+      null,
+      2
+    );
+    const localHooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          beforeSubmitPrompt: [{ command: "node -v" }],
+        },
+      },
+      null,
+      2
+    );
+    process.env.USERPROFILE = path.join(os.tmpdir(), "ge76");
+    const probe = {
+      existsSync: () => false,
+      pathInPath: (name: string) => name === "node",
+    };
+    const merged = canonicalizeMachinePaths(Buffer.from(localHooks, "utf8"), syncKey, undefined, {
+      cloneBuf: Buffer.from(cloneHooks, "utf8"),
+      probe,
+    });
+    const parsed = JSON.parse(merged.toString("utf8")) as {
+      hooks: { beforeSubmitPrompt: Array<{ command: string }> };
+    };
+    expect(parsed.hooks.beforeSubmitPrompt).toHaveLength(2);
+    const commands = parsed.hooks.beforeSubmitPrompt.map((h) => h.command);
+    expect(commands.some((c) => c.includes("ai-memory"))).toBe(true);
+    expect(commands.some((c) => c.includes("node"))).toBe(true);
+  });
+
+  it("does not mutate unrelated markdown examples without absolute paths", () => {
+    const md = "# Skill\n\nUse `C:\\not-a-real-user-profile` only as docs.\n";
+    const { buf } = localizeMachinePaths(Buffer.from(md, "utf8"), "dot-grokbuild/skills/demo/SKILL.md");
+    expect(buf.toString("utf8")).toBe(md);
+  });
+
+  it("hookCommandSatisfiable respects PATH for bare CLI names", () => {
+    const ctx = buildMachinePathContext(process.platform);
+    expect(
+      hookCommandSatisfiable("definitely-not-a-real-cli-xyz", ctx, {
+        existsSync: () => false,
+        pathInPath: () => false,
+      })
+    ).toBe(false);
+    expect(
+      hookCommandSatisfiable("node -v", ctx, {
+        existsSync: () => false,
+        pathInPath: (n) => n === "node",
+      })
+    ).toBe(true);
+  });
+});

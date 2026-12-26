@@ -728,7 +728,10 @@ describe("sync-copy", () => {
         profileName: "default",
       });
       const nested = path.join(clone, "cursor-sync", "grokbuild-user", "settings.json");
-      expect(await fs.readFile(nested, "utf8")).toBe(liveRaw);
+      const written = await fs.readFile(nested, "utf8");
+      const parsed = JSON.parse(written) as { "python.defaultInterpreterPath"?: string };
+      expect(parsed["python.defaultInterpreterPath"]).toContain("${ideSync:");
+      expect(parsed["python.defaultInterpreterPath"]).not.toContain("Utente");
     } finally {
       __clearMockGlobalConfigKeys("excludeJsonKeys");
     }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Per-PC machine adaptation when pulling or pushing hooks, MCP configs, settings, and other text artifacts that embed profile paths: user home, `AppData`, `~/.cursor`, and related anchors are normalized to portable `${ideSync:…}` placeholders in the sync repository (while remaining backward-compatible with legacy repos that still store literal `C:\Users\…` paths), expanded to the current machine on pull, and hooks whose scripts or binaries are missing on the target PC are skipped locally with output-channel diagnostics instead of breaking Grok Build/Devin/Antigravity. Pushing merges hook configs so removing an unavailable hook on one PC does not delete another machine's entry from the remote copy.
+
 ### Fixed
 - Push and Sync no longer leave skills on the remote when a skill was removed while the IDE was closed: vacant-refill used to copy the remote skill back into an empty local shell before mirror-delete, and the vacant guard then skipped deleting it. Sync state now detects offline skill deletions (missing or vacant canonical folder with prior checksums or pending deletions) and publishes the removal instead of refilling.
 

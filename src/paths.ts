@@ -24,10 +24,8 @@ import {
   resolveAgentStoreScan,
 } from "./agent-store.js";
 import { computeChecksum } from "./packaging.js";
-import {
-  excludeJsonKeysForSyncKey,
-  stripExcludedJsonKeys,
-} from "./json-key-filter.js";
+import { excludeJsonKeysForSyncKey } from "./json-key-filter.js";
+import { transformForSyncRepository } from "./sync-transform.js";
 import type { SyncFileEntry } from "./types.js";
 
 export interface SyncRoots {
@@ -353,7 +351,7 @@ async function strippedEntryChecksum(entry: SyncFileEntry): Promise<string | und
   try {
     const buf = await fs.readFile(entry.absolutePath);
     return computeChecksum(
-      stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
+      transformForSyncRepository(buf, entry.relativeSyncKey)
     );
   } catch {
     return undefined;
