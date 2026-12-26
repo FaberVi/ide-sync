@@ -186,6 +186,9 @@ export function resolveSyncRoots(
     if (isUsableHomePath(envHome, platform)) {
       return envHome;
     }
+    if (envHome !== undefined && envHome !== "") {
+      throw new Error("Cannot determine an absolute home directory for IDE Sync layouts");
+    }
     const hd = os.homedir();
     if (isUsableHomePath(hd, platform)) {
       return hd;

@@ -6,10 +6,12 @@ import * as path from "node:path";
 vi.mock("vscode", () => import("./__mocks__/vscode.js"));
 
 import { syncPrivateExtensionPackages } from "../src/extension-packages.js";
+import { resolveAntigravityLayout } from "../src/host-antigravity.js";
 import {
   activeHostKind,
   enumerateActiveHostFiles,
   privateVsixRoot,
+  resolveDevinLayout,
 } from "../src/host-profile.js";
 import { resolveSyncRoots } from "../src/paths.js";
 import { listVacantSkillRestoreKeys } from "../src/restore-vacant-skill-folders.js";
@@ -148,8 +150,7 @@ describe("countFilesAsNextPushWould", () => {
     __setAppName("Cursor");
     __setMockGlobalConfig({ "mcp.syncEnabled": false });
 
-    const user = path.join(home, "AppData", "Roaming", "Cursor", "User");
-    const dot = path.join(home, ".cursor");
+    const { cursorUser: user, dotCursor: dot } = resolveSyncRoots();
     await writeText(path.join(user, "settings.json"), "{}");
     await writeText(path.join(user, "extensions.json"), "[]");
     await writePrivateVsixSource(dot);
@@ -286,12 +287,13 @@ describe("countFilesAsNextPushWould", () => {
     useTempHome(home);
     __setAppName("Devin Desktop");
 
-    const user = path.join(home, "AppData", "Roaming", "Devin", "User");
-    const dot = path.join(home, ".devin");
+    const devin = resolveDevinLayout();
+    const user = devin.ideUser;
+    const dot = devin.dotDevin;
     await writeText(path.join(user, "settings.json"), "{}");
     await writeText(path.join(user, "extensions.json"), "[]");
     await writePrivateVsixSource(dot);
-    await fs.mkdir(path.join(home, "AppData", "Roaming", "devin", "skills", "demo"), {
+    await fs.mkdir(path.join(devin.agentDir, "skills", "demo"), {
       recursive: true,
     });
 
@@ -327,14 +329,15 @@ describe("countFilesAsNextPushWould", () => {
     useTempHome(home);
     __setAppName("Antigravity IDE");
 
-    const user = path.join(home, "AppData", "Roaming", "Antigravity IDE", "User");
+    const agy = resolveAntigravityLayout();
+    const user = agy.ideUser;
     await writeText(path.join(user, "settings.json"), "{}");
     await writeText(path.join(user, "extensions.json"), "[]");
-    await writePrivateVsixSource(path.join(home, ".antigravity-ide"));
-    await fs.mkdir(path.join(home, ".gemini", "config", "skills", "demo"), { recursive: true });
-    await writeText(path.join(home, ".gemini", "config", "AGENTS.md"), "config agents");
-    await writeText(path.join(home, ".gemini", "AGENTS.md"), "root agents");
-    await writeText(path.join(home, ".gemini", "GEMINI.md"), "gemini");
+    await writePrivateVsixSource(path.dirname(path.dirname(agy.installedExtensionsManifest)));
+    await fs.mkdir(path.join(agy.geminiConfig, "skills", "demo"), { recursive: true });
+    await writeText(path.join(agy.geminiConfig, "AGENTS.md"), "config agents");
+    await writeText(path.join(agy.geminiRoot, "AGENTS.md"), "root agents");
+    await writeText(path.join(agy.geminiRoot, "GEMINI.md"), "gemini");
 
     const clone = path.join(tmp, "clone");
     await writeText(

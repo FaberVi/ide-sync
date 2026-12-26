@@ -198,7 +198,8 @@ describe("push from a stub clone with a rich leftover backup", () => {
       await runGit({ args: ["push", "origin", "HEAD:grok-build"], cwd: seed });
 
       await writeGrokBuildLocalBackup(home);
-      const user = path.join(home, "AppData", "Roaming", "Cursor", "User");
+      const { resolveSyncRoots } = await import("../src/paths.js");
+      const user = resolveSyncRoots().cursorUser;
       await writeText(
         path.join(user, "vsix", "fabervi.cursor-sync-3.3.0.vsix"),
         "current-package"
@@ -225,10 +226,11 @@ describe("push from a stub clone with a rich leftover backup", () => {
       const { runGit, bare, home, storage } = await preparePushFixture(
         "ide-sync-push-stub-"
       );
-      const user = path.join(home, "AppData", "Roaming", "Cursor", "User");
+      const { resolveSyncRoots } = await import("../src/paths.js");
+      const { cursorUser: user, dotCursor: dot } = resolveSyncRoots();
       await writeText(path.join(user, "settings.json"), '{"live":true}');
       await writeText(path.join(user, "extensions.json"), "[]");
-      await fs.mkdir(path.join(home, ".cursor"), { recursive: true });
+      await fs.mkdir(dot, { recursive: true });
 
       const { executePush } = await import("../src/push.js");
       const ok = await executePush(mockExtensionContext(storage));

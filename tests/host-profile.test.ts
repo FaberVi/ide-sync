@@ -131,8 +131,12 @@ describe("Devin layout", () => {
       APPDATA: "C:\\Users\\me\\AppData\\Roaming",
       USERPROFILE: "C:\\Users\\me",
     });
-    expect(layout.ideUser).toBe(path.join("C:\\Users\\me\\AppData\\Roaming", "Devin", "User"));
-    expect(layout.agentDir).toBe(path.join("C:\\Users\\me\\AppData\\Roaming", "devin"));
+    expect(layout.ideUser).toBe(
+      path.win32.join("C:\\Users\\me\\AppData\\Roaming", "Devin", "User")
+    );
+    expect(layout.agentDir).toBe(
+      path.win32.join("C:\\Users\\me\\AppData\\Roaming", "devin")
+    );
     expect(layout.ideUser.startsWith(layout.agentDir + path.sep) || layout.agentDir.startsWith(layout.ideUser)).toBe(false);
   });
 
@@ -260,12 +264,12 @@ describe("Antigravity layout", () => {
       USERPROFILE: "C:\\Users\\me",
     });
     expect(layout.ideUser).toBe(
-      path.join("C:\\Users\\me\\AppData\\Roaming", "Antigravity IDE", "User")
+      path.win32.join("C:\\Users\\me\\AppData\\Roaming", "Antigravity IDE", "User")
     );
-    expect(layout.geminiConfig).toBe(path.join("C:\\Users\\me", ".gemini", "config"));
-    expect(layout.geminiRoot).toBe(path.join("C:\\Users\\me", ".gemini"));
+    expect(layout.geminiConfig).toBe(path.win32.join("C:\\Users\\me", ".gemini", "config"));
+    expect(layout.geminiRoot).toBe(path.win32.join("C:\\Users\\me", ".gemini"));
     expect(layout.installedExtensionsManifest).toBe(
-      path.join("C:\\Users\\me", ".antigravity-ide", "extensions", "extensions.json")
+      path.win32.join("C:\\Users\\me", ".antigravity-ide", "extensions", "extensions.json")
     );
   });
 

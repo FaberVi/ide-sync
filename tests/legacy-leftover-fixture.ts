@@ -244,6 +244,8 @@ export function useTempHome(home: string): void {
   process.env.HOME = home;
   process.env.APPDATA = path.join(home, "AppData", "Roaming");
   process.env.LOCALAPPDATA = path.join(home, "AppData", "Local");
+  process.env.XDG_STATE_HOME = path.join(home, ".local", "state");
+  process.env.XDG_CONFIG_HOME = path.join(home, ".config");
 }
 
 export async function writeGrokBuildLocalBackup(home: string): Promise<{
@@ -253,23 +255,26 @@ export async function writeGrokBuildLocalBackup(home: string): Promise<{
   keybindings: string;
   agent: string;
   settings: string;
+  extensions: string;
 }> {
-  const user = path.join(home, "AppData", "Roaming", "Cursor", "User");
-  const dot = path.join(home, ".cursor");
+  useTempHome(home);
+  const { resolveSyncRoots } = await import("../src/paths.js");
+  const { cursorUser: user, dotCursor: dot } = resolveSyncRoots();
   const settings = path.join(user, "settings.json");
+  const extensions = path.join(user, "extensions.json");
   const keybindings = path.join(user, "keybindings.json");
   const skill = path.join(dot, "skills", "keep", "SKILL.md");
   const hooks = path.join(dot, "hooks.json");
   const mcp = path.join(dot, "mcp.json");
   const agent = path.join(dot, "agents", "reviewer.md");
   await writeText(settings, '{"live":true}');
-  await writeText(path.join(user, "extensions.json"), "[]");
+  await writeText(extensions, "[]");
   await writeText(keybindings, "[]");
   await writeText(skill, "keep-me");
   await writeText(hooks, '{"hooks":true}');
   await writeText(mcp, '{"mcp":true}');
   await writeText(agent, "# reviewer");
-  return { skill, hooks, mcp, keybindings, agent, settings };
+  return { skill, hooks, mcp, keybindings, agent, settings, extensions };
 }
 
 export function mockExtensionContext(

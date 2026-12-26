@@ -792,34 +792,48 @@ describe("paths", () => {
 
     it("rejects drive-less rooted APPDATA on win32", async () => {
       const { resolveSyncRoots } = await import("../src/paths.js");
-      const previous = process.env["APPDATA"];
+      const previousAppData = process.env["APPDATA"];
+      const previousProfile = process.env["USERPROFILE"];
       process.env["APPDATA"] = "/c/Users/x/AppData/Roaming";
+      process.env["USERPROFILE"] = "C:\\Users\\x";
       try {
         const roots = resolveSyncRoots("win32");
         expect(roots.cursorUser).not.toContain("/c/Users/x");
         expect(roots.cursorUser.split(/[\\/]/)).not.toContain("c");
       } finally {
-        if (previous === undefined) {
+        if (previousAppData === undefined) {
           delete process.env["APPDATA"];
         } else {
-          process.env["APPDATA"] = previous;
+          process.env["APPDATA"] = previousAppData;
+        }
+        if (previousProfile === undefined) {
+          delete process.env["USERPROFILE"];
+        } else {
+          process.env["USERPROFILE"] = previousProfile;
         }
       }
     });
 
     it("accepts a UNC APPDATA on win32", async () => {
       const { resolveSyncRoots } = await import("../src/paths.js");
-      const previous = process.env["APPDATA"];
+      const previousAppData = process.env["APPDATA"];
+      const previousProfile = process.env["USERPROFILE"];
       process.env["APPDATA"] = "\\\\server\\share\\Roaming";
+      process.env["USERPROFILE"] = "\\\\server\\share\\home";
       try {
         const roots = resolveSyncRoots("win32");
         expect(roots.cursorUser.startsWith("\\\\server\\share\\")).toBe(true);
         expect(roots.cursorUser).toContain("Cursor");
       } finally {
-        if (previous === undefined) {
+        if (previousAppData === undefined) {
           delete process.env["APPDATA"];
         } else {
-          process.env["APPDATA"] = previous;
+          process.env["APPDATA"] = previousAppData;
+        }
+        if (previousProfile === undefined) {
+          delete process.env["USERPROFILE"];
+        } else {
+          process.env["USERPROFILE"] = previousProfile;
         }
       }
     });
@@ -842,17 +856,24 @@ describe("paths", () => {
 
     it("rejects a relative APPDATA instead of resolving under cwd", async () => {
       const { resolveSyncRoots } = await import("../src/paths.js");
-      const previous = process.env["APPDATA"];
+      const previousAppData = process.env["APPDATA"];
+      const previousProfile = process.env["USERPROFILE"];
       process.env["APPDATA"] = "relative/appdata";
+      process.env["USERPROFILE"] = "C:\\Users\\x";
       try {
         const roots = resolveSyncRoots("win32");
         expect(roots.cursorUser).not.toContain("relative/appdata");
-        expect(path.isAbsolute(roots.cursorUser)).toBe(true);
+        expect(path.win32.isAbsolute(roots.cursorUser)).toBe(true);
       } finally {
-        if (previous === undefined) {
+        if (previousAppData === undefined) {
           delete process.env["APPDATA"];
         } else {
-          process.env["APPDATA"] = previous;
+          process.env["APPDATA"] = previousAppData;
+        }
+        if (previousProfile === undefined) {
+          delete process.env["USERPROFILE"];
+        } else {
+          process.env["USERPROFILE"] = previousProfile;
         }
       }
     });

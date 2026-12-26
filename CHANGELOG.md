@@ -11,6 +11,8 @@
 - Hook command parsing now accepts inline `node -e` / `python -c` / `powershell -Command` / `cmd /c` invocations, flags before script paths, `-r` preloads, env-var path tokens, and preserves non-`command` hook entries.
 - Local dirty detection for `hooks.json` compares using the same push merge as sync (clone bytes merged in checksums) so a pull that skipped unavailable hooks does not immediately show as modified.
 - Foreign-profile adaptation skips doc templates like `C:\Users\<username>\…` and no longer rewrites `/Users/…` inside URLs.
+- Grok Build root resolution fails closed when `HOME` or `USERPROFILE` is set but not a usable absolute path (instead of silently falling back to `os.homedir()`).
+- Windows drive-root paths are rejected as Restart Manager lock-release targets even when the extension host runs on Linux or macOS.
 - Push and Sync no longer leave skills on the remote when a skill was removed while the IDE was closed: vacant-refill used to copy the remote skill back into an empty local shell before mirror-delete, and the vacant guard then skipped deleting it. Sync state now detects offline skill deletions (missing or vacant canonical folder with prior checksums or pending deletions) and publishes the removal instead of refilling.
 
 ## v3.3.0

@@ -157,12 +157,9 @@ describe("reset to remote with stub host folder and rich leftover", () => {
       expect(await fs.readFile(local.keybindings, "utf8")).toBe("[]");
       expect(await fs.readFile(local.agent, "utf8")).toBe("# reviewer");
       expect(await fs.readFile(local.settings, "utf8")).toBe('{"from":"backup"}');
-      expect(
-        await fs.readFile(
-          path.join(home, "AppData", "Roaming", "Cursor", "User", "extensions.json"),
-          "utf8"
-        )
-      ).toBe('[{"id":"from.backup","version":"1.0.0","source":"gallery"}]');
+      expect(await fs.readFile(local.extensions, "utf8")).toBe(
+        '[{"id":"from.backup","version":"1.0.0","source":"gallery"}]'
+      );
     },
     60_000
   );
