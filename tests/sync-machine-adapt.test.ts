@@ -84,7 +84,6 @@ describe("sync-machine-adapt", () => {
       sourceCtx,
       "toRemote"
     );
-
     const localized = adaptPathStringForTests(remotePath, targetCtx, "toLocal");
     expect(localized).toBe(path.win32.join(targetProfile, ".cursor", "hooks", "x.js"));
   });
@@ -177,7 +176,11 @@ describe("sync-machine-adapt", () => {
     process.env.HOME = profileA;
     delete process.env.USERPROFILE;
     const remote = transformForSyncRepository(Buffer.from(localMcp, "utf8"), syncKey);
-    expect(remote.toString("utf8")).toContain(MACHINE_PATH_PLACEHOLDERS.home);
+    const remoteText = remote.toString("utf8");
+    expect(
+      remoteText.includes(MACHINE_PATH_PLACEHOLDERS.home) ||
+        remoteText.includes(MACHINE_PATH_PLACEHOLDERS.cursor)
+    ).toBe(true);
 
     process.env.HOME = profileB;
     delete process.env.USERPROFILE;

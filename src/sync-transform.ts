@@ -3,6 +3,7 @@ import { excludeJsonKeysForSyncKey, stripExcludedJsonKeys } from "./json-key-fil
 import {
   canonicalizeMachinePaths,
   localizeMachinePaths,
+  type FileIoProbe,
   type MachineAdaptDiagnostics,
 } from "./sync-machine-adapt.js";
 
@@ -10,11 +11,13 @@ import {
 export function transformForSyncRepository(
   buf: Buffer,
   syncKey: string,
-  options?: { roots?: SyncRoots; cloneBuf?: Buffer }
+  options?: { roots?: SyncRoots; cloneBuf?: Buffer; probe?: FileIoProbe; platform?: NodeJS.Platform }
 ): Buffer {
   const stripped = stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(syncKey));
   return canonicalizeMachinePaths(stripped, syncKey, options?.roots, {
     cloneBuf: options?.cloneBuf,
+    probe: options?.probe,
+    platform: options?.platform,
   });
 }
 
@@ -22,7 +25,11 @@ export function transformForSyncRepository(
 export function transformForLocalMachine(
   buf: Buffer,
   syncKey: string,
-  roots?: SyncRoots
+  roots?: SyncRoots,
+  options?: { probe?: FileIoProbe; platform?: NodeJS.Platform }
 ): { buf: Buffer; diagnostics: MachineAdaptDiagnostics } {
-  return localizeMachinePaths(buf, syncKey, roots);
+  return localizeMachinePaths(buf, syncKey, roots, {
+    probe: options?.probe,
+    platform: options?.platform,
+  });
 }

@@ -14,10 +14,12 @@ export type MachineAdaptDiagnostics = {
   adaptedPaths: number;
 };
 
-export type FileIoProbe = {
-  existsSync: (absPath: string) => boolean;
-  pathInPath: (commandName: string) => boolean;
-};
+import {
+  hookCommandSatisfiableWithContext,
+  type FileIoProbe,
+} from "./sync-hook-command.js";
+
+export type { FileIoProbe };
 
 const defaultProbe: FileIoProbe = {
   existsSync: (absPath) => {
@@ -86,14 +88,53 @@ function bufferLooksBinary(buf: Buffer): boolean {
   return sample.includes(0);
 }
 
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function replaceLiteralsWithPlaceholders(text: string, ctx: MachinePathContext): string {
+  if (text.includes("${ideSync:")) {
+    // Only replace remaining machine literals outside placeholders.
+    let out = text;
+    for (const { literal, placeholder } of ctx.literalToPlaceholder) {
+      if (literal.length < 3) {
+        continue;
+      }
+      const esc = escapeRegexLiteral(literal);
+      const boundary = new RegExp(`${esc}(?=($|[\\\\/]))`, "gi");
+      out = out.replace(boundary, placeholder);
+    }
+    return out;
+  }
   let out = normalizeSlashyPathText(text);
   for (const { literal, placeholder } of ctx.literalToPlaceholder) {
     if (literal.length < 3) {
       continue;
     }
-    if (out.includes(literal)) {
-      out = out.split(literal).join(placeholder);
+    if (!out.toLowerCase().includes(literal.toLowerCase())) {
+      continue;
+    }
+  // Require a path boundary after the literal so `...\Utente` does not match `...\Utente2`.
+    const esc = escapeRegexLiteral(literal);
+    const boundary = new RegExp(`${esc}(?=($|[\\\\/]))`, "gi");
+    out = out.replace(boundary, placeholder);
+  }
+  return out;
+}
+
+/** After profile-prefix adaptation, prefer `${ideSync:cursor}` over `${ideSync:userProfile}/.cursor`. */
+function compactUserProfileCursorPlaceholder(text: string): string {
+  const up = MACHINE_PATH_PLACEHOLDERS.userProfile;
+  const cur = MACHINE_PATH_PLACEHOLDERS.cursor;
+  let out = text;
+  const prefixes = [
+    `${up}/.cursor`,
+    `${up}\\.cursor`,
+    `${up}\\\\.cursor`,
+  ];
+  for (const prefix of prefixes) {
+    if (out.includes(prefix)) {
+      out = out.split(prefix).join(cur);
     }
   }
   return out;
@@ -109,35 +150,74 @@ function expandPlaceholders(text: string, ctx: MachinePathContext): string {
   return out;
 }
 
+function replaceFirst(
+  text: string,
+  pattern: string,
+  flags: string,
+  build: (match: RegExpExecArray, source: string) => string
+): string {
+  const match = new RegExp(pattern, flags).exec(text);
+  if (!match) {
+    return text;
+  }
+  const replacement = build(match, text);
+  if (replacement === match[0]) {
+    return text;
+  }
+  return text.slice(0, match.index) + replacement + text.slice(match.index + match[0].length);
+}
+
 function adaptForeignProfilePaths(text: string, ctx: MachinePathContext): string {
   let out = normalizeSlashyPathText(text);
   const currentUser = ctx.username;
   if (ctx.platform === "win32") {
-    out = out.replace(
-      /([A-Za-z]:)[/\\]Users[/\\]([^/\\"'`\s]+)/gi,
-      (match, drive: string, user: string) => {
+    const winPat = "([A-Za-z]:)([/\\\\])Users\\2([^/\\\\]+)(?=[/\\\\]|$)";
+    for (let guard = 0; guard < 50; guard += 1) {
+      const next = replaceFirst(out, winPat, "i", (match) => {
+        const user = match[3]!;
         if (user.toLowerCase() === currentUser.toLowerCase()) {
-          return match;
+          return match[0];
         }
-        const idx = match.toLowerCase().indexOf("/users/");
-        const sep = match.includes("\\") ? "\\" : "/";
-        const suffix = match.slice(match.indexOf(user) + user.length);
-        return `${drive}${sep}Users${sep}${currentUser}${suffix}`;
+        const drive = match[1]!;
+        const sep = match[2]!;
+        return `${drive}${sep}Users${sep}${currentUser}`;
+      });
+      if (next === out) {
+        break;
       }
-    );
+      out = next;
+    }
   }
-  out = out.replace(/\/Users\/([^/"'`\s]+)\//g, (match, user: string) => {
-    if (user === currentUser) {
-      return match;
+  const usersPat = "(?:^|[\\s\"'`(]|\\\\)/Users/([^/]+)(?=/|$)";
+  for (let guard = 0; guard < 50; guard += 1) {
+    const next = replaceFirst(out, usersPat, "", (match) => {
+      const user = match[1]!;
+      if (user.toLowerCase() === currentUser.toLowerCase()) {
+        return match[0];
+      }
+      const prefix = match[0]!.slice(0, match[0]!.length - `/Users/${user}`.length);
+      return `${prefix}/Users/${currentUser}`;
+    });
+    if (next === out) {
+      break;
     }
-    return `/Users/${currentUser}/`;
-  });
-  out = out.replace(/\/home\/([^/"'`\s]+)\//g, (match, user: string) => {
-    if (user === currentUser) {
-      return match;
+    out = next;
+  }
+  const homePat = "(?:^|[\\s\"'`(]|\\\\)/home/([^/]+)(?=/|$)";
+  for (let guard = 0; guard < 50; guard += 1) {
+    const next = replaceFirst(out, homePat, "", (match) => {
+      const user = match[1]!;
+      if (user.toLowerCase() === currentUser.toLowerCase()) {
+        return match[0];
+      }
+      const prefix = match[0]!.slice(0, match[0]!.length - `/home/${user}`.length);
+      return `${prefix}/home/${currentUser}`;
+    });
+    if (next === out) {
+      break;
     }
-    return `/home/${currentUser}/`;
-  });
+    out = next;
+  }
   return out;
 }
 
@@ -158,33 +238,55 @@ function profilePrefixToPlaceholder(text: string, ctx: MachinePathContext): stri
   text = normalizeSlashyPathText(text);
   const ph = MACHINE_PATH_PLACEHOLDERS.userProfile;
   let out = text;
-  out = out.replace(
-    /([A-Za-z]:)([/\\])Users\2([^/\\"'`\s]+)/gi,
-    (_match, _drive: string, _sep: string, user: string, offset: number, whole: string) => {
-      const suffixStart = whole.indexOf(user, offset) + user.length;
-      const suffix = whole.slice(suffixStart);
-      return ph + suffix;
+  const winPat = "([A-Za-z]:)([/\\\\])Users\\2([^/\\\\]+)(?=[/\\\\]|$)";
+  for (let guard = 0; guard < 50; guard += 1) {
+    const next = replaceFirst(out, winPat, "i", () => ph);
+    if (next === out) {
+      break;
     }
-  );
-  out = out.replace(/\/Users\/([^/"'`\s]+)/g, (match, user: string) => {
-    const suffix = match.slice(match.indexOf(user) + user.length);
-    return ph + suffix;
-  });
-  out = out.replace(/\/home\/([^/"'`\s]+)/g, (match, user: string) => {
-    const suffix = match.slice(match.indexOf(user) + user.length);
-    return ph + suffix;
-  });
+    out = next;
+  }
+  const usersPat = "(?:^|[\\s\"'`(]|\\\\)/Users/([^/]+)(?=/|$)";
+  for (let guard = 0; guard < 50; guard += 1) {
+    const next = replaceFirst(out, usersPat, "", (match) => {
+      const user = match[1]!;
+      const prefix = match[0]!.slice(0, match[0]!.length - `/Users/${user}`.length);
+      return `${prefix}${ph}`;
+    });
+    if (next === out) {
+      break;
+    }
+    out = next;
+  }
+  const homePat = "(?:^|[\\s\"'`(]|\\\\)/home/([^/]+)(?=/|$)";
+  for (let guard = 0; guard < 50; guard += 1) {
+    const next = replaceFirst(out, homePat, "", (match) => {
+      const user = match[1]!;
+      const prefix = match[0]!.slice(0, match[0]!.length - `/home/${user}`.length);
+      return `${prefix}${ph}`;
+    });
+    if (next === out) {
+      break;
+    }
+    out = next;
+  }
   return out;
 }
 
 function adaptTextPaths(text: string, ctx: MachinePathContext, direction: "toRemote" | "toLocal"): string {
   let out = text;
   if (direction === "toRemote") {
-    out = replaceLiteralsWithPlaceholders(out, ctx);
+    // Map any Users\<name> profile prefix before local literal replacement
+    // so `Utente2` is never partially matched as `Utente`.
     out = profilePrefixToPlaceholder(out, ctx);
+    out = replaceLiteralsWithPlaceholders(out, ctx);
+    out = compactUserProfileCursorPlaceholder(out);
   } else {
     out = expandPlaceholders(out, ctx);
     out = adaptForeignProfilePaths(out, ctx);
+    if (ctx.platform !== "win32" && looksLikeAbsolutePath(out)) {
+      out = out.replace(/\\/g, "/");
+    }
   }
   return out;
 }
@@ -212,28 +314,53 @@ function walkJsonStrings(
 
 function looksLikeAbsolutePath(s: string): boolean {
   const t = s.trim();
-  if (t.includes(MACHINE_PATH_PLACEHOLDERS.home)) {
+  if (t.includes("${ideSync:")) {
     return true;
   }
-  if (/^[A-Za-z]:[\\/]/.test(t) || /^[A-Za-z]:\/[^/]/.test(t)) {
+  if (/^https?:\/\//i.test(t) || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) {
+    return false;
+  }
+  if (/^Bearer\s+/i.test(t) || /^[A-Za-z0-9._-]{20,}$/.test(t) && !t.includes("\\") && !t.includes("/")) {
+    return false;
+  }
+  if (/^[A-Za-z]:[/\\]Users[/\\]/i.test(t)) {
+    return true;
+  }
+  if (/^[A-Za-z]:[/\\].*[/\\]AppData[/\\]/i.test(t)) {
+    return true;
+  }
+  if (/^[A-Za-z]:[\\/]/.test(t) && (t.includes(".cursor") || t.includes("AppData"))) {
     return true;
   }
   if (t.startsWith("\\\\")) {
     return true;
   }
-  if (t.startsWith("/") && !t.startsWith("//")) {
-    return true;
-  }
-  if (t.startsWith("/Users/") || t.startsWith("/home/")) {
+  if (t.startsWith("/Users/") || t.startsWith("/home/") || /^\/tmp\//.test(t)) {
     return true;
   }
   if (t.includes("/.cursor/") || t.includes("\\.cursor\\")) {
     return true;
   }
-  if (t.includes("AppData")) {
+  if (t.startsWith("./") || t.startsWith(".\\") || t.startsWith("../") || t.startsWith("..\\")) {
     return true;
   }
   return false;
+}
+
+function stringMayContainMachinePaths(s: string): boolean {
+  if (s.includes("${ideSync:")) {
+    return true;
+  }
+  if (looksLikeAbsolutePath(s)) {
+    return true;
+  }
+  return (
+    /[/\\]Users[/\\]/i.test(s) ||
+    /\/Users\//.test(s) ||
+    /\/home\//.test(s) ||
+    /^\/tmp\//.test(s) ||
+    /AppData/i.test(s)
+  );
 }
 
 function adaptJsonValuePaths(
@@ -243,7 +370,7 @@ function adaptJsonValuePaths(
 ): { value: Record<string, unknown>; changed: boolean } {
   let changed = false;
   const value = walkJsonStrings(obj, (s) => {
-    if (!looksLikeAbsolutePath(s) && !s.includes("${ideSync:")) {
+    if (!stringMayContainMachinePaths(s)) {
       return s;
     }
     const next = adaptTextPaths(s, ctx, direction);
@@ -274,57 +401,10 @@ function stringifyPreserving(text: string, obj: Record<string, unknown>): string
       ? "\t"
       : indentMatch[1]!.length
     : 2;
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const body = JSON.stringify(obj, null, indent);
-  return text.endsWith("\n") ? `${body}\n` : body;
-}
-
-function splitCommandLine(command: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let inQuotes = false;
-  let quoteChar = "";
-  for (let i = 0; i < command.length; i += 1) {
-    const ch = command[i]!;
-    if ((ch === '"' || ch === "'") && (quoteChar === "" || quoteChar === ch)) {
-      if (inQuotes && quoteChar === ch) {
-        inQuotes = false;
-        quoteChar = "";
-      } else if (!inQuotes) {
-        inQuotes = true;
-        quoteChar = ch;
-      }
-      current += ch;
-      continue;
-    }
-    if (!inQuotes && /\s/.test(ch)) {
-      if (current.length > 0) {
-        parts.push(current);
-        current = "";
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current.length > 0) {
-    parts.push(current);
-  }
-  return parts;
-}
-
-function stripQuotes(token: string): string {
-  const t = token.trim();
-  if (
-    (t.startsWith('"') && t.endsWith('"')) ||
-    (t.startsWith("'") && t.endsWith("'"))
-  ) {
-    return t.slice(1, -1);
-  }
-  return t;
-}
-
-function pathLikeToken(token: string): boolean {
-  const t = stripQuotes(token);
-  return looksLikeAbsolutePath(t) || t.includes("/") || t.includes("\\");
+  const suffix = text.endsWith("\n") ? "\n" : "";
+  return `${bom}${body}${suffix}`;
 }
 
 export function hookCommandSatisfiable(
@@ -333,28 +413,7 @@ export function hookCommandSatisfiable(
   probe: FileIoProbe = defaultProbe
 ): boolean {
   const localized = adaptTextPaths(command, ctx, "toLocal");
-  const parts = splitCommandLine(localized);
-  if (parts.length === 0) {
-    return false;
-  }
-  const exe = stripQuotes(parts[0]!);
-  if (pathLikeToken(parts[0]!)) {
-    if (!probe.existsSync(exe)) {
-      return false;
-    }
-  } else if (!probe.pathInPath(exe)) {
-    return false;
-  }
-  for (let i = 1; i < parts.length; i += 1) {
-    const token = stripQuotes(parts[i]!);
-    if (!pathLikeToken(parts[i]!)) {
-      continue;
-    }
-    if (!probe.existsSync(token)) {
-      return false;
-    }
-  }
-  return true;
+  return hookCommandSatisfiableWithContext(localized, ctx, probe);
 }
 
 type HookEntry = Record<string, unknown> & { command?: string };
