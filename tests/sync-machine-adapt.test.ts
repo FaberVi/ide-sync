@@ -182,8 +182,16 @@ describe("sync-machine-adapt", () => {
   });
 
   it("round-trips push/pull checksums via portable placeholders", async () => {
-    const profileA = path.join(os.tmpdir(), "user-a");
-    const profileB = path.join(os.tmpdir(), "user-b");
+    // Windows temp profiles still contain `Users\<account>\...`; profile-prefix
+    // canonicalization must not split those before the real USERPROFILE suffix.
+    const profileA =
+      process.platform === "win32"
+        ? path.win32.join("C:", "Users", "ide-sync-user-a")
+        : path.join(os.tmpdir(), "user-a");
+    const profileB =
+      process.platform === "win32"
+        ? path.win32.join("C:", "Users", "ide-sync-user-b")
+        : path.join(os.tmpdir(), "user-b");
     const serverA = path.join(profileA, "tools", "server.exe");
     const cfgA = path.join(profileA, "tools", "cfg.json");
     const serverB = path.join(profileB, "tools", "server.exe");
@@ -252,8 +260,12 @@ describe("sync-machine-adapt", () => {
     const hashedRemote = transformForSyncRepository(pushed, syncKey, { platform });
     expect(hashedLocal.equals(hashedRemote)).toBe(true);
     const localB = pulled.toString("utf8");
-    expect(localB.toLowerCase()).toContain("user-b");
-    expect(localB.toLowerCase()).not.toContain(`${path.sep}user-a${path.sep}`.toLowerCase());
+    const profileMarker =
+      process.platform === "win32" ? "ide-sync-user-b" : "user-b";
+    const otherMarker =
+      process.platform === "win32" ? "ide-sync-user-a" : "user-a";
+    expect(localB.toLowerCase()).toContain(profileMarker);
+    expect(localB.toLowerCase()).not.toContain(otherMarker);
   });
 
   it("merges remote-only unsatisfiable hooks on push instead of dropping them", () => {
