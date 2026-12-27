@@ -139,7 +139,16 @@ describe("pending pull probe", () => {
     expect(diagnostics.missingTools).toHaveLength(0);
   });
 
-  it("records structured missingTools for unknown CLI hooks", () => {
+  it("records structured missingTools for unknown CLI hooks", async () => {
+    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "missing-tool-"));
+    if (process.platform === "win32") {
+      process.env.USERPROFILE = profile;
+      process.env.APPDATA = path.join(profile, "AppData", "Roaming");
+      process.env.LOCALAPPDATA = path.join(profile, "AppData", "Local");
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = profile;
+    }
     const hooks = JSON.stringify(
       {
         version: 1,
@@ -158,7 +167,7 @@ describe("pending pull probe", () => {
       Buffer.from(hooks, "utf8"),
       "dot-grokbuild/hooks.json",
       undefined,
-      { probe, platform: "linux" }
+      { probe, platform: process.platform }
     );
     expect(diagnostics.missingTools).toHaveLength(1);
     expect(diagnostics.missingTools[0]!.kind).toBe("hook");
@@ -166,7 +175,16 @@ describe("pending pull probe", () => {
     expect(diagnostics.missingTools[0]!.reason).toBe("CLI not in PATH");
   });
 
-  it("restores a previously skipped hook when satisfiability succeeds on re-pull", () => {
+  it("restores a previously skipped hook when satisfiability succeeds on re-pull", async () => {
+    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "re-pull-hook-"));
+    if (process.platform === "win32") {
+      process.env.USERPROFILE = profile;
+      process.env.APPDATA = path.join(profile, "AppData", "Roaming");
+      process.env.LOCALAPPDATA = path.join(profile, "AppData", "Local");
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = profile;
+    }
     const hooks = JSON.stringify(
       {
         version: 1,
@@ -183,7 +201,7 @@ describe("pending pull probe", () => {
       Buffer.from(hooks, "utf8"),
       "dot-grokbuild/hooks.json",
       undefined,
-      { probe: missingProbe, platform: "linux" }
+      { probe: missingProbe, platform: process.platform }
     );
     expect(first.diagnostics.skippedHooks).toHaveLength(1);
 
@@ -195,7 +213,7 @@ describe("pending pull probe", () => {
       Buffer.from(hooks, "utf8"),
       "dot-grokbuild/hooks.json",
       undefined,
-      { probe: okProbe, platform: "linux" }
+      { probe: okProbe, platform: process.platform }
     );
     expect(second.diagnostics.skippedHooks).toHaveLength(0);
     const parsed = JSON.parse(second.buf.toString("utf8")) as {
