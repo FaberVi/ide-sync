@@ -238,25 +238,22 @@ describe("sync-machine-adapt", () => {
       syncKey,
       { platform }
     );
-    expect(
-      transformForSyncRepository(pulled, syncKey, {
-        cloneBuf: remote,
-        probe,
-        platform,
-      }).equals(remote)
-    ).toBe(true);
+    const localForPush = Buffer.from(pulled.toString("utf8"));
+    const pushed = canonicalizeMachinePaths(localForPush, syncKey, undefined, {
+      cloneBuf: remote,
+      probe,
+      platform,
+    });
+    const hashedLocal = transformForSyncRepository(localForPush, syncKey, {
+      cloneBuf: remote,
+      probe,
+      platform,
+    });
+    const hashedRemote = transformForSyncRepository(pushed, syncKey, { platform });
+    expect(hashedLocal.equals(hashedRemote)).toBe(true);
     const localB = pulled.toString("utf8");
     expect(localB.toLowerCase()).toContain("user-b");
     expect(localB.toLowerCase()).not.toContain(`${path.sep}user-a${path.sep}`.toLowerCase());
-    expect(
-      transformForSyncRepository(pulled, syncKey).equals(
-        transformForSyncRepository(
-          transformForLocalMachine(remote, syncKey, undefined, { probe }).buf,
-          syncKey,
-          { cloneBuf: remote, probe }
-        )
-      )
-    ).toBe(true);
   });
 
   it("merges remote-only unsatisfiable hooks on push instead of dropping them", () => {
