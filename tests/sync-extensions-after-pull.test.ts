@@ -26,6 +26,7 @@ import {
   syncExtensionsFromRemoteEntries,
   syncExtensionsFromRemoteFiles,
 } from "../src/extensions.js";
+import { fileUriLike } from "./fs-path-expect.js";
 import {
   __clearMockGlobalConfigKeys,
   __resetExtensionsAll,
@@ -248,9 +249,7 @@ describe("sync extensions after pull", () => {
       );
 
       expect(warningSpy.mock.calls[0]?.[0]).toContain("domo.local (synced package)");
-      expect(seen).toEqual([
-        expect.objectContaining({ scheme: "file", fsPath: vsixPath }),
-      ]);
+      expect(seen).toEqual([fileUriLike(vsixPath)]);
       } finally {
         await fs.rm(cursorUser, { recursive: true, force: true });
         await fs.rm(dotCursor, { recursive: true, force: true });

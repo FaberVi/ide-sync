@@ -261,7 +261,11 @@ describe("computeCursorDiffers", () => {
     expect(await computeCursorDiffers(context(), "/tmp/clone", "ide-sync")).toBe(
       false
     );
-    expect(hashSpy).toHaveBeenCalledWith(canonicalEntries);
+    expect(hashSpy).toHaveBeenCalledWith(
+      canonicalEntries,
+      undefined,
+      { clonePath: "/tmp/clone", basePath: "ide-sync" }
+    );
   });
 
   it("differs when a shadowed skill key case-folds onto a clone key", async () => {

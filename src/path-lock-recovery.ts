@@ -162,17 +162,39 @@ function isCriticalProcess(proc: LockingProcess): boolean {
  * Refuses a drive root, a very short path, and the user profile so a bad target
  * cannot scan the whole disk.
  */
+function pathRulesForLockTarget(targetPath: string): {
+  plat: typeof path.posix | typeof path.win32;
+  home: string;
+} {
+  const normalized = targetPath.trim();
+  const win32Spelling =
+    /^[A-Za-z]:/.test(normalized) ||
+    /^\\\\/.test(normalized.replace(/\//g, "\\"));
+  const plat = win32Spelling ? path.win32 : path;
+  const resolvedHome =
+    plat === path.win32
+      ? (() => {
+          const fromEnv = process.env.USERPROFILE;
+          if (fromEnv && path.win32.isAbsolute(fromEnv)) {
+            return path.win32.resolve(fromEnv);
+          }
+          return path.win32.resolve(os.homedir());
+        })()
+      : path.resolve(os.homedir());
+  return { plat, home: resolvedHome };
+}
+
 export function isSafeLockReleaseTarget(targetPath: string): boolean {
-  const resolved = path.resolve(targetPath);
-  const root = path.parse(resolved).root;
+  const { plat, home } = pathRulesForLockTarget(targetPath);
+  const resolved = plat.resolve(targetPath);
+  const root = plat.parse(resolved).root;
   if (!root || resolved.toLowerCase() === root.toLowerCase()) {
     return false;
   }
-  const parts = path.relative(root, resolved).split(path.sep).filter(Boolean);
+  const parts = plat.relative(root, resolved).split(plat.sep).filter(Boolean);
   if (parts.length < 3) {
     return false;
   }
-  const home = path.resolve(os.homedir());
   if (resolved.toLowerCase() === home.toLowerCase()) {
     return false;
   }

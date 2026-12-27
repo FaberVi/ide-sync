@@ -39,6 +39,7 @@ vi.mock("../src/sync-clone.js", () => ({
 
 import * as vscode from "vscode";
 import { openSyncKeyFile, syncKeyOpenCandidates } from "../src/sync-key-picker.js";
+import { objectWithFsPath } from "./fs-path-expect.js";
 
 describe("syncKeyOpenCandidates", () => {
   it("lists the Cursor file before the clone copy", () => {
@@ -93,7 +94,7 @@ describe("syncKeyOpenCandidates", () => {
     try {
       await openSyncKeyFile("grokbuild-user/settings.json");
       expect(showTextDocument).toHaveBeenCalledWith(
-        expect.objectContaining({ fsPath: filePath }),
+        objectWithFsPath(filePath),
         expect.objectContaining({ viewColumn: vscode.ViewColumn.One, preview: true })
       );
     } finally {
@@ -123,7 +124,7 @@ describe("syncKeyOpenCandidates", () => {
         globalStorageUri: { fsPath: cloneRoot },
       } as import("vscode").ExtensionContext);
       expect(showTextDocument).toHaveBeenCalledWith(
-        expect.objectContaining({ fsPath: cloneFile }),
+        objectWithFsPath(cloneFile),
         expect.objectContaining({ viewColumn: vscode.ViewColumn.One, preview: true })
       );
     } finally {

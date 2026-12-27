@@ -25,10 +25,7 @@ import {
   skillFolderPrefix,
 } from "./sync-skill-folders.js";
 import { getSyncFileJournal, throwIfAborted } from "./sync-abort.js";
-import {
-  excludeJsonKeysForSyncKey,
-  stripExcludedJsonKeys,
-} from "./json-key-filter.js";
+import { transformForSyncRepository } from "./sync-transform.js";
 import { isSensitiveSyncFileName } from "./scoped-sync-enumeration.js";
 import { platformFoldsCase } from "./sync-prefixes.js";
 import { getLogger } from "./diagnostics.js";
@@ -416,8 +413,17 @@ export async function copyCursorToClone(options: {
   for (const entry of entries) {
     throwIfAborted();
     const buf = await fs.readFile(entry.absolutePath);
-    const stripped = stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey));
     const dest = cloneAbsForSyncKey(options.clonePath, options.basePath, entry.relativeSyncKey);
+    let cloneBuf: Buffer | undefined;
+    try {
+      cloneBuf = await fs.readFile(dest);
+    } catch {
+      cloneBuf = undefined;
+    }
+    const stripped = transformForSyncRepository(buf, entry.relativeSyncKey, {
+      roots,
+      cloneBuf,
+    });
     let existed = true;
     try {
       await fs.access(dest);
@@ -461,7 +467,7 @@ export async function copyCursorToClone(options: {
         // checksum no future pull can reproduce. The returned checksums
         // map keeps the comparison form (stripped with this machine's
         // list), matching hashCursorSyncFiles for enumerated files.
-        const stripped = stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key));
+        const stripped = transformForSyncRepository(buf, key, { roots });
         manifestFiles[key] = {
           ...entry,
           checksum: computeChecksum(buf),

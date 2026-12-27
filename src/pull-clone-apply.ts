@@ -36,8 +36,12 @@ import { getSyncFileJournal, throwIfAborted } from "./sync-abort.js";
 import {
   excludeJsonKeysForSyncKey,
   restoreExcludedJsonKeys,
-  stripExcludedJsonKeys,
 } from "./json-key-filter.js";
+import { transformForLocalMachine, transformForSyncRepository } from "./sync-transform.js";
+import {
+  emptyMachineAdaptDiagnostics,
+  mergeMachineAdaptDiagnostics,
+} from "./sync-machine-adapt.js";
 import { computeChecksum } from "./packaging.js";
 import {
   platformFoldsCase,
@@ -99,6 +103,9 @@ export type PullReplacePlan = {
    * canonical skills root and wipe/delete the wrong copy.
    */
   roots: ReturnType<typeof resolveSyncRoots>;
+  cloneChecksumContext?: { clonePath: string; basePath: string };
+  /** Hooks/MCP skipped during path localization while building this plan. */
+  machineAdaptDiagnostics?: import("./sync-machine-adapt.js").MachineAdaptDiagnostics;
 };
 
 export type PullCloneToCursorOptions = {
@@ -178,8 +185,9 @@ export async function planCloneToCursor(
 
   // Hash the exact entries enumerated above (no second enumeration window);
   // read failures are reported like other incompleteness.
+  const cloneChecksumContext = { clonePath, basePath };
   const { checksums: localHashes, failures: hashFailures } =
-    await hashCursorSyncFilesWithFailures(localEntries);
+    await hashCursorSyncFilesWithFailures(localEntries, roots, cloneChecksumContext);
   if (hashFailures.length > 0) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Pull local hashing incomplete (${hashFailures.length} file(s) unreadable): ${hashFailures.join(", ")}`
@@ -201,6 +209,7 @@ export async function planCloneToCursor(
   const seenDestinations = new Map<string, { key: string; checksum?: string }>();
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   const skippedKeys: string[] = [];
+  const machineAdaptDiagnostics = emptyMachineAdaptDiagnostics();
   for (const key of remoteKeys) {
     const abs = resolveCloneAbs(index, key);
     if (!abs) {
@@ -273,7 +282,13 @@ export async function planCloneToCursor(
       }
       localBuf = Buffer.alloc(0);
     }
-    const content = restoreExcludedJsonKeys(cloneBuf, localBuf, excludeJsonKeysForSyncKey(key));
+    const { buf: localized, diagnostics } = transformForLocalMachine(cloneBuf, key, roots);
+    mergeMachineAdaptDiagnostics(machineAdaptDiagnostics, diagnostics);
+    const content = restoreExcludedJsonKeys(
+      localized,
+      localBuf,
+      excludeJsonKeysForSyncKey(key)
+    );
     filesToWrite.push({ syncKey: key, absolutePath: cursorAbs, content });
   }
   const rawKeysToDelete = planLocalDeletes({
@@ -361,6 +376,8 @@ export async function planCloneToCursor(
     localAbsentPrefixes: enumeration.absentPrefixes ?? [],
     skippedKeys,
     roots,
+    cloneChecksumContext,
+    machineAdaptDiagnostics,
   };
 }
 
@@ -676,7 +693,7 @@ export async function applyCloneToCursor(
       try {
         currentBuf = await fs.readFile(file.absolutePath);
         currentHash = computeChecksum(
-          stripExcludedJsonKeys(currentBuf, excludeJsonKeysForSyncKey(file.syncKey))
+          transformForSyncRepository(currentBuf, file.syncKey, { roots })
         );
       } catch {
         currentBuf = undefined;

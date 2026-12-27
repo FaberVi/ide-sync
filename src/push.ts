@@ -508,7 +508,10 @@ export async function stageDeletionsAndRebase(
     return { status: "skipped" };
   }
   const { checksums: localHashes, failures: stageHashFailures } =
-    await hashCursorSyncFilesWithFailures(stageEntries);
+    await hashCursorSyncFilesWithFailures(stageEntries, stageRoots, {
+      clonePath: prepared.clone.clonePath,
+      basePath: prepared.clone.identity.basePath,
+    });
   if (stageHashFailures.length > 0) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Sync Now: deletion staging skipped; ${stageHashFailures.length} local file(s) could not be read`

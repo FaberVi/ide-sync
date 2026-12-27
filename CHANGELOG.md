@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+### Added
+- GitHub Actions CI on `ubuntu-latest` and `windows-latest` (`pnpm run lint`, `build`, `test`) for pushes to `dev`/`main` and pull requests.
+- Per-PC machine adaptation when pulling or pushing hooks, MCP configs, settings, and other text artifacts that embed profile paths: user home, `AppData`, `~/.cursor`, and related anchors are normalized to portable `${ideSync:…}` placeholders in the sync repository (while remaining backward-compatible with legacy repos that still store literal `C:\Users\…` paths), expanded to the current machine on pull, and hooks whose scripts or binaries are missing on the target PC are skipped locally with output-channel diagnostics instead of breaking Grok Build/Devin/Antigravity. Pushing merges hook configs so removing an unavailable hook on one PC does not delete another machine's entry from the remote copy.
+
 ### Fixed
+- Machine path adaptation no longer doubles path suffixes when mapping `C:\Users\…` profile prefixes to placeholders or foreign usernames.
+- Hook availability checks treat `--data-dir` and similar directory arguments as optional: only the executable and script file must exist locally (so hooks still run on a fresh PC before the data folder is created).
+- Hook command parsing now accepts inline `node -e` / `python -c` / `powershell -Command` / `cmd /c` invocations, flags before script paths, `-r` preloads, env-var path tokens, and preserves non-`command` hook entries.
+- Local dirty detection for `hooks.json` compares using the same push merge as sync (clone bytes merged in checksums) so a pull that skipped unavailable hooks does not immediately show as modified.
+- Foreign-profile adaptation skips doc templates like `C:\Users\<username>\…` and no longer rewrites `/Users/…` inside URLs.
+- Grok Build root resolution fails closed when `HOME` or `USERPROFILE` is set but not a usable absolute path (instead of silently falling back to `os.homedir()`).
+- Windows drive-root paths are rejected as Restart Manager lock-release targets even when the extension host runs on Linux or macOS.
+- MCP configs (`mcp.json` / `mcp_config.json` on Grok Build, Devin, and Antigravity): unavailable `stdio` servers are skipped locally on pull while HTTP/SSE/URL transports stay; push merges like `hooks.json` so other PCs' servers are preserved; pull completion notes when hooks or MCP servers were skipped.
+- Path containment checks on Windows now normalize extended-length `\\?\` realpath spellings so sync-key open/diff, VSIX installs, and scope confinement work on GitHub Actions and other runners that return those paths.
 - Push and Sync no longer leave skills on the remote when a skill was removed while the IDE was closed: vacant-refill used to copy the remote skill back into an empty local shell before mirror-delete, and the vacant guard then skipped deleting it. Sync state now detects offline skill deletions (missing or vacant canonical folder with prior checksums or pending deletions) and publishes the removal instead of refilling.
 
 ## v3.3.0

@@ -12,10 +12,8 @@ import {
 import { enumerateActiveHostFiles, isBlockedActiveHostSyncKey } from "./host-profile.js";
 import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
 import { isLegacyDashedRelative } from "./remote/path-map.js";
-import {
-  excludeJsonKeysForSyncKey,
-  stripExcludedJsonKeys,
-} from "./json-key-filter.js";
+import { transformForSyncRepository } from "./sync-transform.js";
+import { usesCloneMergeForPush } from "./sync-machine-adapt.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
@@ -535,22 +533,18 @@ export async function readCloneBuffer(
   return decoded;
 }
 
+export type CloneChecksumContext = {
+  clonePath: string;
+  basePath: string;
+};
+
 export async function hashCursorSyncFiles(
-  roots?: SyncRoots
+  roots?: SyncRoots,
+  clone?: CloneChecksumContext
 ): Promise<Record<string, string>> {
   const entries = roots ? await enumerateSyncFiles(roots) : await enumerateActiveHostFiles();
-  const out: Record<string, string> = {};
-  for (const entry of entries) {
-    try {
-      const buf = await fs.readFile(entry.absolutePath);
-      out[entry.relativeSyncKey] = computeChecksum(
-        stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
-      );
-    } catch {
-      // skip unreadable
-    }
-  }
-  return out;
+  const { checksums } = await hashCursorSyncFilesWithFailures(entries, roots, clone);
+  return checksums;
 }
 
 /**
@@ -558,15 +552,42 @@ export async function hashCursorSyncFiles(
  * otherwise its key would look locally deleted and be pushed as a deletion.
  */
 export async function hashCursorSyncFilesWithFailures(
-  entries: readonly SyncFileEntry[]
+  entries: readonly SyncFileEntry[],
+  roots?: SyncRoots,
+  clone?: CloneChecksumContext
 ): Promise<{ checksums: Record<string, string>; failures: string[] }> {
   const checksums: Record<string, string> = {};
   const failures: string[] = [];
+  let cloneIndex: Awaited<ReturnType<typeof indexCloneSyncFiles>> | undefined;
+  let cloneManifest: Manifest | undefined;
+  if (clone) {
+    cloneIndex = await indexCloneSyncFiles(clone.clonePath, clone.basePath);
+    cloneManifest = await readCloneManifest(clone.clonePath, clone.basePath);
+  }
   for (const entry of entries) {
     try {
       const buf = await fs.readFile(entry.absolutePath);
+      let cloneBuf: Buffer | undefined;
+      if (clone && cloneIndex && usesCloneMergeForPush(entry.relativeSyncKey)) {
+        const abs = resolveCloneAbs(cloneIndex, entry.relativeSyncKey);
+        if (abs) {
+          const manifestEntry =
+            cloneManifest !== undefined
+              ? manifestEntryFor(cloneManifest, entry.relativeSyncKey)
+              : undefined;
+          try {
+            if (cloneManifest !== undefined && manifestEntry !== undefined) {
+              cloneBuf = await readCloneBuffer(abs, entry.relativeSyncKey, cloneManifest);
+            } else {
+              cloneBuf = await fs.readFile(abs);
+            }
+          } catch {
+            cloneBuf = undefined;
+          }
+        }
+      }
       checksums[entry.relativeSyncKey] = computeChecksum(
-        stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(entry.relativeSyncKey))
+        transformForSyncRepository(buf, entry.relativeSyncKey, { roots, cloneBuf })
       );
     } catch {
       failures.push(entry.relativeSyncKey);
@@ -682,7 +703,7 @@ export async function hashCloneSyncFilesDetailed(
     }
     try {
       const buf = await readCloneBuffer(abs, key, manifest);
-      out[key] = computeChecksum(stripExcludedJsonKeys(buf, excludeJsonKeysForSyncKey(key)));
+      out[key] = computeChecksum(transformForSyncRepository(buf, key));
     } catch {
       if (manifest !== undefined && manifestEntryFor(manifest, key) === undefined) {
         missingEntryKeys.push(key);
