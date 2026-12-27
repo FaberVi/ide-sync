@@ -41,11 +41,22 @@ describe("missing-tools handoff stress", () => {
       nullKey: null,
       badKey: "not-an-object",
       empty: { windows: "", linux: "  " },
-      good: { linux: "echo ok", label: "Install good" },
+      good: {
+        windows: "echo ok-win",
+        linux: "echo ok-linux",
+        darwin: "echo ok-mac",
+        label: "Install good",
+      },
     } as unknown as Record<string, unknown>;
+    const plat =
+      process.platform === "win32"
+        ? "echo ok-win"
+        : process.platform === "darwin"
+          ? "echo ok-mac"
+          : "echo ok-linux";
     expect(resolveToolInstallerCommand("missing-tool", bad as never)).toBeUndefined();
-    expect(resolveToolInstallerCommand("good", bad as never)?.command).toBe("echo ok");
-    expect(resolveToolInstallerCommand("GOOD.EXE", bad as never)?.command).toBe("echo ok");
+    expect(resolveToolInstallerCommand("good", bad as never)?.command).toBe(plat);
+    expect(resolveToolInstallerCommand("GOOD.EXE", bad as never)?.command).toBe(plat);
   });
 
   it("handoff survives sync throws and async rejections from executeCommand", async () => {
