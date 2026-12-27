@@ -7,6 +7,7 @@ import {
   syncHistoryFromOperations,
 } from "./diagnostics.js";
 import { notifySyncQuiet, notifySyncActionRequired } from "./sync-notify.js";
+import { machineAdaptPullSkipSuffix } from "./sync-machine-adapt.js";
 import { updateStatusBar, restoreStatusBarAfterCancel } from "./statusbar.js";
 import { refreshSidebar } from "./sidebar/index.js";
 import { sendEvent } from "./analytics.js";
@@ -750,7 +751,14 @@ async function doPull(
     );
   }
   if (trigger === "manual" || trigger === "syncNow") {
-    notifySyncQuiet(`Pulled ${applied.writtenKeys.length} file(s).`);
+    const skipSuffix = machineAdaptPullSkipSuffix(
+      plan.machineAdaptDiagnostics ?? {
+        skippedHooks: [],
+        skippedMcpServers: [],
+        adaptedPaths: 0,
+      }
+    );
+    notifySyncQuiet(`Pulled ${applied.writtenKeys.length} file(s).${skipSuffix}`);
   }
   resetScheduledFailureDedupe();
   return true;

@@ -13,7 +13,7 @@ import { enumerateActiveHostFiles, isBlockedActiveHostSyncKey } from "./host-pro
 import { isActiveAllowlistedSyncKey } from "./allowlisted-sync-key.js";
 import { isLegacyDashedRelative } from "./remote/path-map.js";
 import { transformForSyncRepository } from "./sync-transform.js";
-import { isHookConfigSyncKey } from "./sync-machine-adapt.js";
+import { usesCloneMergeForPush } from "./sync-machine-adapt.js";
 import { writeAtomicFile } from "./atomic-file-write.js";
 import { getLogger } from "./diagnostics.js";
 import { SYNC_KEY_PREFIXES } from "./sync-prefixes.js";
@@ -568,7 +568,7 @@ export async function hashCursorSyncFilesWithFailures(
     try {
       const buf = await fs.readFile(entry.absolutePath);
       let cloneBuf: Buffer | undefined;
-      if (clone && cloneIndex && isHookConfigSyncKey(entry.relativeSyncKey)) {
+      if (clone && cloneIndex && usesCloneMergeForPush(entry.relativeSyncKey)) {
         const abs = resolveCloneAbs(cloneIndex, entry.relativeSyncKey);
         if (abs) {
           const manifestEntry =

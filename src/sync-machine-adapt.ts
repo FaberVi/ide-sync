@@ -7,10 +7,17 @@ import {
   type MachinePathContext,
   MACHINE_PATH_PLACEHOLDERS,
 } from "./machine-path-context.js";
+import { isMcpSyncKey } from "./paths.js";
 import type { SyncRoots } from "./paths.js";
+import {
+  filterMcpDocument,
+  mergeMcpDocuments,
+  type PathStringAdapter,
+} from "./sync-mcp-server.js";
 
 export type MachineAdaptDiagnostics = {
   skippedHooks: string[];
+  skippedMcpServers: string[];
   adaptedPaths: number;
 };
 
@@ -81,6 +88,45 @@ export function isPortablePathAdaptationSyncKey(syncKey: string): boolean {
 export function isHookConfigSyncKey(syncKey: string): boolean {
   const file = syncKey.split("/").pop()?.toLowerCase();
   return file === "hooks.json" || file === "hooks.v1.json";
+}
+
+/** MCP configs that participate in merge-on-push and skip-on-pull. */
+export function isMcpConfigSyncKey(syncKey: string): boolean {
+  return isMcpSyncKey(syncKey);
+}
+
+export function usesCloneMergeForPush(syncKey: string): boolean {
+  return isHookConfigSyncKey(syncKey) || isMcpConfigSyncKey(syncKey);
+}
+
+export function mergeMachineAdaptDiagnostics(
+  into: MachineAdaptDiagnostics,
+  from: MachineAdaptDiagnostics
+): void {
+  into.skippedHooks.push(...from.skippedHooks);
+  into.skippedMcpServers.push(...from.skippedMcpServers);
+  into.adaptedPaths += from.adaptedPaths;
+}
+
+export function emptyMachineAdaptDiagnostics(): MachineAdaptDiagnostics {
+  return { skippedHooks: [], skippedMcpServers: [], adaptedPaths: 0 };
+}
+
+/** Short suffix for pull completion toasts when hooks/MCP were skipped. */
+export function machineAdaptPullSkipSuffix(diagnostics: MachineAdaptDiagnostics): string {
+  const hookCount = diagnostics.skippedHooks.length;
+  const mcpCount = diagnostics.skippedMcpServers.length;
+  if (hookCount === 0 && mcpCount === 0) {
+    return "";
+  }
+  const parts: string[] = [];
+  if (hookCount > 0) {
+    parts.push(`${hookCount} unavailable hook${hookCount === 1 ? "" : "s"}`);
+  }
+  if (mcpCount > 0) {
+    parts.push(`${mcpCount} unavailable MCP server${mcpCount === 1 ? "" : "s"}`);
+  }
+  return ` — skipped ${parts.join(" and ")} on this PC (see Output)`;
 }
 
 function isDocTemplateProfileUsername(username: string): boolean {
@@ -602,6 +648,9 @@ export function canonicalizeMachinePaths(
     return buf;
   }
   const ctx = buildMachinePathContext(options?.platform ?? process.platform, roots);
+  const probe = options?.probe ?? defaultProbe;
+  const adapt: PathStringAdapter = (value, direction) =>
+    adaptTextPaths(value, ctx, direction);
   const text = buf.toString("utf8");
   const parsed = parseJsonObject(text);
   if (parsed) {
@@ -617,7 +666,30 @@ export function canonicalizeMachinePaths(
             expandedRemote.value,
             localAdapted.value,
             ctx,
-            options.probe ?? defaultProbe
+            probe
+          );
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return buf;
+      }
+      return Buffer.from(stringifyPreserving(text, remoteDoc), "utf8");
+    }
+    if (isMcpConfigSyncKey(syncKey)) {
+      const localAdapted = adaptJsonValuePaths(parsed, ctx, "toRemote");
+      let remoteDoc = localAdapted.value;
+      let changed = localAdapted.changed;
+      if (options?.cloneBuf) {
+        const remoteParsed = parseJsonObject(options.cloneBuf.toString("utf8"));
+        if (remoteParsed) {
+          const expandedRemote = adaptJsonValuePaths(remoteParsed, ctx, "toRemote");
+          remoteDoc = mergeMcpDocuments(
+            expandedRemote.value,
+            localAdapted.value,
+            ctx,
+            probe,
+            adapt
           );
           changed = true;
         }
@@ -642,12 +714,14 @@ export function localizeMachinePaths(
   roots?: SyncRoots,
   options?: { probe?: FileIoProbe; platform?: NodeJS.Platform }
 ): { buf: Buffer; diagnostics: MachineAdaptDiagnostics } {
-  const diagnostics: MachineAdaptDiagnostics = { skippedHooks: [], adaptedPaths: 0 };
+  const diagnostics = emptyMachineAdaptDiagnostics();
   if (!isPortablePathAdaptationSyncKey(syncKey) || bufferLooksBinary(buf)) {
     return { buf, diagnostics };
   }
   const ctx = buildMachinePathContext(options?.platform ?? process.platform, roots);
   const probe = options?.probe ?? defaultProbe;
+  const adapt: PathStringAdapter = (value, direction) =>
+    adaptTextPaths(value, ctx, direction);
   const text = buf.toString("utf8");
   const parsed = parseJsonObject(text);
   if (parsed) {
@@ -666,6 +740,18 @@ export function localizeMachinePaths(
         logDiagnostics(syncKey, diagnostics);
       }
     }
+    if (isMcpConfigSyncKey(syncKey)) {
+      const skippedBefore = diagnostics.skippedMcpServers.length;
+      const beforeMcp = JSON.stringify(doc);
+      const filtered = filterMcpDocument(doc, ctx, probe, diagnostics.skippedMcpServers, adapt);
+      if (JSON.stringify(filtered) !== beforeMcp) {
+        doc = filtered;
+        changed = true;
+      }
+      if (diagnostics.skippedMcpServers.length > skippedBefore) {
+        logDiagnostics(syncKey, diagnostics);
+      }
+    }
     if (!changed) {
       return { buf, diagnostics };
     }
@@ -681,7 +767,7 @@ export function localizeMachinePaths(
 function logDiagnostics(syncKey: string, diagnostics: MachineAdaptDiagnostics): void {
   try {
     const logger = getLogger();
-    for (const line of diagnostics.skippedHooks) {
+    for (const line of [...diagnostics.skippedHooks, ...diagnostics.skippedMcpServers]) {
       logger.appendLine(
         `[${new Date().toISOString()}] Machine adapt (${syncKey}): ${line}`
       );

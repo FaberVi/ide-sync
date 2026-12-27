@@ -189,7 +189,7 @@ describe("sync-machine-adapt", () => {
         p.endsWith("server.exe") || p.endsWith("cfg.json"),
       pathInPath: () => true,
     };
-    const { buf: pulled } = transformForLocalMachine(remote, syncKey);
+    const { buf: pulled } = transformForLocalMachine(remote, syncKey, undefined, { probe });
     const pulledHash = transformForSyncRepository(
       Buffer.from(
         JSON.stringify(JSON.parse(pulled.toString("utf8")), null, 2) + "\n",
@@ -197,7 +197,9 @@ describe("sync-machine-adapt", () => {
       ),
       syncKey
     );
-    expect(transformForSyncRepository(pulled, syncKey).equals(remote)).toBe(true);
+    expect(
+      transformForSyncRepository(pulled, syncKey, { cloneBuf: remote, probe }).equals(remote)
+    ).toBe(true);
     process.env.USERPROFILE = profileB;
     const localB = pulled.toString("utf8");
     expect(localB).toContain("user-b");
@@ -205,8 +207,9 @@ describe("sync-machine-adapt", () => {
     expect(
       transformForSyncRepository(pulled, syncKey).equals(
         transformForSyncRepository(
-          transformForLocalMachine(remote, syncKey).buf,
-          syncKey
+          transformForLocalMachine(remote, syncKey, undefined, { probe }).buf,
+          syncKey,
+          { cloneBuf: remote, probe }
         )
       )
     ).toBe(true);

@@ -37,10 +37,11 @@ import {
   excludeJsonKeysForSyncKey,
   restoreExcludedJsonKeys,
 } from "./json-key-filter.js";
+import { transformForLocalMachine, transformForSyncRepository } from "./sync-transform.js";
 import {
-  transformForLocalMachine,
-  transformForSyncRepository,
-} from "./sync-transform.js";
+  emptyMachineAdaptDiagnostics,
+  mergeMachineAdaptDiagnostics,
+} from "./sync-machine-adapt.js";
 import { computeChecksum } from "./packaging.js";
 import {
   platformFoldsCase,
@@ -103,6 +104,8 @@ export type PullReplacePlan = {
    */
   roots: ReturnType<typeof resolveSyncRoots>;
   cloneChecksumContext?: { clonePath: string; basePath: string };
+  /** Hooks/MCP skipped during path localization while building this plan. */
+  machineAdaptDiagnostics?: import("./sync-machine-adapt.js").MachineAdaptDiagnostics;
 };
 
 export type PullCloneToCursorOptions = {
@@ -206,6 +209,7 @@ export async function planCloneToCursor(
   const seenDestinations = new Map<string, { key: string; checksum?: string }>();
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   const skippedKeys: string[] = [];
+  const machineAdaptDiagnostics = emptyMachineAdaptDiagnostics();
   for (const key of remoteKeys) {
     const abs = resolveCloneAbs(index, key);
     if (!abs) {
@@ -278,7 +282,8 @@ export async function planCloneToCursor(
       }
       localBuf = Buffer.alloc(0);
     }
-    const { buf: localized } = transformForLocalMachine(cloneBuf, key, roots);
+    const { buf: localized, diagnostics } = transformForLocalMachine(cloneBuf, key, roots);
+    mergeMachineAdaptDiagnostics(machineAdaptDiagnostics, diagnostics);
     const content = restoreExcludedJsonKeys(
       localized,
       localBuf,
@@ -372,6 +377,7 @@ export async function planCloneToCursor(
     skippedKeys,
     roots,
     cloneChecksumContext,
+    machineAdaptDiagnostics,
   };
 }
 
