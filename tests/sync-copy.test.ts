@@ -893,6 +893,7 @@ describe("devin windsurf MCP preservation", () => {
     const ideUser = path.join(home, "AppData", "Roaming", "Devin", "User");
     await fs.mkdir(ideUser, { recursive: true });
     await fs.writeFile(path.join(ideUser, "settings.json"), "{}");
+    await fs.writeFile(path.join(ideUser, "extensions.json"), "[]");
     // The codeium scope base exists on any real Devin install; without it
     // the absent-root gate correctly refuses to push over the clone copy.
     await fs.mkdir(path.join(home, ".codeium", "windsurf"), { recursive: true });

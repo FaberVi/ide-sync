@@ -137,15 +137,19 @@ describe("sync-machine-adapt", () => {
   });
 
   it("keeps satisfiable hooks and skips missing script/binary paths", async () => {
-    const profile = path.join(os.tmpdir(), "hook-user");
+    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "hook-user-"));
     const script = path.join(profile, ".cursor", "hooks", "ok.js");
+    const missingCmd =
+      process.platform === "win32"
+        ? "C:\\\\Missing\\\\rtk.exe run"
+        : "/missing/rtk.exe run";
     const hooks = JSON.stringify(
       {
         version: 1,
         hooks: {
           stop: [
-            { command: `node ${script}` },
-            { command: "C:\\\\Missing\\\\rtk.exe run" },
+            { command: `node "${script}"` },
+            { command: missingCmd },
           ],
         },
       },
@@ -177,16 +181,28 @@ describe("sync-machine-adapt", () => {
     expect(diagnostics.skippedHooks.length).toBeGreaterThan(0);
   });
 
-  it("round-trips push/pull checksums via portable placeholders", () => {
+  it("round-trips push/pull checksums via portable placeholders", async () => {
     const profileA = path.join(os.tmpdir(), "user-a");
     const profileB = path.join(os.tmpdir(), "user-b");
+    const serverA = path.join(profileA, "tools", "server.exe");
+    const cfgA = path.join(profileA, ".cursor", "cfg.json");
+    const serverB = path.join(profileB, "tools", "server.exe");
+    const cfgB = path.join(profileB, ".cursor", "cfg.json");
+    await fs.mkdir(path.dirname(serverA), { recursive: true });
+    await fs.mkdir(path.dirname(cfgA), { recursive: true });
+    await fs.writeFile(serverA, "");
+    await fs.writeFile(cfgA, "{}");
+    await fs.mkdir(path.dirname(serverB), { recursive: true });
+    await fs.mkdir(path.dirname(cfgB), { recursive: true });
+    await fs.writeFile(serverB, "");
+    await fs.writeFile(cfgB, "{}");
     const syncKey = "dot-grokbuild/mcp.json";
     const localMcp = JSON.stringify(
       {
         mcpServers: {
           demo: {
-            command: path.join(profileA, "tools", "server.exe"),
-            args: [path.join(profileA, ".cursor", "cfg.json")],
+            command: serverA,
+            args: [cfgA],
           },
         },
       },
@@ -204,10 +220,7 @@ describe("sync-machine-adapt", () => {
 
     setIsolatedHome(profileB);
     const probe = {
-      existsSync: (p: string) => {
-        const n = p.replace(/\\/g, "/").toLowerCase();
-        return n.endsWith("server.exe") || n.endsWith("cfg.json");
-      },
+      existsSync: (p: string) => fsPathsEqual(p, serverB) || fsPathsEqual(p, cfgB),
       pathInPath: () => true,
     };
     const { buf: pulled } = transformForLocalMachine(remote, syncKey, undefined, { probe });
