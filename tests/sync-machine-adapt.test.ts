@@ -46,6 +46,18 @@ function winCtx(profile: string): ReturnType<typeof buildMachinePathContext> {
   });
 }
 
+function setIsolatedHome(profile: string): void {
+  if (process.platform === "win32") {
+    process.env.USERPROFILE = profile;
+    process.env.APPDATA = path.join(profile, "AppData", "Roaming");
+    process.env.LOCALAPPDATA = path.join(profile, "AppData", "Local");
+    delete process.env.HOME;
+  } else {
+    process.env.HOME = profile;
+    delete process.env.USERPROFILE;
+  }
+}
+
 describe("sync-machine-adapt", () => {
   it("builds win32 placeholder anchors for profile literals", () => {
     const profile = "C:\\Users\\Utente";
@@ -140,7 +152,7 @@ describe("sync-machine-adapt", () => {
       null,
       2
     );
-    process.env.USERPROFILE = profile;
+    setIsolatedHome(profile);
     await fs.mkdir(path.dirname(script), { recursive: true });
     await fs.writeFile(script, "// ok\n");
     const probe = {
@@ -177,8 +189,7 @@ describe("sync-machine-adapt", () => {
       null,
       2
     );
-    process.env.HOME = profileA;
-    delete process.env.USERPROFILE;
+    setIsolatedHome(profileA);
     const remote = transformForSyncRepository(Buffer.from(localMcp, "utf8"), syncKey);
     const remoteText = remote.toString("utf8");
     expect(
@@ -186,8 +197,7 @@ describe("sync-machine-adapt", () => {
         remoteText.includes(MACHINE_PATH_PLACEHOLDERS.cursor)
     ).toBe(true);
 
-    process.env.HOME = profileB;
-    delete process.env.USERPROFILE;
+    setIsolatedHome(profileB);
     const probe = {
       existsSync: (p: string) => {
         const n = p.replace(/\\/g, "/").toLowerCase();
@@ -206,7 +216,6 @@ describe("sync-machine-adapt", () => {
     expect(
       transformForSyncRepository(pulled, syncKey, { cloneBuf: remote, probe }).equals(remote)
     ).toBe(true);
-    process.env.USERPROFILE = profileB;
     const localB = pulled.toString("utf8");
     expect(localB).toContain("user-b");
     expect(localB).not.toContain(`${path.sep}user-a${path.sep}`);

@@ -15,6 +15,7 @@
 - Grok Build root resolution fails closed when `HOME` or `USERPROFILE` is set but not a usable absolute path (instead of silently falling back to `os.homedir()`).
 - Windows drive-root paths are rejected as Restart Manager lock-release targets even when the extension host runs on Linux or macOS.
 - MCP configs (`mcp.json` / `mcp_config.json` on Grok Build, Devin, and Antigravity): unavailable `stdio` servers are skipped locally on pull while HTTP/SSE/URL transports stay; push merges like `hooks.json` so other PCs' servers are preserved; pull completion notes when hooks or MCP servers were skipped.
+- Path containment checks on Windows now normalize extended-length `\\?\` realpath spellings so sync-key open/diff, VSIX installs, and scope confinement work on GitHub Actions and other runners that return those paths.
 - Push and Sync no longer leave skills on the remote when a skill was removed while the IDE was closed: vacant-refill used to copy the remote skill back into an empty local shell before mirror-delete, and the vacant guard then skipped deleting it. Sync state now detects offline skill deletions (missing or vacant canonical folder with prior checksums or pending deletions) and publishes the removal instead of refilling.
 
 ## v3.3.0

@@ -20,9 +20,30 @@ export interface DirectoryRestore {
   backupPath: string;
 }
 
+/** Strip extended-length spellings so containment matches fs.realpath on Windows. */
+function stripExtendedLengthPath(p: string): string {
+  let r = p.trim();
+  if (process.platform !== "win32") {
+    return r;
+  }
+  if (r.startsWith("\\\\?\\")) {
+    r = r.slice(4);
+    if (r.startsWith("UNC\\")) {
+      r = "\\\\" + r.slice(4);
+    }
+  } else if (r.startsWith("\\\\.\\")) {
+    r = r.slice(4);
+  }
+  return r;
+}
+
+function resolveForContainment(p: string): string {
+  return path.resolve(stripExtendedLengthPath(p));
+}
+
 export function pathIsInsideDirectory(absPath: string, dir: string): boolean {
-  const resolvedPath = path.resolve(absPath);
-  const resolvedDir = path.resolve(dir);
+  const resolvedPath = resolveForContainment(absPath);
+  const resolvedDir = resolveForContainment(dir);
   if (resolvedPath === resolvedDir) {
     return true;
   }

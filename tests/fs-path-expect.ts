@@ -1,8 +1,19 @@
 import * as path from "node:path";
 import { expect } from "vitest";
 
+function stripExtendedLengthPath(p: string): string {
+  let r = p.trim();
+  if (process.platform === "win32" && r.startsWith("\\\\?\\")) {
+    r = r.slice(4);
+    if (r.startsWith("UNC\\")) {
+      r = "\\\\" + r.slice(4);
+    }
+  }
+  return r;
+}
+
 export function normFsPath(p: string): string {
-  return path.normalize(p).toLowerCase();
+  return path.normalize(stripExtendedLengthPath(p)).toLowerCase();
 }
 
 export function fsPathsEqual(a: string, b: string): boolean {
