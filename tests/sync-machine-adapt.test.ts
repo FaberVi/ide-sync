@@ -185,9 +185,9 @@ describe("sync-machine-adapt", () => {
     const profileA = path.join(os.tmpdir(), "user-a");
     const profileB = path.join(os.tmpdir(), "user-b");
     const serverA = path.join(profileA, "tools", "server.exe");
-    const cfgA = path.join(profileA, ".cursor", "cfg.json");
+    const cfgA = path.join(profileA, "tools", "cfg.json");
     const serverB = path.join(profileB, "tools", "server.exe");
-    const cfgB = path.join(profileB, ".cursor", "cfg.json");
+    const cfgB = path.join(profileB, "tools", "cfg.json");
     await fs.mkdir(path.dirname(serverA), { recursive: true });
     await fs.mkdir(path.dirname(cfgA), { recursive: true });
     await fs.writeFile(serverA, "");
