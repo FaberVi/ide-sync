@@ -153,6 +153,10 @@ describe("sync-machine-adapt", () => {
       2
     );
     setIsolatedHome(profile);
+    const roots = {
+      cursorUser: path.join(profile, "AppData", "Roaming", "Cursor", "User"),
+      dotCursor: path.join(profile, ".cursor"),
+    };
     await fs.mkdir(path.dirname(script), { recursive: true });
     await fs.writeFile(script, "// ok\n");
     const probe = {
@@ -162,7 +166,7 @@ describe("sync-machine-adapt", () => {
     const { buf, diagnostics } = localizeMachinePaths(
       Buffer.from(hooks, "utf8"),
       "dot-grokbuild/hooks.json",
-      undefined,
+      roots,
       { probe }
     );
     const parsed = JSON.parse(buf.toString("utf8")) as {
@@ -194,6 +198,7 @@ describe("sync-machine-adapt", () => {
     const remoteText = remote.toString("utf8");
     expect(
       remoteText.includes(MACHINE_PATH_PLACEHOLDERS.home) ||
+        remoteText.includes(MACHINE_PATH_PLACEHOLDERS.userProfile) ||
         remoteText.includes(MACHINE_PATH_PLACEHOLDERS.cursor)
     ).toBe(true);
 

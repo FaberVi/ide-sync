@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { expect } from "vitest";
 
@@ -12,12 +13,23 @@ function stripExtendedLengthPath(p: string): string {
   return r;
 }
 
+function canonicalFsPath(p: string): string {
+  let r = stripExtendedLengthPath(p);
+  try {
+    r = fs.realpathSync.native(r);
+    r = stripExtendedLengthPath(r);
+  } catch {
+    // File may not exist; lexical normalize only.
+  }
+  return path.normalize(r).toLowerCase();
+}
+
 export function normFsPath(p: string): string {
-  return path.normalize(stripExtendedLengthPath(p)).toLowerCase();
+  return canonicalFsPath(p);
 }
 
 export function fsPathsEqual(a: string, b: string): boolean {
-  return normFsPath(a) === normFsPath(b);
+  return canonicalFsPath(a) === canonicalFsPath(b);
 }
 
 /** objectContaining matcher for vscode.Uri.fsPath that tolerates Windows normalization. */
