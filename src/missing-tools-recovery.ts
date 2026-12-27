@@ -122,14 +122,15 @@ export function resolveToolInstallerCommand(
     const recipe =
       installers[key] ??
       Object.entries(installers).find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1];
-    if (!recipe) {
+    if (!recipe || typeof recipe !== "object" || Array.isArray(recipe)) {
       continue;
     }
     const command = recipe[plat];
     if (typeof command === "string" && command.trim().length > 0) {
+      const label = recipe.label;
       return {
         command: command.trim(),
-        label: recipe.label?.trim() || `Install ${key}`,
+        label: typeof label === "string" && label.trim().length > 0 ? label.trim() : `Install ${key}`,
       };
     }
   }
@@ -150,10 +151,19 @@ async function openRepairBriefDocument(prompt: string): Promise<void> {
   }
 }
 
+async function invokeCommand(id: string, ...args: unknown[]): Promise<boolean> {
+  try {
+    await Promise.resolve(vscode.commands.executeCommand(id, ...args));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function tryLaunchIdeAgent(prompt: string): Promise<AgentHandoffResult> {
   let commands: string[];
   try {
-    commands = await vscode.commands.getCommands(true);
+    commands = await Promise.resolve(vscode.commands.getCommands(true));
   } catch {
     return "unavailable";
   }
@@ -172,18 +182,12 @@ async function tryLaunchIdeAgent(prompt: string): Promise<AgentHandoffResult> {
       continue;
     }
     for (const args of PROMPT_ARG_SHAPES(prompt)) {
-      try {
-        await vscode.commands.executeCommand(id, args);
+      if (await invokeCommand(id, args)) {
         return "prompt-injected";
-      } catch {
-        // try next argument shape
       }
     }
-    try {
-      await vscode.commands.executeCommand(id);
+    if (await invokeCommand(id)) {
       return "panel-only";
-    } catch {
-      // try next command id
     }
   }
   return "unavailable";
@@ -286,7 +290,15 @@ export async function runOptionalToolInstaller(
   missingTarget: string,
   installers: ToolInstallersSetting | undefined
 ): Promise<void> {
-  const resolved = resolveToolInstallerCommand(missingTarget, installers);
+  let resolved: { command: string; label: string } | undefined;
+  try {
+    resolved = resolveToolInstallerCommand(missingTarget, installers);
+  } catch (err) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] toolInstallers lookup failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return;
+  }
   if (!resolved) {
     return;
   }
