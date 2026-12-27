@@ -17,4 +17,5 @@ export const RESET_CONFIG_KEYS = [
   "syncExtensions.allowedPublishers",
   "syncExtensions.autoUninstall",
   "mcp.syncEnabled",
+  "toolInstallers",
 ] as const;

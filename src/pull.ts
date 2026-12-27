@@ -7,7 +7,11 @@ import {
   syncHistoryFromOperations,
 } from "./diagnostics.js";
 import { notifySyncQuiet, notifySyncActionRequired } from "./sync-notify.js";
-import { machineAdaptPullSkipSuffix } from "./sync-machine-adapt.js";
+import {
+  missingToolsCount,
+  notifyPullCompletionWithMissingTools,
+  recordPullMissingTools,
+} from "./missing-tools-recovery.js";
 import { updateStatusBar, restoreStatusBarAfterCancel } from "./statusbar.js";
 import { refreshSidebar } from "./sidebar/index.js";
 import { sendEvent } from "./analytics.js";
@@ -750,15 +754,20 @@ async function doPull(
       `[${new Date().toISOString()}] Pull completed but history recording failed: ${err instanceof Error ? err.message : String(err)}`
     );
   }
+  const adaptDiagnostics = plan.machineAdaptDiagnostics ?? {
+    skippedHooks: [],
+    skippedMcpServers: [],
+    adaptedPaths: 0,
+    missingTools: [],
+  };
+  await recordPullMissingTools(context, adaptDiagnostics);
   if (trigger === "manual" || trigger === "syncNow") {
-    const skipSuffix = machineAdaptPullSkipSuffix(
-      plan.machineAdaptDiagnostics ?? {
-        skippedHooks: [],
-        skippedMcpServers: [],
-        adaptedPaths: 0,
-      }
-    );
-    notifySyncQuiet(`Pulled ${applied.writtenKeys.length} file(s).${skipSuffix}`);
+    const n = missingToolsCount(adaptDiagnostics);
+    if (n === 0) {
+      notifySyncQuiet(`Pulled ${applied.writtenKeys.length} file(s).`);
+    } else {
+      await notifyPullCompletionWithMissingTools(applied.writtenKeys.length, adaptDiagnostics);
+    }
   }
   resetScheduledFailureDedupe();
   return true;

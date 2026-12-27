@@ -1,0 +1,206 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+
+vi.mock("vscode", () => import("./__mocks__/vscode.js"));
+
+import {
+  buildAgentRepairPrompt,
+  handoffMissingToolsToIdeAgent,
+  resolveToolInstallerCommand,
+} from "../src/missing-tools-recovery.js";
+import { createPendingPullProbe } from "../src/sync-machine-adapt.js";
+import { localizeMachinePaths } from "../src/sync-machine-adapt.js";
+import type { MissingToolsReport } from "../src/missing-tools-types.js";
+import * as vscode from "vscode";
+import { __setRegisteredCommands } from "./__mocks__/vscode.js";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fsPathsEqual } from "./fs-path-expect.js";
+
+const sampleReport: MissingToolsReport = {
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  hostKind: "cursor",
+  platform: "linux",
+  arch: "x64",
+  userHome: "/home/test",
+  ideName: "Grok Build",
+  items: [
+    {
+      kind: "hook",
+      syncKey: "dot-grokbuild/hooks.json",
+      entryId: "stop[0]",
+      canonicalCommand: "my-custom-tool.exe run",
+      localizedCommand: "my-custom-tool.exe run",
+      missingTarget: "my-custom-tool.exe",
+      reason: "CLI not in PATH",
+    },
+    {
+      kind: "mcp",
+      syncKey: "dot-grokbuild/mcp.json",
+      entryId: "foo-cli",
+      canonicalCommand: "foo-cli serve",
+      localizedCommand: "foo-cli serve",
+      missingTarget: "foo-cli",
+      reason: "CLI not in PATH",
+    },
+  ],
+};
+
+describe("missing-tools recovery", () => {
+  it("buildAgentRepairPrompt includes OS, IDE, items, and re-sync step", () => {
+    const prompt = buildAgentRepairPrompt(sampleReport);
+    expect(prompt).toContain("Grok Build");
+    expect(prompt).toContain("`linux`");
+    expect(prompt).toContain("stop[0]");
+    expect(prompt).toContain("foo-cli");
+    expect(prompt).toContain("my-custom-tool.exe");
+    expect(prompt).toContain("IDE Sync: Pull");
+  });
+
+  it("resolveToolInstallerCommand picks platform-specific recipe", () => {
+    const installers = {
+      uv: {
+        windows: "win-install",
+        darwin: "mac-install",
+        linux: "linux-install",
+        label: "Install uv",
+      },
+    };
+    const plat = process.platform === "win32" ? "win-install" : process.platform === "darwin" ? "mac-install" : "linux-install";
+    expect(resolveToolInstallerCommand("uv", installers)?.command).toBe(plat);
+  });
+
+  it("handoffMissingToolsToIdeAgent dispatches when a host agent command is registered", async () => {
+    const executed: string[] = [];
+    const { __setExecuteCommandImpl } = await import("./__mocks__/vscode.js");
+    __setRegisteredCommands(["workbench.action.chat.open"]);
+    __setExecuteCommandImpl(async (command: string) => {
+      executed.push(command);
+    });
+    const context = {
+      globalStorageUri: { fsPath: "/tmp/storage", path: "/tmp/storage" },
+    } as vscode.ExtensionContext;
+    await handoffMissingToolsToIdeAgent(context, sampleReport);
+    expect(executed).toContain("workbench.action.chat.open");
+  });
+
+  it("handoffMissingToolsToIdeAgent never throws when agent commands are absent", async () => {
+    const context = {
+      globalStorageUri: { fsPath: "/tmp/storage", path: "/tmp/storage" },
+    } as vscode.ExtensionContext;
+
+    await expect(
+      handoffMissingToolsToIdeAgent(context, sampleReport)
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe("pending pull probe", () => {
+  it("treats synced script paths as present during the same pull", async () => {
+    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "pending-pull-"));
+    const scriptRel = path.join(".cursor", "hooks", "closure-guard.ps1");
+    const scriptAbs = path.join(profile, scriptRel);
+    await fs.mkdir(path.dirname(scriptAbs), { recursive: true });
+
+    const hooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          stop: [{ command: "pwsh -File ./hooks/closure-guard.ps1" }],
+        },
+      },
+      null,
+      2
+    );
+    const roots = {
+      cursorUser: path.join(profile, "AppData", "Roaming", "Cursor", "User"),
+      dotCursor: path.join(profile, ".cursor"),
+    };
+    process.env.HOME = profile;
+    delete process.env.USERPROFILE;
+
+    const pending = new Set([scriptAbs]);
+    const probe = createPendingPullProbe(pending, {
+      existsSync: (p) => fsPathsEqual(p, scriptAbs),
+      pathInPath: (name) => name.toLowerCase() === "pwsh",
+    });
+
+    const { buf, diagnostics } = localizeMachinePaths(
+      Buffer.from(hooks, "utf8"),
+      "dot-grokbuild/hooks.json",
+      roots,
+      { probe, platform: process.platform }
+    );
+    const parsed = JSON.parse(buf.toString("utf8")) as {
+      hooks: { stop: Array<{ command: string }> };
+    };
+    expect(parsed.hooks.stop).toHaveLength(1);
+    expect(diagnostics.skippedHooks).toHaveLength(0);
+    expect(diagnostics.missingTools).toHaveLength(0);
+  });
+
+  it("records structured missingTools for unknown CLI hooks", () => {
+    const hooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: {
+          stop: [{ command: "totally-unknown-cli-xyz-123 sync" }],
+        },
+      },
+      null,
+      2
+    );
+    const probe = {
+      existsSync: () => false,
+      pathInPath: () => false,
+    };
+    const { diagnostics } = localizeMachinePaths(
+      Buffer.from(hooks, "utf8"),
+      "dot-grokbuild/hooks.json",
+      undefined,
+      { probe, platform: "linux" }
+    );
+    expect(diagnostics.missingTools).toHaveLength(1);
+    expect(diagnostics.missingTools[0]!.kind).toBe("hook");
+    expect(diagnostics.missingTools[0]!.missingTarget).toContain("totally-unknown-cli-xyz-123");
+    expect(diagnostics.missingTools[0]!.reason).toBe("CLI not in PATH");
+  });
+
+  it("restores a previously skipped hook when satisfiability succeeds on re-pull", () => {
+    const hooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: { stop: [{ command: "node ./hooks/ok.js" }] },
+      },
+      null,
+      2
+    );
+    const missingProbe = {
+      existsSync: () => false,
+      pathInPath: (name: string) => name.toLowerCase() === "node",
+    };
+    const first = localizeMachinePaths(
+      Buffer.from(hooks, "utf8"),
+      "dot-grokbuild/hooks.json",
+      undefined,
+      { probe: missingProbe, platform: "linux" }
+    );
+    expect(first.diagnostics.skippedHooks).toHaveLength(1);
+
+    const okProbe = {
+      existsSync: () => true,
+      pathInPath: () => true,
+    };
+    const second = localizeMachinePaths(
+      Buffer.from(hooks, "utf8"),
+      "dot-grokbuild/hooks.json",
+      undefined,
+      { probe: okProbe, platform: "linux" }
+    );
+    expect(second.diagnostics.skippedHooks).toHaveLength(0);
+    const parsed = JSON.parse(second.buf.toString("utf8")) as {
+      hooks: { stop: unknown[] };
+    };
+    expect(parsed.hooks.stop).toHaveLength(1);
+  });
+});

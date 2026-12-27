@@ -39,6 +39,7 @@ import {
 } from "./json-key-filter.js";
 import { transformForLocalMachine, transformForSyncRepository } from "./sync-transform.js";
 import {
+  createPendingPullProbe,
   emptyMachineAdaptDiagnostics,
   mergeMachineAdaptDiagnostics,
 } from "./sync-machine-adapt.js";
@@ -210,6 +211,53 @@ export async function planCloneToCursor(
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   const skippedKeys: string[] = [];
   const machineAdaptDiagnostics = emptyMachineAdaptDiagnostics();
+  const pendingPullAbs = new Set<string>();
+  for (const key of remoteKeys) {
+    const abs = resolveCloneAbs(index, key);
+    if (!abs) {
+      continue;
+    }
+    const cursorAbs = syncKeyToAbsolutePath(key, roots);
+    if (!cursorAbs) {
+      continue;
+    }
+    const foldedDestination = foldAbsForCompare(cursorAbs);
+    const priorDestination = seenDestinations.get(foldedDestination);
+    if (
+      priorDestination &&
+      priorDestination.key !== key &&
+      priorDestination.checksum !== remoteChecksums[key]
+    ) {
+      throw new Error(
+        `Pull refused: sync keys ${priorDestination.key} and ${key} resolve to the same local path (${cursorAbs}). Remove the duplicate case-variant key from the remote copy, then pull again.`
+      );
+    }
+    seenDestinations.set(foldedDestination, {
+      key,
+      checksum: remoteChecksums[key],
+    });
+    try {
+      await readCloneBuffer(abs, key, manifest);
+    } catch {
+      continue;
+    }
+    const underReplace = folderPlan.replace.some((prefix) =>
+      key === prefix || key.startsWith(`${prefix}/`)
+    );
+    if (!underReplace && localHashes[key] === remoteChecksums[key]) {
+      continue;
+    }
+    try {
+      await fs.readFile(cursorAbs);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        continue;
+      }
+    }
+    pendingPullAbs.add(cursorAbs);
+  }
+  const pullProbe = createPendingPullProbe(pendingPullAbs);
   for (const key of remoteKeys) {
     const abs = resolveCloneAbs(index, key);
     if (!abs) {
@@ -282,7 +330,9 @@ export async function planCloneToCursor(
       }
       localBuf = Buffer.alloc(0);
     }
-    const { buf: localized, diagnostics } = transformForLocalMachine(cloneBuf, key, roots);
+    const { buf: localized, diagnostics } = transformForLocalMachine(cloneBuf, key, roots, {
+      probe: pullProbe,
+    });
     mergeMachineAdaptDiagnostics(machineAdaptDiagnostics, diagnostics);
     const content = restoreExcludedJsonKeys(
       localized,

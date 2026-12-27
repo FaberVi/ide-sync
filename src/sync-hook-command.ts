@@ -334,38 +334,83 @@ export function hookCommandIsInlineInvocation(localizedCommand: string): boolean
   return false;
 }
 
-export function hookCommandSatisfiableWithContext(
+export type HookCommandSatisfiabilityReport = {
+  satisfiable: boolean;
+  missingTarget?: string;
+  reason?: string;
+};
+
+export function hookCommandSatisfiabilityReport(
   localizedCommand: string,
   ctx: MachinePathContext,
   probe: FileIoProbe
-): boolean {
+): HookCommandSatisfiabilityReport {
   if (hookCommandIsInlineInvocation(localizedCommand)) {
     const pathExe = hookCommandNeedsPathOnPath(localizedCommand);
     if (pathExe !== undefined && !probe.pathInPath(pathExe)) {
-      return false;
+      return {
+        satisfiable: false,
+        missingTarget: pathExe,
+        reason: "CLI not in PATH",
+      };
     }
     if (pathExe === undefined && isPathLikeToken(splitCommandLine(localizedCommand)[0] ?? "")) {
       const deps = hookFilesystemDependencies(localizedCommand, ctx);
-      return deps.every((dep) => probe.existsSync(dep));
+      for (const dep of deps) {
+        if (!probe.existsSync(dep)) {
+          return {
+            satisfiable: false,
+            missingTarget: dep,
+            reason: "script file missing",
+          };
+        }
+      }
+      return { satisfiable: true };
     }
-    return pathExe === undefined || probe.pathInPath(pathExe);
+    return pathExe === undefined || probe.pathInPath(pathExe)
+      ? { satisfiable: true }
+      : {
+          satisfiable: false,
+          missingTarget: pathExe,
+          reason: "CLI not in PATH",
+        };
   }
   const pathExe = hookCommandNeedsPathOnPath(localizedCommand);
   if (pathExe !== undefined && !probe.pathInPath(pathExe)) {
-    return false;
+    return {
+      satisfiable: false,
+      missingTarget: pathExe,
+      reason: "CLI not in PATH",
+    };
   }
   const deps = hookFilesystemDependencies(localizedCommand, ctx);
   for (const dep of deps) {
     if (!probe.existsSync(dep)) {
-      return false;
+      return {
+        satisfiable: false,
+        missingTarget: dep,
+        reason: SCRIPT_EXTENSIONS.test(dep) ? "script file missing" : "executable not found",
+      };
     }
   }
   if (pathExe === undefined && deps.length === 0) {
     const parts = splitCommandLine(localizedCommand);
     const exe = stripQuotes(parts[0] ?? "");
     if (parts.length > 0 && !isPathLikeToken(parts[0]!) && !probe.pathInPath(exe)) {
-      return false;
+      return {
+        satisfiable: false,
+        missingTarget: exe,
+        reason: "CLI not in PATH",
+      };
     }
   }
-  return true;
+  return { satisfiable: true };
+}
+
+export function hookCommandSatisfiableWithContext(
+  localizedCommand: string,
+  ctx: MachinePathContext,
+  probe: FileIoProbe
+): boolean {
+  return hookCommandSatisfiabilityReport(localizedCommand, ctx, probe).satisfiable;
 }

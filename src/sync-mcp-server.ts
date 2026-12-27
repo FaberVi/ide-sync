@@ -1,5 +1,7 @@
 import type { MachinePathContext } from "./machine-path-context.js";
+import type { MissingToolItem } from "./missing-tools-types.js";
 import {
+  hookCommandSatisfiabilityReport,
   hookCommandSatisfiableWithContext,
   splitCommandLine,
   type FileIoProbe,
@@ -97,11 +99,18 @@ export function mcpStdioSatisfiable(
   return hookCommandSatisfiableWithContext(localized, ctx, probe);
 }
 
+function mcpServerCanonicalSummary(cfg: McpServerConfig): string {
+  const args = stringArgs(cfg.args);
+  return mcpStdioCommandLine(cfg.command ?? "", args);
+}
+
 export function filterMcpDocument(
   doc: Record<string, unknown>,
+  syncKey: string,
   ctx: MachinePathContext,
   probe: FileIoProbe,
   diagnostics: string[],
+  missingTools: MissingToolItem[],
   adapt: PathStringAdapter
 ): Record<string, unknown> {
   const clone = JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
@@ -115,15 +124,30 @@ export function filterMcpDocument(
       next[name] = cfg;
       continue;
     }
-    if (mcpStdioSatisfiable(cfg, ctx, probe, adapt)) {
-      next[name] = cfg;
-    } else {
-      const cmd =
-        isRecord(cfg) && typeof (cfg as McpServerConfig).command === "string"
-          ? (cfg as McpServerConfig).command
-          : String(name);
-      diagnostics.push(`Skipped MCP server (${name}): ${cmd}`);
+    if (!isRecord(cfg)) {
+      continue;
     }
+    const c = cfg as McpServerConfig;
+    if (mcpStdioSatisfiable(c, ctx, probe, adapt)) {
+      next[name] = c;
+      continue;
+    }
+    const canonicalCommand =
+      typeof c.command === "string" ? mcpServerCanonicalSummary(c) : String(name);
+    const localizedCommand =
+      localizedMcpStdioCommandLine(c, adapt, "toLocal") ?? canonicalCommand;
+    const report = hookCommandSatisfiabilityReport(localizedCommand, ctx, probe);
+    const cmd = typeof c.command === "string" ? c.command : String(name);
+    diagnostics.push(`Skipped MCP server (${name}): ${cmd}`);
+    missingTools.push({
+      kind: "mcp",
+      syncKey,
+      entryId: name,
+      canonicalCommand,
+      localizedCommand,
+      missingTarget: report.missingTarget ?? localizedCommand,
+      reason: report.reason ?? "executable not found",
+    });
   }
   clone["mcpServers"] = next;
   return clone;

@@ -150,29 +150,22 @@ describe("MCP push merge", () => {
 describe("machineAdaptPullSkipSuffix", () => {
   it("is empty when nothing skipped and summarizes hooks and MCP", () => {
     expect(
-      machineAdaptPullSkipSuffix({ skippedHooks: [], skippedMcpServers: [], adaptedPaths: 0 })
+      machineAdaptPullSkipSuffix({
+        skippedHooks: [],
+        skippedMcpServers: [],
+        adaptedPaths: 0,
+        missingTools: [],
+      })
     ).toBe("");
-    expect(
-      machineAdaptPullSkipSuffix({
-        skippedHooks: ["a"],
-        skippedMcpServers: ["b", "c"],
-        adaptedPaths: 0,
-      })
-    ).toContain("1 unavailable hook");
-    expect(
-      machineAdaptPullSkipSuffix({
-        skippedHooks: ["a"],
-        skippedMcpServers: ["b", "c"],
-        adaptedPaths: 0,
-      })
-    ).toContain("2 unavailable MCP servers");
-    expect(
-      machineAdaptPullSkipSuffix({
-        skippedHooks: ["a"],
-        skippedMcpServers: ["b", "c"],
-        adaptedPaths: 0,
-      })
-    ).toContain("see Output");
+    const partial = {
+      skippedHooks: ["a"],
+      skippedMcpServers: ["b", "c"],
+      adaptedPaths: 0,
+      missingTools: [],
+    };
+    expect(machineAdaptPullSkipSuffix(partial)).toContain("1 unavailable hook");
+    expect(machineAdaptPullSkipSuffix(partial)).toContain("2 unavailable MCP servers");
+    expect(machineAdaptPullSkipSuffix(partial)).toContain("see Output");
   });
 });
 

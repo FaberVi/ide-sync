@@ -238,6 +238,15 @@
       {
         "command": "ideSync.revealSidebar",
         "title": "IDE Sync: Show Sidebar"
+      },
+      {
+        "command": "cursorSync.fixMissingTools",
+        "title": "IDE Sync: Fix Missing Tools with Agent"
+      },
+      {
+        "command": "ideSync.fixMissingTools",
+        "title": "IDE Sync: Fix Missing Tools with Agent",
+        "enablement": "ideSync.configured"
       }
     ],
     "configuration": {
@@ -461,6 +470,20 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "When enabled, Push/Pull/Sync Now include `mcp.json` on Grok Build (`~/.cursor` and Grok Build User) and `mcp_config.json` on Devin (agent config and Windsurf legacy copies under `~/.codeium`) and on Antigravity (`~/.gemini/config/mcp_config.json`). Those files may contain MCP server URLs, tokens, and headers. Use only a **private** repository. Turning this off does not delete already-uploaded remote MCP files."
+        },
+        "ideSync.toolInstallers": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "Optional map of tool or CLI name to per-OS install commands (shown before handing off to the IDE Agent). Example: `\"uv\": { \"windows\": \"powershell -c irm https://astral.sh/uv/install.ps1 | iex\", \"darwin\": \"curl -LsSf https://astral.sh/uv/install.sh | sh\", \"linux\": \"curl -LsSf https://astral.sh/uv/install.sh | sh\", \"label\": \"Install uv\" }`. Commands run only after you confirm in a visible terminal.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "windows": { "type": "string" },
+              "darwin": { "type": "string" },
+              "linux": { "type": "string" },
+              "label": { "type": "string" }
+            }
+          }
         }
       }
     }

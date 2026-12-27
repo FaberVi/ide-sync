@@ -182,6 +182,13 @@ export const workspace = {
     };
   },
   onDidChangeConfiguration: () => ({ dispose: () => {} }),
+  openTextDocument: async (_options: unknown) => ({ uri: { fsPath: "/mock-repair.md" } }),
+  fs: {
+    readFile: async () => {
+      throw new Error("ENOENT");
+    },
+    delete: async () => {},
+  },
 };
 
 export enum ProgressLocation {
@@ -278,6 +285,12 @@ export const window = {
     __inputBoxCalls.push(options ?? {});
     return mockShowInputBoxResult;
   },
+  showTextDocument: async () => ({}),
+  createTerminal: () => ({
+    show: () => {},
+    sendText: () => {},
+    dispose: () => {},
+  }),
   showQuickPick: async <T>(items: T[]) => items[0],
   showSaveDialog: async () => undefined,
   withProgress: async <T>(

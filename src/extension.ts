@@ -34,6 +34,7 @@ import {
 import { enterSyncLock, leaveSyncLock, resetSyncLock } from "./sync-lock.js";
 import { registerRemoteSyncKeyProvider } from "./sync-key-diff.js";
 import { resolveDivergentShadowSkills } from "./status-preview.js";
+import { executeFixMissingTools } from "./missing-tools-recovery.js";
 
 export { executeSyncNow } from "./sync-now.js";
 
@@ -301,6 +302,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     )
   );
 
+  context.subscriptions.push(
+    vscode.commands.registerCommand("cursorSync.fixMissingTools", () =>
+      runSafely("fixMissingTools", () => executeFixMissingTools(context))
+    )
+  );
+
   const sidebarProvider = initializeSidebar(context);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider("cursorSync.sidebar", sidebarProvider, {
@@ -385,6 +392,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     "syncNow",
     "refreshSyncStatus",
     "revealSidebar",
+    "fixMissingTools",
   ];
   for (const name of commandNames) {
     context.subscriptions.push(
