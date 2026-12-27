@@ -7,8 +7,11 @@ import {
   handoffMissingToolsToIdeAgent,
   resolveToolInstallerCommand,
 } from "../src/missing-tools-recovery.js";
-import { createPendingPullProbe } from "../src/sync-machine-adapt.js";
-import { localizeMachinePaths } from "../src/sync-machine-adapt.js";
+import {
+  createPendingPullProbe,
+  localizeMachinePaths,
+  normalizeAbsPathForProbeMatch,
+} from "../src/sync-machine-adapt.js";
 import type { MissingToolsReport } from "../src/missing-tools-types.js";
 import * as vscode from "vscode";
 import { __setRegisteredCommands } from "./__mocks__/vscode.js";
@@ -70,18 +73,23 @@ describe("missing-tools recovery", () => {
     expect(resolveToolInstallerCommand("uv", installers)?.command).toBe(plat);
   });
 
-  it("handoffMissingToolsToIdeAgent dispatches when a host agent command is registered", async () => {
-    const executed: string[] = [];
+  it("handoffMissingToolsToIdeAgent treats zero-arg agent open as panel-only, not prompt injection", async () => {
+    const executed: Array<{ command: string; args: unknown[] }> = [];
     const { __setExecuteCommandImpl } = await import("./__mocks__/vscode.js");
     __setRegisteredCommands(["workbench.action.chat.open"]);
-    __setExecuteCommandImpl(async (command: string) => {
-      executed.push(command);
+    __setExecuteCommandImpl(async (command: string, ...args: unknown[]) => {
+      if (args.length > 0) {
+        throw new Error("host does not accept programmatic prompt");
+      }
+      executed.push({ command, args });
     });
     const context = {
       globalStorageUri: { fsPath: "/tmp/storage", path: "/tmp/storage" },
     } as vscode.ExtensionContext;
     await handoffMissingToolsToIdeAgent(context, sampleReport);
-    expect(executed).toContain("workbench.action.chat.open");
+    expect(executed).toEqual([
+      { command: "workbench.action.chat.open", args: [] },
+    ]);
   });
 
   it("handoffMissingToolsToIdeAgent never throws when agent commands are absent", async () => {
@@ -96,6 +104,58 @@ describe("missing-tools recovery", () => {
 });
 
 describe("pending pull probe", () => {
+  it("still reports a missing interpreter when the script is pending in the same pull", async () => {
+    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "pending-pwsh-"));
+    const scriptAbs = path.join(profile, ".cursor", "hooks", "closure-guard.ps1");
+    await fs.mkdir(path.dirname(scriptAbs), { recursive: true });
+    const hooks = JSON.stringify(
+      {
+        version: 1,
+        hooks: { stop: [{ command: "pwsh -File ./hooks/closure-guard.ps1" }] },
+      },
+      null,
+      2
+    );
+    const roots = {
+      cursorUser: path.join(profile, "AppData", "Roaming", "Cursor", "User"),
+      dotCursor: path.join(profile, ".cursor"),
+    };
+    if (process.platform === "win32") {
+      process.env.USERPROFILE = profile;
+      process.env.APPDATA = path.join(profile, "AppData", "Roaming");
+    } else {
+      process.env.HOME = profile;
+    }
+    const pending = new Set([scriptAbs]);
+    const probe = createPendingPullProbe(pending, {
+      existsSync: (p) => fsPathsEqual(p, scriptAbs),
+      pathInPath: () => false,
+    });
+    const { diagnostics } = localizeMachinePaths(
+      Buffer.from(hooks, "utf8"),
+      "dot-grokbuild/hooks.json",
+      roots,
+      { probe, platform: process.platform }
+    );
+    expect(diagnostics.skippedHooks.length).toBe(1);
+    expect(diagnostics.missingTools[0]?.missingTarget.toLowerCase()).toContain("pwsh");
+  });
+
+  it("matches pending paths across slash and case variants on folding filesystems", () => {
+    if (process.platform !== "win32") {
+      const p = "/tmp/foo/bar/script.ps1";
+      expect(normalizeAbsPathForProbeMatch(p, "linux")).toBe(
+        normalizeAbsPathForProbeMatch(p, "linux")
+      );
+      return;
+    }
+    const a = "C:\\Users\\Tester\\.cursor\\hooks\\X.ps1";
+    const b = "c:/users/tester/.cursor/hooks/x.ps1";
+    expect(normalizeAbsPathForProbeMatch(a, "win32")).toBe(
+      normalizeAbsPathForProbeMatch(b, "win32")
+    );
+  });
+
   it("treats synced script paths as present during the same pull", async () => {
     const profile = await fs.mkdtemp(path.join(os.tmpdir(), "pending-pull-"));
     const scriptRel = path.join(".cursor", "hooks", "closure-guard.ps1");

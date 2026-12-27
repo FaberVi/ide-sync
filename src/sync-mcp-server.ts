@@ -1,5 +1,6 @@
 import type { MachinePathContext } from "./machine-path-context.js";
 import type { MissingToolItem } from "./missing-tools-types.js";
+import { sanitizeCommandForDiagnostics } from "./sanitize-command-diagnostics.js";
 import {
   hookCommandSatisfiabilityReport,
   hookCommandSatisfiableWithContext,
@@ -138,14 +139,19 @@ export function filterMcpDocument(
       localizedMcpStdioCommandLine(c, adapt, "toLocal") ?? canonicalCommand;
     const report = hookCommandSatisfiabilityReport(localizedCommand, ctx, probe);
     const cmd = typeof c.command === "string" ? c.command : String(name);
-    diagnostics.push(`Skipped MCP server (${name}): ${cmd}`);
+    const safeCanonical = sanitizeCommandForDiagnostics(canonicalCommand);
+    const safeLocalized = sanitizeCommandForDiagnostics(localizedCommand);
+    const safeMissing = sanitizeCommandForDiagnostics(
+      report.missingTarget ?? localizedCommand
+    );
+    diagnostics.push(`Skipped MCP server (${name}): ${sanitizeCommandForDiagnostics(cmd)}`);
     missingTools.push({
       kind: "mcp",
       syncKey,
       entryId: name,
-      canonicalCommand,
-      localizedCommand,
-      missingTarget: report.missingTarget ?? localizedCommand,
+      canonicalCommand: safeCanonical,
+      localizedCommand: safeLocalized,
+      missingTarget: safeMissing,
       reason: report.reason ?? "executable not found",
     });
   }

@@ -41,6 +41,8 @@ import { transformForLocalMachine, transformForSyncRepository } from "./sync-tra
 import {
   createPendingPullProbe,
   emptyMachineAdaptDiagnostics,
+  isHookConfigSyncKey,
+  isMcpConfigSyncKey,
   mergeMachineAdaptDiagnostics,
 } from "./sync-machine-adapt.js";
 import { computeChecksum } from "./packaging.js";
@@ -212,53 +214,13 @@ export async function planCloneToCursor(
   const skippedKeys: string[] = [];
   const machineAdaptDiagnostics = emptyMachineAdaptDiagnostics();
   const pendingPullAbs = new Set<string>();
-  for (const key of remoteKeys) {
-    const abs = resolveCloneAbs(index, key);
-    if (!abs) {
-      continue;
-    }
-    const cursorAbs = syncKeyToAbsolutePath(key, roots);
-    if (!cursorAbs) {
-      continue;
-    }
-    const foldedDestination = foldAbsForCompare(cursorAbs);
-    const priorDestination = seenDestinations.get(foldedDestination);
-    if (
-      priorDestination &&
-      priorDestination.key !== key &&
-      priorDestination.checksum !== remoteChecksums[key]
-    ) {
-      throw new Error(
-        `Pull refused: sync keys ${priorDestination.key} and ${key} resolve to the same local path (${cursorAbs}). Remove the duplicate case-variant key from the remote copy, then pull again.`
-      );
-    }
-    seenDestinations.set(foldedDestination, {
-      key,
-      checksum: remoteChecksums[key],
-    });
-    try {
-      await readCloneBuffer(abs, key, manifest);
-    } catch {
-      continue;
-    }
-    const underReplace = folderPlan.replace.some((prefix) =>
-      key === prefix || key.startsWith(`${prefix}/`)
-    );
-    if (!underReplace && localHashes[key] === remoteChecksums[key]) {
-      continue;
-    }
-    try {
-      await fs.readFile(cursorAbs);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        continue;
-      }
-    }
-    pendingPullAbs.add(cursorAbs);
-  }
-  const pullProbe = createPendingPullProbe(pendingPullAbs);
-  for (const key of remoteKeys) {
+  let pullProbe = createPendingPullProbe(pendingPullAbs);
+  const orderedRemoteKeys = [...remoteKeys].sort((a, b) => {
+    const rank = (key: string): number =>
+      isHookConfigSyncKey(key) || isMcpConfigSyncKey(key) ? 1 : 0;
+    return rank(a) - rank(b);
+  });
+  for (const key of orderedRemoteKeys) {
     const abs = resolveCloneAbs(index, key);
     if (!abs) {
       skippedKeys.push(key);
@@ -313,6 +275,13 @@ export async function planCloneToCursor(
     if (!underReplace && localHashes[key] === remoteChecksums[key]) {
       continue;
     }
+    if (skillsBlocked && isSkillsSyncKey(key)) {
+      skippedKeys.push(key);
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Skipping skills clone file while agent store is blocked: ${key}`
+      );
+      continue;
+    }
     let localBuf = Buffer.alloc(0);
     try {
       localBuf = await fs.readFile(cursorAbs);
@@ -340,6 +309,8 @@ export async function planCloneToCursor(
       excludeJsonKeysForSyncKey(key)
     );
     filesToWrite.push({ syncKey: key, absolutePath: cursorAbs, content });
+    pendingPullAbs.add(cursorAbs);
+    pullProbe = createPendingPullProbe(pendingPullAbs);
   }
   const rawKeysToDelete = planLocalDeletes({
     mode: preserveLocalOnly ? "remoteRemoved" : "mirror",

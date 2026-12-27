@@ -1,12 +1,21 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { getLogger } from "./diagnostics.js";
 import { activeHostKind } from "./host-profile.js";
 import { productNameForHostKind } from "./product-display.js";
 import { refreshSidebar } from "./sidebar/index.js";
-import type { MissingToolsReport } from "./missing-tools-types.js";
+import type {
+  MissingToolItem,
+  MissingToolsDestination,
+  MissingToolsReport,
+} from "./missing-tools-types.js";
 import type { MachineAdaptDiagnostics } from "./sync-machine-adapt.js";
 import { machineAdaptPullSkipSuffix } from "./sync-machine-adapt.js";
+import { buildMachinePathContext } from "./machine-path-context.js";
+import { hookCommandSatisfiabilityReport } from "./sync-hook-command.js";
 import {
+  clearMissingToolsReport,
   loadMissingToolsReport,
   persistMissingToolsReport,
 } from "./missing-tools-report.js";
@@ -22,6 +31,8 @@ export type ToolInstallersSetting = Record<string, ToolInstallerRecipe>;
 
 export const FIX_WITH_AGENT_LABEL = "Fix with IDE Agent";
 export const SHOW_OUTPUT_LABEL = "Show Output";
+
+type AgentHandoffResult = "prompt-injected" | "panel-only" | "unavailable";
 
 export function buildAgentRepairPrompt(report: MissingToolsReport): string {
   const lines: string[] = [
@@ -62,14 +73,20 @@ export function buildAgentRepairPrompt(report: MissingToolsReport): string {
 /** Known agent/composer entry points per host; only invoked when registered. */
 const AGENT_COMMAND_CANDIDATES: Record<string, string[]> = {
   cursor: [
-    "workbench.action.chat.open",
     "composer.startComposerPrompt",
     "cursor.composer.openAgent",
+    "workbench.action.chat.open",
     "aichat.newchataction",
   ],
   devin: ["devin.openAgent", "devin.chat.open"],
   antigravity: ["antigravity.openAgent", "antigravity.chat.open"],
 };
+
+const PROMPT_ARG_SHAPES = (prompt: string): unknown[] => [
+  { prompt },
+  { query: prompt },
+  prompt,
+];
 
 function platformKey(): "windows" | "darwin" | "linux" {
   if (process.platform === "win32") {
@@ -81,6 +98,18 @@ function platformKey(): "windows" | "darwin" | "linux" {
   return "linux";
 }
 
+function installerLookupKeys(missingTarget: string): string[] {
+  const base =
+    missingTarget.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat|com)$/i, "") ??
+    missingTarget;
+  return [
+    missingTarget,
+    base,
+    missingTarget.toLowerCase(),
+    base.toLowerCase(),
+  ];
+}
+
 export function resolveToolInstallerCommand(
   missingTarget: string,
   installers: ToolInstallersSetting | undefined
@@ -88,15 +117,14 @@ export function resolveToolInstallerCommand(
   if (!installers || typeof installers !== "object") {
     return undefined;
   }
-  const bare =
-    missingTarget.split(/[\\/]/).pop()?.replace(/\.(exe|cmd|bat)$/i, "") ?? missingTarget;
-  const keys = [missingTarget, bare];
-  for (const key of keys) {
-    const recipe = installers[key];
+  const plat = platformKey();
+  for (const key of installerLookupKeys(missingTarget)) {
+    const recipe =
+      installers[key] ??
+      Object.entries(installers).find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1];
     if (!recipe) {
       continue;
     }
-    const plat = platformKey();
     const command = recipe[plat];
     if (typeof command === "string" && command.trim().length > 0) {
       return {
@@ -122,12 +150,12 @@ async function openRepairBriefDocument(prompt: string): Promise<void> {
   }
 }
 
-async function tryLaunchIdeAgent(prompt: string): Promise<boolean> {
+async function tryLaunchIdeAgent(prompt: string): Promise<AgentHandoffResult> {
   let commands: string[];
   try {
     commands = await vscode.commands.getCommands(true);
   } catch {
-    return false;
+    return "unavailable";
   }
   const registered = new Set(commands);
   const host = activeHostKind();
@@ -143,19 +171,67 @@ async function tryLaunchIdeAgent(prompt: string): Promise<boolean> {
     if (!registered.has(id)) {
       continue;
     }
-    try {
-      await vscode.commands.executeCommand(id, { prompt });
-      return true;
-    } catch {
+    for (const args of PROMPT_ARG_SHAPES(prompt)) {
       try {
-        await vscode.commands.executeCommand(id);
-        return true;
+        await vscode.commands.executeCommand(id, args);
+        return "prompt-injected";
       } catch {
-        // try next candidate
+        // try next argument shape
       }
     }
+    try {
+      await vscode.commands.executeCommand(id);
+      return "panel-only";
+    } catch {
+      // try next command id
+    }
   }
-  return false;
+  return "unavailable";
+}
+
+const liveSatisfiabilityProbe = {
+  existsSync: (p: string): boolean => {
+    try {
+      fs.accessSync(p, fs.constants.F_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  pathInPath: (name: string): boolean => {
+    const pathEnv = process.env["PATH"] ?? "";
+    const sep = process.platform === "win32" ? ";" : ":";
+    const exts =
+      process.platform === "win32"
+        ? (process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM")
+            .split(";")
+            .map((e) => e.toLowerCase())
+        : [""];
+    for (const dir of pathEnv.split(sep)) {
+      if (!dir) {
+        continue;
+      }
+      for (const ext of exts) {
+        const candidate = path.join(dir, name + ext);
+        try {
+          fs.accessSync(candidate, fs.constants.F_OK);
+          return true;
+        } catch {
+          // keep scanning PATH
+        }
+      }
+    }
+    return false;
+  },
+};
+
+export function missingToolItemStillMissing(item: MissingToolItem): boolean {
+  const ctx = buildMachinePathContext(process.platform);
+  return !hookCommandSatisfiabilityReport(
+    item.localizedCommand,
+    ctx,
+    liveSatisfiabilityProbe
+  ).satisfiable;
 }
 
 export async function handoffMissingToolsToIdeAgent(
@@ -168,23 +244,41 @@ export async function handoffMissingToolsToIdeAgent(
     return;
   }
   const prompt = buildAgentRepairPrompt(effective);
+  let clipboardOk = false;
   try {
     await vscode.env.clipboard.writeText(prompt);
+    clipboardOk = true;
   } catch (err) {
     getLogger().appendLine(
       `[${new Date().toISOString()}] Clipboard copy failed: ${err instanceof Error ? err.message : String(err)}`
     );
   }
-  const launched = await tryLaunchIdeAgent(prompt);
-  if (!launched) {
+  const launch = await tryLaunchIdeAgent(prompt);
+  const needsBrief = launch !== "prompt-injected" || !clipboardOk;
+  if (needsBrief) {
     await openRepairBriefDocument(prompt);
+  }
+  const ide = productNameForHostKind(activeHostKind());
+  if (launch === "prompt-injected") {
     void vscode.window.showInformationMessage(
-      `IDE Sync: repair brief opened and copied to clipboard (${effective.items.length} item(s)). Paste it into the ${productNameForHostKind(activeHostKind())} Agent if needed.`
+      clipboardOk
+        ? `IDE Sync: repair prompt sent to the ${ide} Agent and copied to clipboard (${effective.items.length} item(s)).`
+        : `IDE Sync: repair prompt sent to the ${ide} Agent; full brief is open in the editor (${effective.items.length} item(s)).`
+    );
+    return;
+  }
+  if (launch === "panel-only") {
+    void vscode.window.showInformationMessage(
+      clipboardOk
+        ? `IDE Sync: opened the ${ide} Agent panel — paste the repair prompt from your clipboard (${effective.items.length} item(s)). The Markdown brief is also open.`
+        : `IDE Sync: opened the ${ide} Agent panel — use the open Markdown repair brief (${effective.items.length} item(s)).`
     );
     return;
   }
   void vscode.window.showInformationMessage(
-    `IDE Sync: repair prompt copied to clipboard (${effective.items.length} item(s)). Confirm installation steps in the Agent terminal before running them.`
+    clipboardOk
+      ? `IDE Sync: repair brief is open; prompt copied to clipboard (${effective.items.length} item(s)). Paste it into the ${ide} Agent.`
+      : `IDE Sync: repair brief is open (${effective.items.length} item(s)). Paste it into the ${ide} Agent.`
   );
 }
 
@@ -213,9 +307,10 @@ export async function runOptionalToolInstaller(
 
 export async function recordPullMissingTools(
   context: vscode.ExtensionContext,
-  diagnostics: MachineAdaptDiagnostics
+  diagnostics: MachineAdaptDiagnostics,
+  destination?: MissingToolsDestination
 ): Promise<void> {
-  await persistMissingToolsReport(context, diagnostics);
+  await persistMissingToolsReport(context, diagnostics, destination);
 }
 
 export function missingToolsCount(diagnostics: MachineAdaptDiagnostics): number {
@@ -252,16 +347,30 @@ export async function executeFixMissingTools(context: vscode.ExtensionContext): 
     void vscode.window.showInformationMessage("IDE Sync: no missing tools were recorded.");
     return;
   }
+  if (report.hostKind !== activeHostKind()) {
+    void vscode.window.showWarningMessage(
+      `IDE Sync: missing-tools report was recorded for a different IDE host. Run Pull on this machine to refresh the report.`
+    );
+    return;
+  }
+  const stillMissing = report.items.filter((item) => missingToolItemStillMissing(item));
+  if (stillMissing.length === 0) {
+    await clearMissingToolsReport(context);
+    void vscode.window.showInformationMessage(
+      "IDE Sync: all previously missing tools appear installed. Run Pull to restore skipped hooks and MCP servers."
+    );
+    return;
+  }
   const installers = vscode.workspace
     .getConfiguration("ideSync")
     .get<ToolInstallersSetting>("toolInstallers");
   const seen = new Set<string>();
-  for (const item of report.items) {
+  for (const item of stillMissing) {
     if (seen.has(item.missingTarget)) {
       continue;
     }
     seen.add(item.missingTarget);
     await runOptionalToolInstaller(item.missingTarget, installers);
   }
-  await handoffMissingToolsToIdeAgent(context, report);
+  await handoffMissingToolsToIdeAgent(context, { ...report, items: stillMissing });
 }

@@ -13,6 +13,12 @@ export type MissingToolItem = {
   reason: string;
 };
 
+export type MissingToolsDestination = {
+  owner: string;
+  repo: string;
+  branch: string;
+};
+
 export type MissingToolsReport = {
   updatedAt: string;
   hostKind: SyncHostKind;
@@ -20,5 +26,9 @@ export type MissingToolsReport = {
   arch: string;
   userHome: string;
   ideName: string;
+  /** When set, report was produced for this destination only. */
+  destinationOwner?: string;
+  destinationRepo?: string;
+  destinationBranch?: string;
   items: MissingToolItem[];
 };

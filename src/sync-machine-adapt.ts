@@ -20,6 +20,7 @@ import {
   type FileIoProbe,
 } from "./sync-hook-command.js";
 import type { MissingToolItem } from "./missing-tools-types.js";
+import { sanitizeCommandForDiagnostics } from "./sanitize-command-diagnostics.js";
 import {
   platformFoldsCase,
   win32TrimSegment,
@@ -71,14 +72,29 @@ const defaultProbe: FileIoProbe = {
   },
 };
 
-function foldAbsPathForProbe(abs: string): string {
-  if (!platformFoldsCase()) {
-    return abs;
+/** Normalize absolute paths so pending-pull `existsSync` matches hook dependency resolution. */
+export function normalizeAbsPathForProbeMatch(
+  abs: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const platPath = platform === "win32" ? path.win32 : path.posix;
+  let normalized = platPath.normalize(abs);
+  try {
+    normalized = platPath.resolve(normalized);
+  } catch {
+    // keep normalize-only spelling
   }
-  return abs
+  if (!platformFoldsCase()) {
+    return normalized;
+  }
+  return normalized
     .split(/[\\/]/)
     .map((seg) => win32TrimSegment(seg).toLowerCase())
     .join("\\");
+}
+
+function foldAbsPathForProbe(abs: string): string {
+  return normalizeAbsPathForProbeMatch(abs);
 }
 
 /** Treat paths being written in the current pull as present for hook/MCP checks. */
@@ -547,15 +563,19 @@ function filterHookDocument(
         kept.push(item);
       } else {
         const entryId = `${label}[${hookIndex}]`;
-        const line = `Skipped hook (${label}): ${canonicalCommand}`;
-        diagnostics.push(line);
+        const safeCanonical = sanitizeCommandForDiagnostics(canonicalCommand);
+        const safeLocalized = sanitizeCommandForDiagnostics(localizedCommand);
+        const safeMissing = sanitizeCommandForDiagnostics(
+          report.missingTarget ?? localizedCommand
+        );
+        diagnostics.push(`Skipped hook (${label}): ${safeCanonical}`);
         missingTools.push({
           kind: "hook",
           syncKey,
           entryId,
-          canonicalCommand,
-          localizedCommand,
-          missingTarget: report.missingTarget ?? localizedCommand,
+          canonicalCommand: safeCanonical,
+          localizedCommand: safeLocalized,
+          missingTarget: safeMissing,
           reason: report.reason ?? "executable not found",
         });
       }

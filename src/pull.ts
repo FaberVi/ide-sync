@@ -760,7 +760,11 @@ async function doPull(
     adaptedPaths: 0,
     missingTools: [],
   };
-  await recordPullMissingTools(context, adaptDiagnostics);
+  await recordPullMissingTools(context, adaptDiagnostics, {
+    owner: clone.identity.owner,
+    repo: clone.identity.repo,
+    branch: clone.identity.branch,
+  });
   if (trigger === "manual" || trigger === "syncNow") {
     const n = missingToolsCount(adaptDiagnostics);
     if (n === 0) {
