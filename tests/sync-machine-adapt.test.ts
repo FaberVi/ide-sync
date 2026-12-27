@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +16,7 @@ import {
   localizeMachinePaths,
 } from "../src/sync-machine-adapt.js";
 import { transformForSyncRepository, transformForLocalMachine } from "../src/sync-transform.js";
+import { fsPathsEqual } from "./fs-path-expect.js";
 
 const envSnapshot = { ...process.env };
 
@@ -122,7 +124,7 @@ describe("sync-machine-adapt", () => {
     expect(text).toContain("ai-memory.exe");
   });
 
-  it("keeps satisfiable hooks and skips missing script/binary paths", () => {
+  it("keeps satisfiable hooks and skips missing script/binary paths", async () => {
     const profile = path.join(os.tmpdir(), "hook-user");
     const script = path.join(profile, ".cursor", "hooks", "ok.js");
     const hooks = JSON.stringify(
@@ -139,8 +141,10 @@ describe("sync-machine-adapt", () => {
       2
     );
     process.env.USERPROFILE = profile;
+    await fs.mkdir(path.dirname(script), { recursive: true });
+    await fs.writeFile(script, "// ok\n");
     const probe = {
-      existsSync: (p: string) => p === script,
+      existsSync: (p: string) => fsPathsEqual(p, script),
       pathInPath: (name: string) => name.toLowerCase() === "node",
     };
     const { buf, diagnostics } = localizeMachinePaths(
@@ -185,8 +189,10 @@ describe("sync-machine-adapt", () => {
     process.env.HOME = profileB;
     delete process.env.USERPROFILE;
     const probe = {
-      existsSync: (p: string) =>
-        p.endsWith("server.exe") || p.endsWith("cfg.json"),
+      existsSync: (p: string) => {
+        const n = p.replace(/\\/g, "/").toLowerCase();
+        return n.endsWith("server.exe") || n.endsWith("cfg.json");
+      },
       pathInPath: () => true,
     };
     const { buf: pulled } = transformForLocalMachine(remote, syncKey, undefined, { probe });

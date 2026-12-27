@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -14,12 +15,13 @@ import {
 import { isRemoteMcpServer, mcpStdioSatisfiable } from "../src/sync-mcp-server.js";
 import { buildMachinePathContext } from "../src/machine-path-context.js";
 import { transformForSyncRepository, transformForLocalMachine } from "../src/sync-transform.js";
+import { fsPathsEqual } from "./fs-path-expect.js";
 
 const missingExe = path.join(os.tmpdir(), "mcp-missing-server.exe");
 const okScript = path.join(os.tmpdir(), "mcp-user", ".cursor", "srv.js");
 
 const probe = {
-  existsSync: (p: string) => p === okScript,
+  existsSync: (p: string) => fsPathsEqual(p, okScript),
   pathInPath: (name: string) => {
     const n = name.toLowerCase();
     return n === "node" || n === "npx" || n === "uvx";
@@ -38,7 +40,7 @@ describe("isMcpConfigSyncKey", () => {
 });
 
 describe("MCP pull filtering", () => {
-  it("preserves HTTP/url servers and skips missing stdio launches", () => {
+  it("preserves HTTP/url servers and skips missing stdio launches", async () => {
     const mcp = JSON.stringify(
       {
         mcpServers: {
@@ -61,6 +63,8 @@ describe("MCP pull filtering", () => {
       2
     );
     const syncKey = "dot-grokbuild/mcp.json";
+    await fs.mkdir(path.dirname(okScript), { recursive: true });
+    await fs.writeFile(okScript, "// srv\n");
     const ctx = buildMachinePathContext(process.platform);
     const { buf, diagnostics } = localizeMachinePaths(Buffer.from(mcp, "utf8"), syncKey, undefined, {
       probe,

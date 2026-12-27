@@ -36,6 +36,7 @@ import {
   REMOTE_BLOB_MAX_BYTES,
   REMOTE_SYNC_KEY_SCHEME,
 } from "../src/sync-key-diff.js";
+import { fileUriLike, objectWithFsPath } from "./fs-path-expect.js";
 
 const syncKey = "grokbuild-user/settings.json";
 
@@ -95,8 +96,8 @@ describe("openSyncKeyComparison", () => {
     expect(commands).toEqual([
       [
         "vscode.diff",
-        expect.objectContaining({ scheme: "file", fsPath: path.resolve(cloneFile()) }),
-        expect.objectContaining({ scheme: "file", fsPath: path.resolve(cursorFile()) }),
+        fileUriLike(cloneFile()),
+        fileUriLike(cursorFile()),
         "settings.json (Remote ↔ Local)",
         { preview: true, viewColumn: vscode.ViewColumn.One },
       ],
@@ -111,7 +112,7 @@ describe("openSyncKeyComparison", () => {
 
     expect(commands.filter((call) => call[0] === "vscode.diff")).toEqual([]);
     expect(showTextDocument).toHaveBeenCalledWith(
-      expect.objectContaining({ fsPath: path.resolve(cursorFile()) }),
+      objectWithFsPath(cursorFile()),
       expect.objectContaining({ preview: true })
     );
   });
@@ -137,9 +138,7 @@ describe("openSyncKeyComparison", () => {
           path: `/${syncKey}`,
         })
       );
-      expect(diff?.[2]).toEqual(
-        expect.objectContaining({ fsPath: path.resolve(cursorFile()) })
-      );
+      expect(diff?.[2]).toEqual(objectWithFsPath(cursorFile()));
       expect(showTextDocument).not.toHaveBeenCalled();
       runGit.mockRejectedValue(new Error("should use the cache"));
       await expect(
@@ -157,9 +156,7 @@ describe("openSyncKeyComparison", () => {
 
     const diff = commands.find((call) => call[0] === "vscode.diff");
     expect(diff?.[1]).toEqual(expect.objectContaining({ scheme: REMOTE_SYNC_KEY_SCHEME }));
-    expect(diff?.[2]).toEqual(
-      expect.objectContaining({ fsPath: path.resolve(cloneFile()) })
-    );
+    expect(diff?.[2]).toEqual(objectWithFsPath(cloneFile()));
   });
 
   it.each([
@@ -176,10 +173,7 @@ describe("openSyncKeyComparison", () => {
     expect(commands.some((call) => JSON.stringify(call).includes(REMOTE_SYNC_KEY_SCHEME))).toBe(
       false
     );
-    expect(showTextDocument).toHaveBeenCalledWith(
-      expect.objectContaining({ fsPath: path.resolve(cursorFile()) }),
-      expect.anything()
-    );
+    expect(showTextDocument).toHaveBeenCalledWith(objectWithFsPath(cursorFile()), expect.anything());
   });
 
   it("opens a diff when the origin blob is exactly 1 MiB", async () => {
@@ -217,10 +211,7 @@ describe("openSyncKeyComparison", () => {
 
     expect(runGit).not.toHaveBeenCalled();
     expect(commands.filter((call) => call[0] === "vscode.diff")).toEqual([]);
-    expect(showTextDocument).toHaveBeenCalledWith(
-      expect.objectContaining({ fsPath: cursorFile() }),
-      expect.anything()
-    );
+    expect(showTextDocument).toHaveBeenCalledWith(objectWithFsPath(cursorFile()), expect.anything());
   });
 
   it("does not read a remote document whose path climbs out of the repo", async () => {
