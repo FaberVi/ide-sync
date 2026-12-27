@@ -14,19 +14,27 @@ import {
   mergeMcpDocuments,
   type PathStringAdapter,
 } from "./sync-mcp-server.js";
+import {
+  hookCommandSatisfiabilityReport,
+  hookCommandSatisfiableWithContext,
+  type FileIoProbe,
+} from "./sync-hook-command.js";
+import type { MissingToolItem } from "./missing-tools-types.js";
+import { sanitizeCommandForDiagnostics } from "./sanitize-command-diagnostics.js";
+import {
+  platformFoldsCase,
+  win32TrimSegment,
+} from "./sync-prefixes.js";
 
 export type MachineAdaptDiagnostics = {
   skippedHooks: string[];
   skippedMcpServers: string[];
   adaptedPaths: number;
+  missingTools: MissingToolItem[];
 };
 
-import {
-  hookCommandSatisfiableWithContext,
-  type FileIoProbe,
-} from "./sync-hook-command.js";
-
 export type { FileIoProbe };
+export type { MissingToolItem } from "./missing-tools-types.js";
 
 const defaultProbe: FileIoProbe = {
   existsSync: (absPath) => {
@@ -63,6 +71,50 @@ const defaultProbe: FileIoProbe = {
     return false;
   },
 };
+
+/** Normalize absolute paths so pending-pull `existsSync` matches hook dependency resolution. */
+export function normalizeAbsPathForProbeMatch(
+  abs: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const platPath = platform === "win32" ? path.win32 : path.posix;
+  let normalized = platPath.normalize(abs);
+  try {
+    normalized = platPath.resolve(normalized);
+  } catch {
+    // keep normalize-only spelling
+  }
+  if (!platformFoldsCase()) {
+    return normalized;
+  }
+  return normalized
+    .split(/[\\/]/)
+    .map((seg) => win32TrimSegment(seg).toLowerCase())
+    .join("\\");
+}
+
+function foldAbsPathForProbe(abs: string): string {
+  return normalizeAbsPathForProbeMatch(abs);
+}
+
+/** Treat paths being written in the current pull as present for hook/MCP checks. */
+export function createPendingPullProbe(
+  pendingAbsolutePaths: ReadonlySet<string>,
+  base: FileIoProbe = defaultProbe
+): FileIoProbe {
+  const pending = new Set(
+    [...pendingAbsolutePaths].map((p) => foldAbsPathForProbe(p))
+  );
+  return {
+    existsSync: (absPath) => {
+      if (pending.has(foldAbsPathForProbe(absPath))) {
+        return true;
+      }
+      return base.existsSync(absPath);
+    },
+    pathInPath: (commandName) => base.pathInPath(commandName),
+  };
+}
 
 export function isPortablePathAdaptationSyncKey(syncKey: string): boolean {
   const lower = syncKey.toLowerCase();
@@ -106,10 +158,11 @@ export function mergeMachineAdaptDiagnostics(
   into.skippedHooks.push(...from.skippedHooks);
   into.skippedMcpServers.push(...from.skippedMcpServers);
   into.adaptedPaths += from.adaptedPaths;
+  into.missingTools.push(...from.missingTools);
 }
 
 export function emptyMachineAdaptDiagnostics(): MachineAdaptDiagnostics {
-  return { skippedHooks: [], skippedMcpServers: [], adaptedPaths: 0 };
+  return { skippedHooks: [], skippedMcpServers: [], adaptedPaths: 0, missingTools: [] };
 }
 
 /** Short suffix for pull completion toasts when hooks/MCP were skipped. */
@@ -488,23 +541,45 @@ function isHookEntry(value: unknown): value is HookEntry {
 
 function filterHookDocument(
   doc: Record<string, unknown>,
+  syncKey: string,
   ctx: MachinePathContext,
   probe: FileIoProbe,
-  diagnostics: string[]
+  diagnostics: string[],
+  missingTools: MissingToolItem[]
 ): Record<string, unknown> {
   const clone = JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
   const filterArray = (arr: unknown[], label: string): unknown[] => {
     const kept: unknown[] = [];
+    let hookIndex = 0;
     for (const item of arr) {
       if (!isHookEntry(item)) {
         kept.push(item);
         continue;
       }
-      if (hookCommandSatisfiable(item.command!, ctx, probe)) {
+      const canonicalCommand = item.command!;
+      const localizedCommand = adaptTextPaths(canonicalCommand, ctx, "toLocal");
+      const report = hookCommandSatisfiabilityReport(localizedCommand, ctx, probe);
+      if (report.satisfiable) {
         kept.push(item);
       } else {
-        diagnostics.push(`Skipped hook (${label}): ${item.command}`);
+        const entryId = `${label}[${hookIndex}]`;
+        const safeCanonical = sanitizeCommandForDiagnostics(canonicalCommand);
+        const safeLocalized = sanitizeCommandForDiagnostics(localizedCommand);
+        const safeMissing = sanitizeCommandForDiagnostics(
+          report.missingTarget ?? localizedCommand
+        );
+        diagnostics.push(`Skipped hook (${label}): ${safeCanonical}`);
+        missingTools.push({
+          kind: "hook",
+          syncKey,
+          entryId,
+          canonicalCommand: safeCanonical,
+          localizedCommand: safeLocalized,
+          missingTarget: safeMissing,
+          reason: report.reason ?? "executable not found",
+        });
       }
+      hookIndex += 1;
     }
     return kept;
   };
@@ -731,7 +806,14 @@ export function localizeMachinePaths(
     if (isHookConfigSyncKey(syncKey)) {
       const skippedBefore = diagnostics.skippedHooks.length;
       const beforeHooks = JSON.stringify(doc);
-      const filtered = filterHookDocument(doc, ctx, probe, diagnostics.skippedHooks);
+      const filtered = filterHookDocument(
+        doc,
+        syncKey,
+        ctx,
+        probe,
+        diagnostics.skippedHooks,
+        diagnostics.missingTools
+      );
       if (JSON.stringify(filtered) !== beforeHooks) {
         doc = filtered;
         changed = true;
@@ -743,7 +825,15 @@ export function localizeMachinePaths(
     if (isMcpConfigSyncKey(syncKey)) {
       const skippedBefore = diagnostics.skippedMcpServers.length;
       const beforeMcp = JSON.stringify(doc);
-      const filtered = filterMcpDocument(doc, ctx, probe, diagnostics.skippedMcpServers, adapt);
+      const filtered = filterMcpDocument(
+        doc,
+        syncKey,
+        ctx,
+        probe,
+        diagnostics.skippedMcpServers,
+        diagnostics.missingTools,
+        adapt
+      );
       if (JSON.stringify(filtered) !== beforeMcp) {
         doc = filtered;
         changed = true;

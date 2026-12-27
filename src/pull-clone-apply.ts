@@ -39,7 +39,10 @@ import {
 } from "./json-key-filter.js";
 import { transformForLocalMachine, transformForSyncRepository } from "./sync-transform.js";
 import {
+  createPendingPullProbe,
   emptyMachineAdaptDiagnostics,
+  isHookConfigSyncKey,
+  isMcpConfigSyncKey,
   mergeMachineAdaptDiagnostics,
 } from "./sync-machine-adapt.js";
 import { computeChecksum } from "./packaging.js";
@@ -210,7 +213,14 @@ export async function planCloneToCursor(
   const filesToWrite: PullReplacePlan["filesToWrite"] = [];
   const skippedKeys: string[] = [];
   const machineAdaptDiagnostics = emptyMachineAdaptDiagnostics();
-  for (const key of remoteKeys) {
+  const pendingPullAbs = new Set<string>();
+  let pullProbe = createPendingPullProbe(pendingPullAbs);
+  const orderedRemoteKeys = [...remoteKeys].sort((a, b) => {
+    const rank = (key: string): number =>
+      isHookConfigSyncKey(key) || isMcpConfigSyncKey(key) ? 1 : 0;
+    return rank(a) - rank(b);
+  });
+  for (const key of orderedRemoteKeys) {
     const abs = resolveCloneAbs(index, key);
     if (!abs) {
       skippedKeys.push(key);
@@ -265,6 +275,13 @@ export async function planCloneToCursor(
     if (!underReplace && localHashes[key] === remoteChecksums[key]) {
       continue;
     }
+    if (skillsBlocked && isSkillsSyncKey(key)) {
+      skippedKeys.push(key);
+      getLogger().appendLine(
+        `[${new Date().toISOString()}] Skipping skills clone file while agent store is blocked: ${key}`
+      );
+      continue;
+    }
     let localBuf = Buffer.alloc(0);
     try {
       localBuf = await fs.readFile(cursorAbs);
@@ -282,7 +299,9 @@ export async function planCloneToCursor(
       }
       localBuf = Buffer.alloc(0);
     }
-    const { buf: localized, diagnostics } = transformForLocalMachine(cloneBuf, key, roots);
+    const { buf: localized, diagnostics } = transformForLocalMachine(cloneBuf, key, roots, {
+      probe: pullProbe,
+    });
     mergeMachineAdaptDiagnostics(machineAdaptDiagnostics, diagnostics);
     const content = restoreExcludedJsonKeys(
       localized,
@@ -290,6 +309,8 @@ export async function planCloneToCursor(
       excludeJsonKeysForSyncKey(key)
     );
     filesToWrite.push({ syncKey: key, absolutePath: cursorAbs, content });
+    pendingPullAbs.add(cursorAbs);
+    pullProbe = createPendingPullProbe(pendingPullAbs);
   }
   const rawKeysToDelete = planLocalDeletes({
     mode: preserveLocalOnly ? "remoteRemoved" : "mirror",
