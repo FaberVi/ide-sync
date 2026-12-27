@@ -148,7 +148,7 @@ describe("sync-machine-adapt", () => {
         version: 1,
         hooks: {
           stop: [
-            { command: `node "${script}"` },
+            { command: "node ./hooks/ok.js" },
             { command: missingCmd },
           ],
         },
@@ -171,7 +171,7 @@ describe("sync-machine-adapt", () => {
       Buffer.from(hooks, "utf8"),
       "dot-grokbuild/hooks.json",
       roots,
-      { probe }
+      { probe, platform: process.platform }
     );
     const parsed = JSON.parse(buf.toString("utf8")) as {
       hooks: { stop: Array<{ command: string }> };
@@ -210,7 +210,9 @@ describe("sync-machine-adapt", () => {
       2
     );
     setIsolatedHome(profileA);
-    const remote = transformForSyncRepository(Buffer.from(localMcp, "utf8"), syncKey);
+    const remote = transformForSyncRepository(Buffer.from(localMcp, "utf8"), syncKey, {
+      platform: process.platform,
+    });
     const remoteText = remote.toString("utf8");
     expect(
       remoteText.includes(MACHINE_PATH_PLACEHOLDERS.home) ||
@@ -223,20 +225,29 @@ describe("sync-machine-adapt", () => {
       existsSync: (p: string) => fsPathsEqual(p, serverB) || fsPathsEqual(p, cfgB),
       pathInPath: () => true,
     };
-    const { buf: pulled } = transformForLocalMachine(remote, syncKey, undefined, { probe });
+    const platform = process.platform;
+    const { buf: pulled } = transformForLocalMachine(remote, syncKey, undefined, {
+      probe,
+      platform,
+    });
     const pulledHash = transformForSyncRepository(
       Buffer.from(
         JSON.stringify(JSON.parse(pulled.toString("utf8")), null, 2) + "\n",
         "utf8"
       ),
-      syncKey
+      syncKey,
+      { platform }
     );
     expect(
-      transformForSyncRepository(pulled, syncKey, { cloneBuf: remote, probe }).equals(remote)
+      transformForSyncRepository(pulled, syncKey, {
+        cloneBuf: remote,
+        probe,
+        platform,
+      }).equals(remote)
     ).toBe(true);
     const localB = pulled.toString("utf8");
-    expect(localB).toContain("user-b");
-    expect(localB).not.toContain(`${path.sep}user-a${path.sep}`);
+    expect(localB.toLowerCase()).toContain("user-b");
+    expect(localB.toLowerCase()).not.toContain(`${path.sep}user-a${path.sep}`.toLowerCase());
     expect(
       transformForSyncRepository(pulled, syncKey).equals(
         transformForSyncRepository(
