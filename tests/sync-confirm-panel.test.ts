@@ -178,7 +178,7 @@ describe("renderSyncConfirmHtml", () => {
   it("separates brand-new files from updates of existing local copies", () => {
     const html = renderSyncConfirmHtml({
       model: buildSyncConfirmModel({
-        mode: "resetMirror",
+        mode: "pullMirror",
         incoming: emptyIncoming(),
         writeKeys: [
           "devin-agent/agents/plan-reviewer.md",
@@ -231,6 +231,35 @@ describe("renderSyncConfirmHtml", () => {
     expect(html).not.toContain("Files to update");
     expect(html).not.toContain("2 to update");
     expect(html).not.toContain('data-filter="update"');
+  });
+
+  it("counts every Reset write as incoming, even overwrites of divergent local copies", () => {
+    const html = renderSyncConfirmHtml({
+      model: buildSyncConfirmModel({
+        mode: "resetMirror",
+        incoming: emptyIncoming(),
+        writeKeys: [
+          "devin-agent/agents/plan-reviewer.md",
+          "devin-ide/settings.json",
+          "devin-ide/keybindings.json",
+        ],
+        // All three exist locally with different content (newKeys empty):
+        // a Reset discards those copies, so none of them is an update.
+        newKeys: [],
+        n: 3,
+        m: 0,
+      }),
+      cssUri: "css",
+      jsUri: "js",
+      csp: "default-src 'none'",
+    });
+    expect(html).toContain("3 incoming");
+    expect(html).toContain("New files");
+    expect(html).toContain(">Create<");
+    expect(html).not.toContain("to update");
+    expect(html).not.toContain("Files to update");
+    expect(html).not.toContain('data-filter="update"');
+    expect(html).toContain("settings.json");
   });
 
   it("lists intentional deletions only when present", () => {

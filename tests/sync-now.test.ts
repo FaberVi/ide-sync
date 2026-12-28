@@ -21,6 +21,13 @@ const showSyncFailureWithDebugMock = vi.hoisted(() =>
 const promptAndInstallMissingExtensionsMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue(undefined)
 );
+const resolveFirstSyncPathForContextMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue("differences")
+);
+
+vi.mock("../src/first-sync-choice.js", () => ({
+  resolveFirstSyncPathForContext: resolveFirstSyncPathForContextMock,
+}));
 
 vi.mock("../src/push.js", () => ({
   executePush: executePushMock,
@@ -128,6 +135,7 @@ describe("executeSyncNow", () => {
     pushCloneMock.mockReset().mockResolvedValue(undefined);
     gitResetHardMock.mockReset().mockResolvedValue(undefined);
     gitRevParseMock.mockReset().mockResolvedValue("f".repeat(40));
+    resolveFirstSyncPathForContextMock.mockReset().mockResolvedValue("differences");
   });
 
   afterEach(() => {
@@ -136,6 +144,37 @@ describe("executeSyncNow", () => {
     while (getSyncAbortSignal()) {
       endSyncAbort();
     }
+  });
+
+  it("first-sync reset choice runs a reset pull and skips action determination", async () => {
+    resolveFirstSyncPathForContextMock.mockResolvedValueOnce("reset");
+    await executeSyncNow(mockContext());
+    expect(executePullMock).toHaveBeenCalledWith(expect.anything(), {
+      trigger: "syncNow",
+      skipLock: true,
+      resetToRemote: true,
+    });
+    expect(determineSyncActionMock).not.toHaveBeenCalled();
+    expect(executePushMock).not.toHaveBeenCalled();
+  });
+
+  it("first-sync cancelled choice aborts without pull, push, or determination", async () => {
+    resolveFirstSyncPathForContextMock.mockResolvedValueOnce("cancelled");
+    await executeSyncNow(mockContext());
+    expect(executePullMock).not.toHaveBeenCalled();
+    expect(executePushMock).not.toHaveBeenCalled();
+    expect(determineSyncActionMock).not.toHaveBeenCalled();
+  });
+
+  it("first-sync differences choice keeps the normal sync determination flow", async () => {
+    resolveFirstSyncPathForContextMock.mockResolvedValueOnce("differences");
+    determineSyncActionMock.mockResolvedValue({ action: "none" });
+    await executeSyncNow(mockContext());
+    expect(determineSyncActionMock).toHaveBeenCalled();
+    expect(executePullMock).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ resetToRemote: true })
+    );
   });
 
   it("commits deletions onto origin before copying remote files, then pushes", async () => {

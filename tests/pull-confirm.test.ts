@@ -117,7 +117,7 @@ describe("buildSyncConfirmModel", () => {
 
   it("intersects newKeys with writeKeys and derives updateKeys as the remainder", () => {
     const model = buildSyncConfirmModel({
-      mode: "resetMirror",
+      mode: "pullMirror",
       incoming,
       writeKeys: [
         "devin-agent/agents/plan-reviewer.md",
@@ -144,6 +144,25 @@ describe("buildSyncConfirmModel", () => {
     });
     expect(model.newKeys).toEqual([]);
     expect(model.updateKeys).toEqual(["devin-ide/settings.json"]);
+  });
+
+  it("counts every Reset write as new, even when a local copy already exists", () => {
+    const model = buildSyncConfirmModel({
+      mode: "resetMirror",
+      incoming,
+      writeKeys: [
+        "devin-agent/agents/plan-reviewer.md",
+        "devin-ide/settings.json",
+      ],
+      newKeys: ["devin-agent/agents/plan-reviewer.md"],
+      n: 2,
+      m: 0,
+    });
+    expect(model.newKeys).toEqual([
+      "devin-agent/agents/plan-reviewer.md",
+      "devin-ide/settings.json",
+    ]);
+    expect(model.updateKeys).toEqual([]);
   });
 
   it("uses resetMirror mode for Reset to remote", () => {

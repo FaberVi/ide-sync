@@ -23,9 +23,12 @@ function context(storage: string): import("vscode").ExtensionContext {
   } as unknown as import("vscode").ExtensionContext;
 }
 
-function pane(firstSyncOnly: boolean): SyncTabState {
+function pane(
+  firstSyncOnly: boolean,
+  status: SyncTabState["status"] = "not-synced"
+): SyncTabState {
   return {
-    status: "not-synced",
+    status,
     lastSyncTime: undefined,
     lastSyncDirection: undefined,
     fileCount: 0,
@@ -136,5 +139,27 @@ describe("renderSyncPane first sync", () => {
     expect(html).toContain('data-command="resetToRemote"');
     expect(html).toContain('data-command="openSyncClone"');
     expect(html).not.toContain("Start first sync");
+  });
+
+  it("first-sync behind banner describes the first-sync choice, not absent Sync Now/Pull actions", () => {
+    const html = renderSyncPane(pane(true, "behind"), 0);
+    expect(html).toContain("Starting the first sync");
+    expect(html).toContain("sync only the differences");
+    expect(html).not.toContain("Sync Now downloads them");
+    expect(html).not.toContain("Pull mirrors the remote");
+  });
+
+  it("behind banner keeps the Sync Now/Pull wording once the first sync is done", () => {
+    const html = renderSyncPane(pane(false, "behind"), 0);
+    expect(html).toContain("Sync Now downloads them");
+    expect(html).toContain("Pull mirrors the remote");
+    expect(html).not.toContain("Starting the first sync");
+  });
+
+  it("first-sync diverged banner describes the first-sync choice instead of manual git fixing", () => {
+    const html = renderSyncPane(pane(true, "diverged"), 0);
+    expect(html).toContain("Starting the first sync");
+    expect(html).toContain("sync only the differences");
+    expect(html).not.toContain("open the clone and fix git by hand");
   });
 });

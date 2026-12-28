@@ -102,6 +102,31 @@ export async function executeSyncNow(
       return;
     }
 
+    // First sync on this machine against a non-empty online backup: let
+    // the user choose between mirroring the remote (Reset) and syncing
+    // only the differences. An empty/unreachable remote never offers
+    // Reset (it would only delete this machine's files), and machines
+    // with a completed sync never see the choice.
+    const { resolveFirstSyncPathForContext } = await import(
+      "./first-sync-choice.js"
+    );
+    const firstSyncPath = await resolveFirstSyncPathForContext(context);
+    if (firstSyncPath === "cancelled") {
+      progress.complete(false);
+      return;
+    }
+    if (firstSyncPath === "reset") {
+      progress.report({ message: "Resetting to remote…" });
+      progress.complete(
+        await executePull(context, {
+          trigger: "syncNow",
+          skipLock: true,
+          resetToRemote: true,
+        })
+      );
+      return;
+    }
+
     progress.report({ message: "Determining sync action…" });
     const result = await determineSyncAction(context);
     switch (result.action) {

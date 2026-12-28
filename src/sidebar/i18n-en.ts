@@ -66,7 +66,10 @@ export const EN: Record<MessageKey, string> = {
   syncNow: "Sync Now",
   firstSync: "Start first sync",
   firstSyncHint:
-    "Clone the repository and complete this machine's first sync. Other actions appear after that succeeds.",
+    "Clone the repository and complete this machine's first sync. When the online backup already has files, you choose between resetting this machine to the remote copy or syncing only the differences (reset is not offered when the online backup is empty). Other actions appear after that succeeds.",
+  firstSyncChoiceMessage:
+    "First sync on this machine, and the online repository already has a backup.\n\nReset to remote replaces every synced file on this machine with the online copy: synced files that exist only here will be deleted. Sync differences downloads remote updates while keeping local-only files, then pushes local changes.\n\nHow do you want to start?",
+  firstSyncChoiceDifferences: "Sync differences",
   actions: "Actions",
   folders: "Folders",
   history: "History",
@@ -165,6 +168,10 @@ export const EN: Record<MessageKey, string> = {
     "The remote repository has {updates}. Sync Now downloads them without deleting {localOnly}. Pull mirrors the remote and can delete those files.",
   remoteDivergedBanner:
     "This clone and origin have {link}. Use Reset to remote to match origin (mirror: local-only synced files are deleted), or open the clone and fix git by hand.",
+  firstSyncRemoteAheadBanner:
+    "The remote repository has {updates}. Starting the first sync, you can choose Reset to remote to replace this machine's synced files with the online copy (synced files that exist only here are deleted), or sync only the differences and keep them.",
+  firstSyncRemoteDivergedBanner:
+    "This clone and origin have {link}. Starting the first sync, you can choose Reset to remote to match origin (mirror: local-only synced files are deleted), or sync only the differences.",
   localUnsyncedWarning: "There are {link} not yet in the repository.",
   localUnsyncedLink: "local changes",
   unsyncedBulkTitle: "Only on this computer",

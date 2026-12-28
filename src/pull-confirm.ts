@@ -177,7 +177,11 @@ export type SyncConfirmModel = {
   incoming: IncomingCommitSummary;
   /** Sync keys written from the clone (matches chip `n`). */
   writeKeys: readonly string[];
-  /** Subset of writeKeys absent on this machine yet (created on Proceed). */
+  /**
+   * Subset of writeKeys absent on this machine yet (created on Proceed).
+   * In resetMirror mode this is every write key: the mirror discards
+   * local copies wholesale, so nothing counts as an update there.
+   */
   newKeys: readonly string[];
   /** Subset of writeKeys overwriting an existing local copy. */
   updateKeys: readonly string[];
@@ -208,7 +212,13 @@ export function buildSyncConfirmModel(input: {
   const deleteKeys = input.deleteKeys ?? [];
   const writeKeys = input.writeKeys ?? [];
   const wantedNew = new Set(input.newKeys ?? []);
-  const newKeys = writeKeys.filter((key) => wantedNew.has(key));
+  // A Reset mirror discards every local copy wholesale, so no incoming
+  // file is an "update" of a kept local file there: even overwrites of
+  // divergent local copies are incoming files, never updates.
+  const newKeys =
+    input.mode === "resetMirror"
+      ? [...writeKeys]
+      : writeKeys.filter((key) => wantedNew.has(key));
   const newSet = new Set(newKeys);
   const updateKeys = writeKeys.filter((key) => !newSet.has(key));
   return {

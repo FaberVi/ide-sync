@@ -65,7 +65,10 @@ export const IT: Record<MessageKey, string> = {
   syncNow: "Sincronizza ora",
   firstSync: "Avvia prima sincronizzazione",
   firstSyncHint:
-    "Clona il repository e completa la prima sincronizzazione di questa macchina. Le altre azioni compaiono dopo il successo.",
+    "Clona il repository e completa la prima sincronizzazione di questa macchina. Se il backup online contiene già file, scegli tra resettare questa macchina alla copia remota o sincronizzare solo le differenze (il reset non viene proposto se il backup online è vuoto). Le altre azioni compaiono dopo il successo.",
+  firstSyncChoiceMessage:
+    "Prima sincronizzazione su questa macchina, e il repository online contiene già un backup.\n\nReset dal remoto sostituisce ogni file sincronizzato su questa macchina con la copia online: i file sincronizzati presenti solo qui verranno eliminati. Sincronizza solo le differenze scarica gli aggiornamenti remoti conservando i file solo-locali, poi carica le modifiche locali.\n\nCome vuoi partire?",
+  firstSyncChoiceDifferences: "Sincronizza solo le differenze",
   actions: "Azioni",
   folders: "Cartelle",
   history: "Cronologia",
@@ -164,6 +167,10 @@ export const IT: Record<MessageKey, string> = {
     "Il repository remoto ha {updates}. Sincronizza ora li scarica senza cancellare i {localOnly}. Pull allinea tutto al remoto (mirror) e può cancellarli.",
   remoteDivergedBanner:
     "Questo clone e origin sono {link}. Usa Reset dal remoto per allineare (mirror: i file solo-locali syncati vengono cancellati), oppure apri il clone e sistema git a mano.",
+  firstSyncRemoteAheadBanner:
+    "Il repository remoto ha {updates}. Avviando la prima sincronizzazione puoi scegliere Reset dal remoto per sostituire i file sincronizzati di questa macchina con la copia online (i file sincronizzati presenti solo qui vengono eliminati), oppure sincronizzare solo le differenze conservandoli.",
+  firstSyncRemoteDivergedBanner:
+    "Questo clone e origin sono {link}. Avviando la prima sincronizzazione puoi scegliere Reset dal remoto per allineare a origin (mirror: i file sincronizzati solo-locali vengono eliminati), oppure sincronizzare solo le differenze.",
   localUnsyncedWarning: "Ci sono {link} non ancora nel repository.",
   localUnsyncedLink: "modifiche locali",
   unsyncedBulkTitle: "Solo su questo computer",

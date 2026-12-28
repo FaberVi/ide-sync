@@ -85,18 +85,29 @@ export function renderLinkedStatusWarning(
 }
 
 export function statusWarningMarkup(
-  status: SyncTabState["status"]
+  status: SyncTabState["status"],
+  options?: { firstSyncOnly?: boolean }
 ): string {
+  // In the first-sync-only pane the only action is Start first sync, so
+  // the banner must describe that run's Reset-vs-differences choice
+  // instead of pointing at Sync Now / Pull buttons that are not shown.
+  const firstSyncOnly = options?.firstSyncOnly === true;
   if (status === "behind") {
-    return renderLinkedStatusWarning(t("remoteAheadBanner"), {
-      updates: { label: t("remoteAheadUpdatesLink"), kind: "incoming" },
-      localOnly: { label: t("remoteAheadLocalOnlyLink"), kind: "localOnly" },
-    });
+    return renderLinkedStatusWarning(
+      t(firstSyncOnly ? "firstSyncRemoteAheadBanner" : "remoteAheadBanner"),
+      {
+        updates: { label: t("remoteAheadUpdatesLink"), kind: "incoming" },
+        localOnly: { label: t("remoteAheadLocalOnlyLink"), kind: "localOnly" },
+      }
+    );
   }
   if (status === "diverged") {
-    return renderLinkedStatusWarning(t("remoteDivergedBanner"), {
-      link: { label: t("remoteDivergedLink"), kind: "diverged" },
-    });
+    return renderLinkedStatusWarning(
+      t(firstSyncOnly ? "firstSyncRemoteDivergedBanner" : "remoteDivergedBanner"),
+      {
+        link: { label: t("remoteDivergedLink"), kind: "diverged" },
+      }
+    );
   }
   if (status === "not-synced") {
     return renderLinkedStatusWarning(t("localUnsyncedWarning"), {
@@ -421,7 +432,9 @@ export function renderSyncPane(state: SyncTabState, historyPage: number = 0): st
           ? String(state.behindCount)
           : t("syncTabBadge")
         : "";
-  const warningMarkup = statusWarningMarkup(state.status);
+  const warningMarkup = statusWarningMarkup(state.status, {
+    firstSyncOnly: state.firstSyncOnly === true,
+  });
   const warningHtml = warningMarkup
     ? `<p class="status-warning" role="status">${warningMarkup}</p>`
     : "";
