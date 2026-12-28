@@ -22,6 +22,8 @@ import {
   gitStatusPorcelain,
   relationToOrigin,
   removeSyncClone,
+  STAGED_ABORT_MARKER_KEY,
+  type StagedAbortMarker,
 } from "./sync-clone.js";
 import { gitRevParse, runGit } from "./git-cli.js";
 import * as fs from "node:fs/promises";
@@ -97,7 +99,12 @@ export interface MainBranchMigrationDeps {
   isEmptyPlaceholderBranch?: (branch: string, sha: string) => Promise<boolean>;
   cloneExists: () => Promise<boolean>;
   assertAlignedWithMain: () => Promise<StepResult>;
-  /** Used only after `main` is already gone. Refuses a clone that is not that SHA. */
+  /**
+   * Used only after `main` is already gone. Refuses a clone that is not
+   * that SHA — unless HEAD only holds commits already published on some
+   * remote branch, or its unpublished commits were first preserved on a
+   * remote backup branch (see preserveUnpublishedCloneHead).
+   */
   assertCloneMatchesSha: (sha: string) => Promise<StepResult>;
   /**
    * `missingOthers` is the snapshot of which other host branches are missing
@@ -701,6 +708,21 @@ export async function runMainBranchMigration(
   return { status: "done" };
 }
 
+/** Commits reachable from HEAD but from no remote-tracking branch. */
+export async function countUnpublishedCloneCommits(clonePath: string): Promise<number> {
+  const unpublished = await runGit({
+    args: ["rev-list", "--count", "HEAD", "--not", "--remotes"],
+    cwd: clonePath,
+  });
+  const count = Number.parseInt(unpublished.stdout.trim(), 10);
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new Error(
+      `Could not count unpublished clone commits: ${unpublished.stdout.trim()}`
+    );
+  }
+  return count;
+}
+
 /**
  * Exported for tests. True when every commit in the clone HEAD is reachable
  * from some remote-tracking branch — the reclone then destroys nothing
@@ -708,11 +730,102 @@ export async function runMainBranchMigration(
  * pushed) make it false.
  */
 export async function cloneHasOnlyPublishedCommits(clonePath: string): Promise<boolean> {
-  const unpublished = await runGit({
-    args: ["rev-list", "--count", "HEAD", "--not", "--remotes"],
+  return (await countUnpublishedCloneCommits(clonePath)) === 0;
+}
+
+/**
+ * Deterministic remote backup branch for an unpublished clone HEAD: the
+ * full HEAD SHA is part of the name, so a retry with the same HEAD reuses
+ * the branch this attempt already verified instead of creating another
+ * one, and two different unpublished tips never overwrite each other.
+ */
+export function unpublishedBackupBranchName(hostBranch: string, headSha: string): string {
+  return `ide-sync-backup/${hostBranch}-${headSha}`;
+}
+
+async function remoteBranchSha(
+  clonePath: string,
+  pat: string | undefined,
+  branch: string
+): Promise<string | undefined> {
+  const result = await runGit({
+    args: ["ls-remote", "origin", `refs/heads/${branch}`],
     cwd: clonePath,
+    pat,
+    timeoutMs: 120_000,
   });
-  return unpublished.stdout.trim() === "0";
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (ref === `refs/heads/${branch}` && sha) {
+      return sha;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Preserve an unpublished clone HEAD before the host-branch adoption
+ * reclone destroys the clone. A sync that committed on `main` and then
+ * lost the race with main's deletion (push rejected, machine shut down,
+ * fleet migration deleting main from another host) leaves exactly this
+ * shape: HEAD on the deleted branch with local-only sync commits.
+ * Refusing the reclone forever wedges every later sync on that machine
+ * ("main is already gone, and the local clone does not match …"), while
+ * recloning outright would silently drop those commits. Pushing HEAD
+ * to its deterministic `ide-sync-backup/<host>-<sha>` branch and
+ * verifying the ref remotely makes the reclone lossless — the machine
+ * files on disk are untouched either way and republish from disk — and
+ * leaves the commits inspectable (and the branch deletable) on GitHub.
+ *
+ * Returns `branch: undefined` when HEAD has no unpublished commits.
+ * Throws on any preserve failure so callers keep failing closed with
+ * the clone left in place. Exported for tests. Callers must not
+ * preserve while a staged-abort marker owns the clone: the marker
+ * replay resets its phantom commit instead, and recloning under a
+ * live marker would strand the replay against the new clone.
+ */
+export async function preserveUnpublishedCloneHead(
+  clonePath: string,
+  pat: string | undefined,
+  hostBranch: string
+): Promise<{ branch: string | undefined; unpublishedCount: number }> {
+  const headSha = await gitRevParse(clonePath, "HEAD");
+  const branch = unpublishedBackupBranchName(hostBranch, headSha);
+  const unpublishedCount = await countUnpublishedCloneCommits(clonePath);
+  // Check the deterministic backup branch before the count: the preserve
+  // push itself updates the remote-tracking ref, so a retry can legitimately
+  // count 0 unpublished commits while still relying on this branch.
+  const existing = await remoteBranchSha(clonePath, pat, branch);
+  if (existing === headSha) {
+    getLogger().appendLine(
+      `[${new Date().toISOString()}] Reusing preserved unpublished clone HEAD ${headSha.slice(0, 12)} on remote backup branch ${branch} (${unpublishedCount} unpublished commit(s))`
+    );
+    return { branch, unpublishedCount };
+  }
+  if (unpublishedCount === 0) {
+    return { branch: undefined, unpublishedCount };
+  }
+  if (existing) {
+    throw new Error(
+      `backup branch ${branch} already exists at ${existing}; refusing to overwrite it`
+    );
+  }
+  await runGit({
+    args: ["push", "origin", `HEAD:refs/heads/${branch}`],
+    cwd: clonePath,
+    pat,
+    timeoutMs: 180_000,
+  });
+  const verified = await remoteBranchSha(clonePath, pat, branch);
+  if (verified !== headSha) {
+    throw new Error(
+      `backup branch ${branch} verification failed (expected ${headSha}, got ${verified ?? "missing"})`
+    );
+  }
+  getLogger().appendLine(
+    `[${new Date().toISOString()}] Preserved unpublished clone HEAD ${headSha.slice(0, 12)} (${unpublishedCount} unpublished commit(s)) on remote backup branch ${branch} before host-branch reclone`
+  );
+  return { branch, unpublishedCount };
 }
 
 async function dirExists(target: string): Promise<boolean> {
@@ -888,13 +1001,44 @@ export async function migrateMainBranchIfNeeded(
         // it is already published on some remote branch. A clone seeded from
         // another host's default branch before the migration could run (the
         // missing-branch checkout fallback) holds no unpushed work and must
-        // not wedge the adoption; local-only commits — an in-flight staged
-        // deletion or work never pushed — still fail closed. Worktree dirt is
-        // not protected here: the extension only ever copies machine files
-        // into the clone, so dirty bytes are machine mirrors or checkout
-        // artifacts (the CRLF conversion a sparse cone clone reports right
-        // after checkout), never the sole copy of anything.
+        // not wedge the adoption. Worktree dirt is not protected here: the
+        // extension only ever copies machine files into the clone, so dirty
+        // bytes are machine mirrors or checkout artifacts (the CRLF
+        // conversion a sparse cone clone reports right after checkout),
+        // never the sole copy of anything.
         if (await cloneHasOnlyPublishedCommits(clonePath)) {
+          return { ok: true };
+        }
+        // A staged-abort marker owns this clone: its replay (prepare /
+        // Sync Now) resets the phantom staged-deletion commit, and
+        // recloning under the marker would strand that replay against
+        // the new clone. Fail closed as before; once the replay has
+        // cleared the marker, the next attempt proceeds below.
+        const stagedMarker =
+          context.globalState?.get<StagedAbortMarker>(STAGED_ABORT_MARKER_KEY);
+        if (
+          stagedMarker &&
+          (stagedMarker.clonePath === clonePath ||
+            (stagedMarker.phantomSha &&
+              stagedMarker.phantomSha.toLowerCase() === head.toLowerCase()))
+        ) {
+          return {
+            ok: false,
+            message: t("migrateCloneNotHost", { branch: hostBranch }),
+          };
+        }
+        // Local-only commits — work a sync committed on `main` whose push
+        // never landed before main was deleted — must neither wedge this
+        // machine forever nor be silently dropped by the reclone: push
+        // HEAD to its deterministic remote backup branch and verify it
+        // first. A preserve failure throws into the catch below and keeps
+        // failing closed (the clone stays in place).
+        const preserved = await preserveUnpublishedCloneHead(
+          clonePath,
+          token,
+          hostBranch
+        );
+        if (preserved.branch) {
           return { ok: true };
         }
         return { ok: false, message: t("migrateCloneNotHost", { branch: hostBranch }) };

@@ -906,6 +906,114 @@ describe("cloneHasOnlyPublishedCommits", () => {
   );
 
   it.skipIf(!gitAvailable())(
+    "preserveUnpublishedCloneHead pushes unpublished HEAD to its deterministic backup branch and reuses it",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      const {
+        countUnpublishedCloneCommits,
+        preserveUnpublishedCloneHead,
+        unpublishedBackupBranchName,
+      } = await import("../src/migrate-host-branch.js");
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-preserve-head-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "grok", "grok content");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+      await runGit({ args: ["clone", fileUrl(bare), clone] });
+      await runGit({ args: ["checkout", "-B", "main"], cwd: clone });
+      await runGit({ args: ["fetch", "origin"], cwd: clone });
+
+      // Published-only HEAD: nothing to preserve, no backup branch.
+      expect(await preserveUnpublishedCloneHead(clone, undefined, "devin")).toEqual({
+        branch: undefined,
+        unpublishedCount: 0,
+      });
+
+      // The wedge: a sync committed on the deleted `main` and its push
+      // never landed before the fleet migration removed the branch.
+      await commitFile(runGit, clone, "local.txt", "in-flight", "sync from this machine");
+      expect(await countUnpublishedCloneCommits(clone)).toBe(1);
+      const head = (await runGit({ args: ["rev-parse", "HEAD"], cwd: clone })).stdout.trim();
+      const expectedBranch = unpublishedBackupBranchName("devin", head);
+      expect(expectedBranch).toBe(`ide-sync-backup/devin-${head}`);
+
+      expect(await preserveUnpublishedCloneHead(clone, undefined, "devin")).toEqual({
+        branch: expectedBranch,
+        unpublishedCount: 1,
+      });
+      const remoteSha = (
+        await runGit({ args: ["rev-parse", `refs/heads/${expectedBranch}`], cwd: bare })
+      ).stdout.trim();
+      expect(remoteSha).toBe(head);
+      const shown = await runGit({
+        args: ["show", `${expectedBranch}:local.txt`],
+        cwd: bare,
+      });
+      expect(shown.stdout).toContain("in-flight");
+
+      // The migration asserts twice per attempt (before and after its
+      // confirmation): the second preserve reuses the verified branch.
+      // (Its count may already read 0 then — the preserve push updates
+      // the remote-tracking ref — so only the branch identity is pinned.)
+      expect(
+        (await preserveUnpublishedCloneHead(clone, undefined, "devin")).branch
+      ).toBe(expectedBranch);
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
+    "preserveUnpublishedCloneHead works from a blobless clone (the Devin clone shape)",
+    async () => {
+      const { runGit } = await import("../src/git-cli.js");
+      const { preserveUnpublishedCloneHead } = await import(
+        "../src/migrate-host-branch.js"
+      );
+
+      tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-preserve-blobless-"));
+      const bare = path.join(tmp, "origin.git");
+      const seed = path.join(tmp, "seed");
+      const clone = path.join(tmp, "clone");
+
+      await runGit({ args: ["init", "--bare", "-b", "grok-build", bare] });
+      await runGit({
+        args: ["config", "uploadpack.allowFilter", "true"],
+        cwd: bare,
+      });
+      await runGit({ args: ["clone", fileUrl(bare), seed] });
+      await commitFile(runGit, seed, "readme.txt", "grok", "grok content");
+      await runGit({ args: ["push", "-u", "origin", "HEAD:grok-build"], cwd: seed });
+
+      // Blobless clone (filter=blob:none, like ensureSyncClone creates):
+      // the seeded file's blob is absent locally, so the preserve push
+      // must fetch it from the promisor remote while packing HEAD.
+      await runGit({
+        args: ["clone", "--filter=blob:none", "--no-checkout", fileUrl(bare), clone],
+      });
+      await runGit({ args: ["checkout", "-B", "main"], cwd: clone });
+      await commitFile(runGit, clone, "local.txt", "in-flight", "sync from this machine");
+      const head = (await runGit({ args: ["rev-parse", "HEAD"], cwd: clone })).stdout.trim();
+
+      const preserved = await preserveUnpublishedCloneHead(clone, undefined, "devin");
+      expect(preserved.unpublishedCount).toBe(1);
+      expect(preserved.branch).toBe(`ide-sync-backup/devin-${head}`);
+      const remoteSha = (
+        await runGit({ args: ["rev-parse", `refs/heads/${preserved.branch}`], cwd: bare })
+      ).stdout.trim();
+      expect(remoteSha).toBe(head);
+      const shown = await runGit({
+        args: ["show", `${preserved.branch}:readme.txt`],
+        cwd: bare,
+      });
+      expect(shown.stdout).toContain("grok");
+    }
+  );
+
+  it.skipIf(!gitAvailable())(
     "resetHardToOrigin does not pass a missing origin/main to git",
     async () => {
       tmp = await fs.mkdtemp(path.join(os.tmpdir(), "cursor-sync-reset-main-"));
