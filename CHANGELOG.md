@@ -14,7 +14,7 @@
 - Every host branch now uses the same repository layout: `README.md` plus `ide-sync/manifest.json` and the host's sync prefixes. Grok Build no longer publishes `cursor-sync/` or `sync-data/`, Devin no longer publishes `devin-sync/`, and Antigravity no longer publishes `antigravity-sync/`. A clone that still has one of those legacy folders renames it to `ide-sync/` and the next Push deletes the old folder. Empty placeholder branches use the same `README.md` + `ide-sync/.gitkeep` skeleton.
 - Grok Build clone keys are now `grokbuild-user/` and `dot-grokbuild/`, and `manifest.json` records `"host": "grokbuild"`. Existing backups with `cursor-user/`, `dot-cursor/`, or `"host": "cursor"` are still read and rewritten on the next Push. Local folders stay `%APPDATA%\\Cursor\\User` and `~/.cursor` because that is still where Grok Build stores them.
 - On a machine with no local sync folder, the Sync tab shows only **Start first sync**. Push, Pull, Reset, folder shortcuts, and Refresh appear after that folder exists and the first sync has succeeded.
-- `minimatch` is now `^11.0.26`.
+- `minimatch` is now `^11.0.28`.
 - Periodic auto-sync (`ideSync.schedule.enabled`, and the legacy `cursorSync.schedule.enabled`) now defaults to **off**: the scheduler starts only when the user explicitly enables it in Settings. Machines that never touched the option stop syncing on a timer after upgrading; an explicit user `true` is unchanged.
 
 ### Fixed

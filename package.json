@@ -478,10 +478,18 @@
           "additionalProperties": {
             "type": "object",
             "properties": {
-              "windows": { "type": "string" },
-              "darwin": { "type": "string" },
-              "linux": { "type": "string" },
-              "label": { "type": "string" }
+              "windows": {
+                "type": "string"
+              },
+              "darwin": {
+                "type": "string"
+              },
+              "linux": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
             }
           }
         }
@@ -505,6 +513,6 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "minimatch": "^11.0.26"
+    "minimatch": "^11.0.28"
   }
 }
