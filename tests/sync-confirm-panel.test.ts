@@ -99,7 +99,7 @@ describe("renderSyncConfirmHtml", () => {
     expect(html).toContain("1 local-only");
     expect(html).toContain('data-filter="update"');
     expect(html).toContain('data-filter="local"');
-    expect(html).toContain('data-section-filters="update"');
+    expect(html).toContain('data-section-filters="update new"');
     expect(html).toContain('data-section-filters="local"');
     expect(html).toContain("ide-sync: sync from VincenzoMSI");
     expect(html).toContain("extensions.json");
@@ -173,6 +173,64 @@ describe("renderSyncConfirmHtml", () => {
     expect(html).toContain("confirm-action-delete");
     expect(html).toContain(">Delete<");
     expect(html).not.toContain("Incoming files");
+  });
+
+  it("separates brand-new files from updates of existing local copies", () => {
+    const html = renderSyncConfirmHtml({
+      model: buildSyncConfirmModel({
+        mode: "resetMirror",
+        incoming: emptyIncoming(),
+        writeKeys: [
+          "devin-agent/agents/plan-reviewer.md",
+          "devin-ide/settings.json",
+          "devin-ide/keybindings.json",
+        ],
+        newKeys: ["devin-agent/agents/plan-reviewer.md"],
+        n: 3,
+        m: 0,
+      }),
+      cssUri: "css",
+      jsUri: "js",
+      csp: "default-src 'none'",
+    });
+    expect(html).toContain("1 incoming");
+    expect(html).toContain("2 to update");
+    expect(html).toContain("New files");
+    expect(html).toContain("Files to update");
+    expect(html).toContain('data-filter="new"');
+    expect(html).toContain('data-section-filters="new"');
+    expect(html).toContain("confirm-action-new");
+    expect(html).toContain(">Create<");
+    expect(html).toContain(">Update<");
+    expect(html).toContain("plan-reviewer.md");
+    expect(html).toContain("settings.json");
+  });
+
+  it("calls an all-new incoming set new, never to update (virgin Reset target)", () => {
+    const html = renderSyncConfirmHtml({
+      model: buildSyncConfirmModel({
+        mode: "resetMirror",
+        incoming: emptyIncoming(),
+        writeKeys: [
+          "devin-agent/agents/plan-reviewer.md",
+          "devin-agent/skills/foo/SKILL.md",
+        ],
+        newKeys: [
+          "devin-agent/agents/plan-reviewer.md",
+          "devin-agent/skills/foo/SKILL.md",
+        ],
+        n: 2,
+        m: 0,
+      }),
+      cssUri: "css",
+      jsUri: "js",
+      csp: "default-src 'none'",
+    });
+    expect(html).toContain("2 incoming");
+    expect(html).toContain("New files");
+    expect(html).not.toContain("Files to update");
+    expect(html).not.toContain("2 to update");
+    expect(html).not.toContain('data-filter="update"');
   });
 
   it("lists intentional deletions only when present", () => {

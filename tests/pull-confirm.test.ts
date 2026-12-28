@@ -6,6 +6,7 @@ import {
   buildSyncConfirmModel,
   cloneDiffPathToSyncKey,
   listLocalOnlyKeys,
+  splitNewAndUpdateWriteKeys,
   syncKeysFromDiffNameOnly,
 } from "../src/pull-confirm.js";
 
@@ -49,6 +50,33 @@ describe("listLocalOnlyKeys", () => {
   });
 });
 
+describe("splitNewAndUpdateWriteKeys", () => {
+  it("splits writes absent locally (new) from overwrites, preserving order", () => {
+    expect(
+      splitNewAndUpdateWriteKeys(
+        [
+          "devin-agent/agents/plan-reviewer.md",
+          "devin-ide/settings.json",
+          "devin-agent/skills/foo/SKILL.md",
+        ],
+        { "devin-ide/settings.json": "abc" }
+      )
+    ).toEqual({
+      newKeys: [
+        "devin-agent/agents/plan-reviewer.md",
+        "devin-agent/skills/foo/SKILL.md",
+      ],
+      updateKeys: ["devin-ide/settings.json"],
+    });
+  });
+
+  it("returns no new keys when every write exists locally", () => {
+    expect(
+      splitNewAndUpdateWriteKeys(["a/settings.json"], { "a/settings.json": "x" })
+    ).toEqual({ newKeys: [], updateKeys: ["a/settings.json"] });
+  });
+});
+
 describe("buildSyncConfirmModel", () => {
   const incoming = {
     subjects: ["add skill foo"],
@@ -85,6 +113,37 @@ describe("buildSyncConfirmModel", () => {
     expect(model.mode).toBe("pullMirror");
     expect(model.localOnlyKeys).toEqual(["dot-grokbuild/skills/bar/SKILL.md"]);
     expect(model.k).toBe(3);
+  });
+
+  it("intersects newKeys with writeKeys and derives updateKeys as the remainder", () => {
+    const model = buildSyncConfirmModel({
+      mode: "resetMirror",
+      incoming,
+      writeKeys: [
+        "devin-agent/agents/plan-reviewer.md",
+        "devin-ide/settings.json",
+      ],
+      newKeys: [
+        "devin-agent/agents/plan-reviewer.md",
+        "devin-agent/agents/not-written.md",
+      ],
+      n: 2,
+      m: 0,
+    });
+    expect(model.newKeys).toEqual(["devin-agent/agents/plan-reviewer.md"]);
+    expect(model.updateKeys).toEqual(["devin-ide/settings.json"]);
+  });
+
+  it("defaults every write to updateKeys when newKeys is not supplied", () => {
+    const model = buildSyncConfirmModel({
+      mode: "pullMirror",
+      incoming,
+      writeKeys: ["devin-ide/settings.json"],
+      n: 1,
+      m: 0,
+    });
+    expect(model.newKeys).toEqual([]);
+    expect(model.updateKeys).toEqual(["devin-ide/settings.json"]);
   });
 
   it("uses resetMirror mode for Reset to remote", () => {

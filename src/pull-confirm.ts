@@ -149,11 +149,38 @@ export async function readIncomingCommitSummary(options: {
 
 export type SyncConfirmMode = "syncNow" | "pullMirror" | "resetMirror";
 
+/**
+ * Split the keys a pull will write into files that do not exist on this
+ * machine yet (`newKeys`: created on Proceed) and files that overwrite an
+ * older local copy (`updateKeys`). The confirmation panel must not call
+ * brand-new files "to update" — on a near-empty profile (a fresh Reset
+ * target) almost everything incoming is new, not an update.
+ */
+export function splitNewAndUpdateWriteKeys(
+  writeKeys: readonly string[],
+  localChecksums: Readonly<Record<string, string>>
+): { newKeys: string[]; updateKeys: string[] } {
+  const newKeys: string[] = [];
+  const updateKeys: string[] = [];
+  for (const key of writeKeys) {
+    if (Object.prototype.hasOwnProperty.call(localChecksums, key)) {
+      updateKeys.push(key);
+    } else {
+      newKeys.push(key);
+    }
+  }
+  return { newKeys, updateKeys };
+}
+
 export type SyncConfirmModel = {
   mode: SyncConfirmMode;
   incoming: IncomingCommitSummary;
   /** Sync keys written from the clone (matches chip `n`). */
   writeKeys: readonly string[];
+  /** Subset of writeKeys absent on this machine yet (created on Proceed). */
+  newKeys: readonly string[];
+  /** Subset of writeKeys overwriting an existing local copy. */
+  updateKeys: readonly string[];
   /** Sync keys removed from disk on pull (matches chip `m`). */
   deleteKeys: readonly string[];
   localOnlyKeys: readonly string[];
@@ -168,6 +195,8 @@ export function buildSyncConfirmModel(input: {
   mode: SyncConfirmMode;
   incoming: IncomingCommitSummary;
   writeKeys?: readonly string[];
+  /** Write keys absent on this machine yet; intersected with writeKeys. */
+  newKeys?: readonly string[];
   deleteKeys?: readonly string[];
   localOnlyKeys?: readonly string[];
   conflictKeys?: readonly string[];
@@ -177,10 +206,17 @@ export function buildSyncConfirmModel(input: {
   k?: number;
 }): SyncConfirmModel {
   const deleteKeys = input.deleteKeys ?? [];
+  const writeKeys = input.writeKeys ?? [];
+  const wantedNew = new Set(input.newKeys ?? []);
+  const newKeys = writeKeys.filter((key) => wantedNew.has(key));
+  const newSet = new Set(newKeys);
+  const updateKeys = writeKeys.filter((key) => !newSet.has(key));
   return {
     mode: input.mode,
     incoming: input.incoming,
-    writeKeys: input.writeKeys ?? [],
+    writeKeys,
+    newKeys,
+    updateKeys,
     deleteKeys,
     localOnlyKeys: input.localOnlyKeys ?? [],
     conflictKeys: input.conflictKeys ?? [],

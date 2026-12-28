@@ -72,6 +72,7 @@ import {
   buildSyncConfirmModel,
   listLocalOnlyKeys,
   readIncomingCommitSummary,
+  splitNewAndUpdateWriteKeys,
 } from "./pull-confirm.js";
 import { openSyncConfirmPanel } from "./sync-confirm-panel.js";
 import {
@@ -363,7 +364,9 @@ async function doPull(
     sha: preSha,
   });
 
-  progress.report({ message: "Comparing clone to Grok Build folders…" });
+  progress.report({
+    message: `Comparing clone to ${productNameForHostKind(activeHostKind())} folders…`,
+  });
   await ensureExtensionsJsonOnDisk();
   const previousState = await loadSyncState(context);
   const { restoreVacantSkillFoldersFromClone } = await import(
@@ -499,6 +502,12 @@ async function doPull(
           : "pullMirror",
       incoming,
       writeKeys: plan.filesToWrite.map((file) => file.syncKey),
+      // Files absent on this machine yet are created on Proceed, not
+      // updated — the panel labels them separately from overwrites.
+      newKeys: splitNewAndUpdateWriteKeys(
+        plan.filesToWrite.map((file) => file.syncKey),
+        localHashes
+      ).newKeys,
       deleteKeys: plan.keysToDelete,
       localOnlyKeys,
       conflictKeys: classified.conflicts.map((row) => row.relativeSyncKey),

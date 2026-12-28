@@ -51,8 +51,18 @@ function chip(label: string, tone: string, filter: string): string {
 
 function renderChips(model: SyncConfirmModel): string {
   const chips: string[] = [];
-  if (model.n > 0) {
-    chips.push(chip(t("syncConfirmChipUpdate", { n: model.n }), "update", "update"));
+  // `n` counts every write; brand-new files get their own chip so the
+  // update count never claims files this machine does not have yet.
+  const updateCount = Math.max(0, model.n - model.newKeys.length);
+  if (model.newKeys.length > 0) {
+    chips.push(
+      chip(t("syncConfirmChipNew", { n: model.newKeys.length }), "new", "new")
+    );
+  }
+  if (updateCount > 0) {
+    chips.push(
+      chip(t("syncConfirmChipUpdate", { n: updateCount }), "update", "update")
+    );
   }
   if (model.m > 0) {
     chips.push(chip(t("syncConfirmChipDelete", { n: model.m }), "delete", "delete"));
@@ -132,22 +142,37 @@ export function renderSyncConfirmHtml(options: {
       renderSection(
         t("syncConfirmSectionCommits"),
         `<ul class="confirm-list">${rows}</ul>`,
-        ["update"]
+        ["update", "new"]
       )
     );
   }
-  if (model.writeKeys.length > 0) {
+  if (model.newKeys.length > 0) {
+    sections.push(
+      renderSection(
+        t("syncConfirmSectionNew"),
+        renderRows(model.newKeys, {
+          label: t("syncConfirmActionCreate"),
+          tone: "new",
+        }),
+        ["new"]
+      )
+    );
+  }
+  if (model.updateKeys.length > 0) {
     sections.push(
       renderSection(
         t("syncConfirmSectionUpdate"),
-        renderRows(model.writeKeys, {
+        renderRows(model.updateKeys, {
           label: t("syncConfirmActionUpdate"),
           tone: "update",
         }),
         ["update"]
       )
     );
-  } else if (model.incoming.incomingSyncKeys.length > 0) {
+  } else if (
+    model.newKeys.length === 0 &&
+    model.incoming.incomingSyncKeys.length > 0
+  ) {
     sections.push(
       renderSection(
         t("syncConfirmSectionIncoming"),
@@ -155,7 +180,7 @@ export function renderSyncConfirmHtml(options: {
           label: t("syncConfirmActionUpdate"),
           tone: "update",
         }),
-        ["update"]
+        ["update", "new"]
       )
     );
   }
