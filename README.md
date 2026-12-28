@@ -20,7 +20,7 @@ Each host writes only its own branch; the folder is `ide-sync/` on every branch.
 
 **Highlights (2.2.x):** sync review panel, local deletion replay, Windows lock recovery, live files tracked count, Italian UI.
 
-Current version: **3.3.0**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build, Devin Desktop, or Antigravity IDE** (`engines.vscode` floor is VS Code 1.107, which Antigravity IDE 1.107 satisfies; Grok Build and Devin are newer), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository).
+Current version: **3.3.1**. Development happens on the **`dev`** branch; **`main`** tracks stable releases. Requires **Grok Build, Devin Desktop, or Antigravity IDE** (`engines.vscode` floor is VS Code 1.107, which Antigravity IDE 1.107 satisfies; Grok Build and Devin are newer), **Git on PATH** (Git for Windows on Windows), and a GitHub PAT with **`repo`** scope (or fine-grained Contents access to the target repository).
 
 ## Build and Install
 
@@ -50,26 +50,26 @@ This runs the production build (`esbuild`) and packages with `@vscode/vsce`. Out
 ide-sync-<version>.vsix
 ```
 
-For example: `ide-sync-3.3.0.vsix` in the repository root.
+For example: `ide-sync-3.3.1.vsix` in the repository root.
 
 On macOS or Linux you can also run `./package-vsix.sh`.
 
 ### 3. Install the extension
 
-Install the same `ide-sync-3.3.0.vsix` on every host.
+Install the same `ide-sync-3.3.1.vsix` on every host.
 
 **Grok Build**:
 
 ```bash
-cursor --install-extension ./ide-sync-3.3.0.vsix --force
+cursor --install-extension ./ide-sync-3.3.1.vsix --force
 ```
 
-Replace `3.3.0` with the version from `package.json` if it differs. Use `--force` to upgrade an existing install.
+Replace `3.3.1` with the version from `package.json` if it differs. Use `--force` to upgrade an existing install.
 
 **Windows (PowerShell)**:
 
 ```powershell
-cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.3.0.vsix" --force
+cursor --install-extension "C:\path\to\ide-sync\ide-sync-3.3.1.vsix" --force
 ```
 
 **Devin Desktop** and **Antigravity IDE**: Command Palette → **Extensions: Install from VSIX…** and pick that file.

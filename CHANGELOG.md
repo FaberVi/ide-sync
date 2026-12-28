@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.1
+
+### Fixed
+- A host machine whose clone still sits on the deleted `main` with never-pushed sync commits (a Push that committed locally and then lost the race with the fleet migration deleting `main`) no longer wedges forever on "main is already gone, and the local clone does not match <host branch>. The clone was left in place." — the only button offered on such a machine (Start first sync) looped into the same refusal on every attempt. Before the adoption reclone destroys the clone, its unpublished HEAD is now preserved on the private repository as `ide-sync-backup/<host>-<full-sha>` (created only when unpublished commits exist, verified remotely via `ls-remote`, and reused on retry, so the branch can be inspected or deleted on GitHub afterwards). Machine files on disk are untouched and republish from disk after adoption. If preservation fails, the sync still refuses with the clone left in place; a clone owned by a staged-abort marker is never preserved or recloned under (its replay resets the phantom commit first, as before).
+- The Pull, Reset to remote, and Sync Now confirmation panel no longer labels every incoming file "to update": files that do not exist on this machine yet are counted and listed separately as new/incoming files (created on Proceed), and only overwrites of existing local copies count as updates — on a near-empty profile a Reset now reads as thousands of new files instead of thousands of "updates". The pull progress line also names the active host's folders instead of always saying Grok Build.
+
 ## v3.3.0
 
 ### Added
